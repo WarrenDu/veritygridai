@@ -1,0 +1,44 @@
+# Threat Model
+
+## Assets
+
+- Agent identities and credentials
+- Organization and tenant boundaries
+- Protected tool actions
+- Policy versions and approval decisions
+- Financial records and budget reservations
+- Append-only audit records
+
+## Trust boundaries
+
+1. **Agent to gateway**: Agent credentials and tool requests must be authenticated and validated. Model output is untrusted.
+2. **Gateway to policy engine**: Policies are organization-controlled configuration, never executable code.
+3. **Gateway to downstream tools**: Credentials and side-effecting implementations are isolated behind the gateway.
+4. **Reviewers to approvals**: Approval is bound to exact identity, action, parameters, resource, policy version, and expiration.
+5. **Application to audit storage**: Records are append-oriented and chained with SHA-256 hashes.
+
+## Protected security properties
+
+- Unknown tools and invalid identities fail closed.
+- Explicit deny rules override allow rules.
+- A protected tool cannot execute without an ALLOW decision.
+- Approval is replay-resistant and parameter-bound.
+- Idempotency prevents duplicate refund execution.
+- Tenant identifiers are explicit inputs to all data access.
+
+## Threats and mitigations
+
+| Threat | Mitigation |
+|---|---|
+| Credential theft | Scoped credentials, bcrypt-hashed secrets, revocation, expiration |
+| Prompt injection | Deterministic request validation and mandatory policy checks |
+| Direct tool bypass | Protected demonstration tools are only callable through the gateway |
+| Approval replay | Single-use, expiring approvals bound to action fingerprint |
+| TOCTOU | Revalidate approval and policy context immediately before dispatch |
+| Overspending | Atomic spending reservations and usage checks |
+| Audit tampering | SHA-256 chain and independent chain verification |
+| Tenant access | Tenant-scoped agent, tool, policy, and audit lookups |
+
+## Limitations
+
+Hash chaining detects application-level tampering only; it does not prevent a privileged attacker from rewriting or truncating storage. External checkpointing and independently controlled storage are required for stronger non-repudiation. Prompt-injection and AI-classifier decisions are not claimed to be perfectly reliable. The MVP uses a local SQLite database and synthetic tools; it is not a production security boundary until PostgreSQL, hardened secret storage, network isolation, and independent infrastructure controls are deployed.
