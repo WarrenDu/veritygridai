@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
+from sqlalchemy import insert, literal, select, text
 from sqlalchemy.orm import Session
 
 from .audit import append_audit, verify_audit_chain
@@ -21,9 +22,11 @@ from .models import (
     Agent,
     ApprovalRequest,
     Organization,
+    OrganizationControl,
     Policy,
     RegisteredTool,
     VerificationDecision,
+    utcnow,
 )
 from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
 from .operators import bearer, deployment_operators, require_operator
@@ -64,25 +67,47 @@ def reject_public_demo_credentials(db: Session) -> None:
             raise RuntimeError("Deployment mode requires a database without active public demo credentials")
 
 
+def initialize_sqlite_schema(db: Session) -> None:
+    if db.scalar(text("PRAGMA user_version")) != 0:
+        return
+    # Initialize legacy SQLite files once. A missing control after this upgrade
+    # must remain missing so it cannot silently reset a paused organization.
+    Base.metadata.create_all(bind=db.connection())
+    existing_control = select(OrganizationControl.organization_id).where(
+        OrganizationControl.organization_id == Organization.id
+    ).exists()
+    db.execute(insert(OrganizationControl).from_select(
+        ["organization_id", "execution_paused", "version", "updated_at"],
+        select(Organization.id, literal(False), literal(1), literal(utcnow())).where(~existing_control),
+    ))
+    db.execute(text("PRAGMA user_version = 1"))
+
+
+def create_organization(db: Session, organization_id: str, name: str) -> Organization:
+    organization = Organization(id=organization_id, name=name)
+    db.add(organization)
+    db.flush()
+    db.add(OrganizationControl(organization_id=organization.id))
+    return organization
+
+
 def startup() -> None:
     operators = deployment_operators()
-    if engine.dialect.name == "sqlite":
-        Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         lock_writes(db)
+        if engine.dialect.name == "sqlite":
+            initialize_sqlite_schema(db)
         if operators is not None:
             reject_public_demo_credentials(db)
             for organization_id in sorted({operator.organization_id for operator in operators}):
                 if db.get(Organization, organization_id) is None:
-                    db.add(Organization(id=organization_id, name=organization_id))
+                    create_organization(db, organization_id, organization_id)
             db.commit()
             return
         org = db.query(Organization).filter(Organization.id == "demo-org").first()
         if org is None:
-            org = Organization(id="demo-org", name="Synthetic Demonstration Organization")
-            db.add(org)
-            db.flush()
+            org = create_organization(db, "demo-org", "Synthetic Demonstration Organization")
 
             permitted = Agent(
                 id="agent-permitted",

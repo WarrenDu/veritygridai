@@ -118,6 +118,64 @@ The example returns `ALLOW`. Change the amount to `150.00` for `REQUIRE_APPROVAL
 
 To apply the rules, send `{"version":"refund-v2","rules":{...}}` to the policy publication endpoint. Use a unique version per organization. Later versions apply to new executions, and prior approvals require a new request after a policy or credential change.
 
+## Organization emergency controls
+
+An administrator can stop new protected tool actions for their organization. Use the admin bearer token for that organization.
+
+| Method and route | Operation |
+| --- | --- |
+| `GET /api/v1/organizations/{organization_id}/controls` | Read the pause status, control version, last update, operator ID, and reason |
+| `POST /api/v1/organizations/{organization_id}/pause` | Pause new protected execution |
+| `POST /api/v1/organizations/{organization_id}/resume` | Restore normal policy evaluation |
+
+Both POST routes require a JSON body with a nonblank `reason` of up to 1,000 characters. The reason is stored in the audit trail, so keep passwords, tokens, and sensitive incident details out of it. A state change increments the version and appends an audit event in the same transaction. Repeating the current state returns the existing control without changing its metadata or adding an event.
+
+While paused, new protected executions and advisory verification return `BLOCK` with `ORGANIZATION_PAUSED`. An authenticated agent with execution scope can still retrieve an exactly matching stored execution result using the original idempotency key. The gateway does not dispatch the tool on that retry. Any pause or resume invalidates outstanding approvals issued under the previous version. Approvals created before this feature also require a new request and review. Historical approval records remain visible.
+
+Missing or unreadable control state blocks new actions with `ORGANIZATION_CONTROL_UNAVAILABLE` when the rest of the database is available. Control endpoints return HTTP 503 for an existing organization with unavailable state. Policy preview still evaluates proposed rules independently and makes no changes.
+
+### Run the emergency pause demo locally
+
+From the repository root, use a development shell with the deployment identity, database, and Redis settings unset. Run on loopback with a fresh SQLite file.
+
+```powershell
+Set-Location backend
+python -m pip install ".[test]"
+$dbPath = (Join-Path ([System.IO.Path]::GetTempPath()) "veritygrid-pause-$([guid]::NewGuid()).db").Replace('\', '/')
+$env:VERITYGRID_DATABASE_URL = "sqlite:///$dbPath"
+$env:VERITYGRID_DEMO_ADMIN_TOKEN = "synthetic-admin-pause-demo-123456789"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second PowerShell window, use the same demo admin token. The first refund succeeds. The pause blocks a different refund while the completed retry returns its original result. Resuming lets the second refund proceed under its existing policy.
+
+```powershell
+$base = "http://127.0.0.1:8000/api/v1"
+$controls = "$base/organizations/demo-org"
+$admin = @{ Authorization = "Bearer synthetic-admin-pause-demo-123456789" }
+$action = @{
+  organization_id = "demo-org"
+  agent_id = "agent-permitted"
+  session_id = "pause-demo"
+  credential = "demo-permitted-key-123456"
+  tool_name = "issue_refund"
+  parameters = @{ order_id = "ORDER-1024"; amount = "50.00" }
+  idempotency_key = "pause-demo-first"
+}
+$first = $action | ConvertTo-Json -Depth 4
+Invoke-RestMethod $base/execute -Method Post -ContentType application/json -Body $first
+Invoke-RestMethod $controls/controls -Headers $admin
+Invoke-RestMethod $controls/pause -Method Post -Headers $admin -ContentType application/json -Body '{"reason":"Synthetic pause drill"}'
+$action.parameters.amount = "75.00"
+$action.idempotency_key = "pause-demo-second"
+$second = $action | ConvertTo-Json -Depth 4
+Invoke-RestMethod $base/execute -Method Post -ContentType application/json -Body $second
+Invoke-RestMethod $base/execute -Method Post -ContentType application/json -Body $first
+Invoke-RestMethod $controls/resume -Method Post -Headers $admin -ContentType application/json -Body '{"reason":"Synthetic drill complete"}'
+Invoke-RestMethod $base/execute -Method Post -ContentType application/json -Body $second
+Invoke-RestMethod "$base/audit/verify?organization_id=demo-org" -Headers $admin
+```
+
 ## Architecture
 
 - `app/policies.py`: deterministic policy evaluation
@@ -138,7 +196,7 @@ Set both operator environment variables and run `docker compose up --build`. Com
 
 ## PostgreSQL
 
-The backend uses SQLite by default. To use PostgreSQL, create an empty database and set `VERITYGRID_DATABASE_URL` to its SQLAlchemy connection URL with the `postgresql+psycopg` driver. Run the migration once before starting the application, using the same database URL for both processes.
+The backend uses SQLite by default. For PostgreSQL, set `VERITYGRID_DATABASE_URL` to its SQLAlchemy connection URL with the `postgresql+psycopg` driver. Run `alembic upgrade head` against a fresh database or an existing migrated database before starting the updated backend. Use the same database URL for the migration and application.
 
 ```powershell
 Set-Location backend
@@ -148,7 +206,9 @@ python -m alembic upgrade head
 python -m uvicorn app.main:app
 ```
 
-The migration creates the PostgreSQL schema. Application startup seeds the synthetic demo records. Existing SQLite files keep their data and can still be used by leaving the database URL unset. Transferring records between SQLite and PostgreSQL is a separate operation.
+Revision `0002` adds `organization_controls` and initializes existing organizations as unpaused at version 1. At first startup with this release, existing SQLite files are upgraded in place under the SQLite write lock. VerityGrid uses SQLite's `user_version` field to mark this upgrade so later startups never silently recreate missing controls. New organizations receive a control row in the same transaction that creates the organization.
+
+Deploy the updated gateway to all replicas before relying on emergency controls. Older gateway replicas do not enforce the control. Transferring records between SQLite and PostgreSQL is a separate operation.
 
 PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to preserve spending limits, approval consumption, idempotency, and audit ordering. For local PostgreSQL integration tests, set `VERITYGRID_TEST_POSTGRES_URL` to a dedicated test database where the test role can create schemas, then run `python -m pytest -q tests/test_refund_gateway.py` from `backend`. The test suite creates and removes an isolated schema for each test.
 

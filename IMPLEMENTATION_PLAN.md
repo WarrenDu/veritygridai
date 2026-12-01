@@ -10,10 +10,36 @@
 6. Security tests for allow, deny, approval, replay, idempotency, tenant isolation, and audit integrity.
 7. Windows setup and API documentation.
 
-## Later phases
+## Phase 2 — Developer Infrastructure
 
-- PostgreSQL migrations and Redis-backed reservations
-- Python SDK and MCP gateway
-- Evaluation studio and 50 synthetic scenarios
-- Next.js dashboard and audit visualization
-- OpenTelemetry, deployment hardening, and benchmarks
+The Python SDK, versioned policy management, credential management, approval review, audit retrieval, per-agent history, and verification playground are implemented.
+
+## Phase 3 — Deployment Foundations
+
+PostgreSQL and Alembic migrations, Redis-backed request rate limiting, and tenant-scoped deployment operator identities are implemented.
+
+## Phase 4 — Advanced Policy Enforcement
+
+- **4.0 Baseline verification.** Run the existing backend and SDK suites and smoke-test startup, health, OpenAPI, and the playground.
+- **4.1 Organization emergency controls.** Persist pause state and enforce it in advisory verification and the protected gateway. Authorize changes with tenant-scoped admin identities, version-bind approvals, and audit transitions atomically.
+- **4.2 Resource-level permissions.** Define validated resource identifiers and enforce resource scope in deterministic policies.
+- **4.3 Monthly spending limits.** Add per-agent limits using UTC calendar months. Treat organization-wide shared budgets as a later extension.
+- **4.4 Regression testing and documentation.** Verify how pause state, explicit denies, resource scope, budgets, and approvals interact.
+
+Track milestone completion in [TASKS.md](TASKS.md).
+
+## Phase 5 — Task Verification and Evaluation
+
+Add versioned task contracts, deterministic verification, evidence validation, and an evaluation runner. Build at least 50 synthetic evaluation scenarios and benchmark false allows, false blocks, approval accuracy, and latency. Extend the Python SDK with shadow mode, task verification, and evaluation calls as their backend capabilities land.
+
+## Phase 6 — Operator Dashboard
+
+Build a Next.js dashboard for agents, policies, emergency controls, the approval queue, audit exploration, budgets, and evaluation results.
+
+## Phase 7 — Execution and Audit Reliability
+
+Add independently stored, signed audit checkpoints and verification. Add durable execution intents, downstream idempotency, persistent budget reservations, ambiguous outcome reconciliation, and crash recovery. Continue deployment hardening and observability, including OpenTelemetry.
+
+## Phase 8 — AI Ecosystem Integrations
+
+Build the MCP gateway and OpenAI, Anthropic, local model, and external tool adapters. Enable real side-effecting external tools only after downstream reliability and reconciliation are in place.

@@ -1,19 +1,20 @@
-from datetime import timezone
+from datetime import datetime, timezone
 from secrets import token_urlsafe
 from typing import Annotated, Any, Literal
 
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import literal, select, union_all, update
 from sqlalchemy.orm import Session
 
 from .audit import append_audit
+from .controls import read_organization_control
 from .credentials import CredentialOptions, issue_grant
 from .db import get_db, get_write_db
 from .models import (
-    Agent, ApprovalRequest, AuditRecord, ExecutionRecord, Policy, RegisteredTool,
+    Agent, ApprovalRequest, AuditRecord, ExecutionRecord, Organization, OrganizationControl, Policy, RegisteredTool,
     VerificationDecision, utcnow,
 )
 from .operators import bearer, require_operator
@@ -44,6 +45,89 @@ class PolicyPreview(BaseModel):
 class ReviewComment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     comment: str | None = Field(default=None, max_length=1000)
+
+
+class EmergencyControlChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=1000)]
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Reason cannot contain a null character")
+        return value
+
+
+class OrganizationControlResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    organization_id: str
+    execution_paused: bool
+    version: int
+    updated_at: datetime
+    operator_id: str | None
+    reason: str | None
+
+    @field_validator("updated_at")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime) -> datetime:
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def require_control(db: Session, organization_id: str) -> OrganizationControl:
+    control = read_organization_control(db, organization_id)
+    if control is not None:
+        return control
+    if db.get(Organization, organization_id) is None:
+        raise HTTPException(404, "Organization not found")
+    raise HTTPException(503, "Organization execution controls are unavailable")
+
+
+def change_execution_pause(
+    db: Session, organization_id: str, paused: bool, reason: str, operator_id: str,
+) -> OrganizationControl:
+    control = require_control(db, organization_id)
+    previous = control.execution_paused
+    if previous == paused:
+        return control
+
+    control.execution_paused = paused
+    control.version += 1
+    control.updated_at = utcnow()
+    control.operator_id = operator_id
+    control.reason = reason
+    append_audit(db, organization_id, {
+        "event": "organization_execution_control_changed",
+        "organization_id": organization_id,
+        "previous_execution_paused": previous,
+        "execution_paused": paused,
+        "version": control.version,
+        "reason": reason,
+        "timestamp": control.updated_at.isoformat(),
+    }, operator_id=operator_id)
+    return control
+
+
+@router.get("/organizations/{organization_id}/controls", response_model=OrganizationControlResponse)
+def organization_controls(organization_id: str, auth: Auth, db: ReadDB) -> OrganizationControl:
+    require_operator(organization_id, "ADMIN", auth)
+    return require_control(db, organization_id)
+
+
+@router.post("/organizations/{organization_id}/pause", response_model=OrganizationControlResponse)
+def pause_organization(
+    organization_id: str, payload: EmergencyControlChange, auth: Auth, db: WriteDB,
+) -> OrganizationControl:
+    operator_id = require_operator(organization_id, "ADMIN", auth) or "demo-admin"
+    return change_execution_pause(db, organization_id, True, payload.reason, operator_id)
+
+
+@router.post("/organizations/{organization_id}/resume", response_model=OrganizationControlResponse)
+def resume_organization(
+    organization_id: str, payload: EmergencyControlChange, auth: Auth, db: WriteDB,
+) -> OrganizationControl:
+    operator_id = require_operator(organization_id, "ADMIN", auth) or "demo-admin"
+    return change_execution_pause(db, organization_id, False, payload.reason, operator_id)
 
 
 def find_agent(db: Session, organization_id: str, agent_id: str) -> Agent:

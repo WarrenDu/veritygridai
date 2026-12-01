@@ -449,6 +449,7 @@ def test_policy_preview_writes_no_audit_or_execution_data(monkeypatch):
     from app.models import ApprovalRequest, AuditRecord, ExecutionRecord, VerificationDecision
 
     with client() as api:
+        change_pause(api, "pause")
         monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Preview dispatched"))
         response = api.post(
             "/api/v1/agents/agent-permitted/policies/preview?organization_id=demo-org",
@@ -460,8 +461,9 @@ def test_policy_preview_writes_no_audit_or_execution_data(monkeypatch):
         assert response.status_code == 200
         assert response.json()["decision"] == "REQUIRE_APPROVAL"
         with db.SessionLocal() as session:
-            for model in (ApprovalRequest, AuditRecord, ExecutionRecord, VerificationDecision):
+            for model in (ApprovalRequest, ExecutionRecord, VerificationDecision):
                 assert session.query(model).count() == 0
+            assert session.query(AuditRecord).count() == 1  # The pause transition only.
 
 
 def test_admin_audit_pagination_returns_redacted_events():
@@ -543,3 +545,292 @@ def test_admin_can_page_agent_activity_without_exposing_credentials_or_other_age
         assert len({item["id"] for item in history}) == 5
         assert rotated["credential"] not in first.text + second.text
         assert "parameters" not in first.text + second.text
+
+
+DEMO_CONTROLS = "/api/v1/organizations/demo-org"
+
+
+def change_pause(api, operation, reason="Synthetic incident"):
+    response = api.post(f"{DEMO_CONTROLS}/{operation}", headers=ADMIN, json={"reason": reason})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_pause_blocks_new_actions_but_preserves_exact_cached_retry(monkeypatch):
+    from unittest.mock import Mock
+
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    with client() as api:
+        completed = refund_payload()
+        original = api.post("/api/v1/execute", json=completed).json()
+        assert original["execution_status"] == "SUCCEEDED"
+        paused = change_pause(api, "pause")
+        assert paused["execution_paused"] is True and paused["version"] == 2
+        assert api.post("/api/v1/execute", json=completed).json() == original
+        for conflict in (refund_payload(amount="75.00"), refund_payload(agent="approval")):
+            assert api.post("/api/v1/execute", json=conflict).json()["reason_codes"] == ["IDEMPOTENCY_CONFLICT"]
+
+        action = refund_payload(amount="75.00", idempotency_key="new-key")
+        blocked = api.post("/api/v1/execute", json=action).json()
+        assert blocked == {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["ORGANIZATION_PAUSED"]}
+        credential = action.pop("credential")
+        advisory = api.post("/api/v1/verify", json=action, headers={"Authorization": f"Bearer {credential}"}).json()
+        assert advisory["decision"] == "BLOCK" and advisory["reason_codes"] == ["ORGANIZATION_PAUSED"]
+        dispatch.assert_called_once()
+        records = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()
+        assert any(
+            row["payload"]["event"] == "execution_blocked"
+            and row["payload"]["reason_codes"] == ["ORGANIZATION_PAUSED"]
+            for row in records
+        )
+        assert credential not in str(records)
+
+        resumed = change_pause(api, "resume")
+        assert resumed["execution_paused"] is False and resumed["version"] == 3
+        restricted = refund_payload(agent="unauthorized", idempotency_key="restricted")
+        assert api.post("/api/v1/execute", json=restricted).json()["decision"] == "BLOCK"
+        action["credential"] = credential
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+        assert dispatch.call_count == 2
+
+
+def test_pause_survives_restart_and_no_op_preserves_metadata_and_audit():
+    with client() as api:
+        original = api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json()
+        assert original["version"] == 1 and original["execution_paused"] is False
+        assert change_pause(api, "resume") == original
+        paused = change_pause(api, "pause", "  Synthetic incident  ")
+        assert paused["reason"] == "Synthetic incident"
+        assert change_pause(api, "pause", "Repeated request") == paused
+    with client() as api:
+        assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["reason_codes"] == ["ORGANIZATION_PAUSED"]
+        resumed = change_pause(api, "resume")
+        assert change_pause(api, "resume", "Repeated request") == resumed
+        records = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()
+        transitions = [row["payload"] for row in records if row["payload"]["event"] == "organization_execution_control_changed"]
+        assert [(row["previous_execution_paused"], row["execution_paused"], row["version"]) for row in transitions] == [
+            (False, True, 2), (True, False, 3),
+        ]
+        assert transitions[0]["operator_id"] == "demo-admin"
+        assert transitions[0]["organization_id"] == "demo-org"
+        assert transitions[0]["reason"] == paused["reason"]
+        assert transitions[0]["timestamp"]
+        assert api.get("/api/v1/audit/verify?organization_id=demo-org", headers=ADMIN).json()["valid"]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["before-pause", "before-feature"])
+def test_approval_binding_rejects_stale_approvals(monkeypatch, legacy):
+    from unittest.mock import Mock
+
+    from app.gateway import Gateway
+    from app.models import Agent, ApprovalRequest, Policy, RegisteredTool
+
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    action = refund_payload(agent="approval", amount="150.00")
+    tenant = {"organization_id": "demo-org"}
+    with client() as api:
+        approval_id = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{approval_id}/approve", params=tenant, headers=REVIEWER).status_code == 200
+        if legacy:
+            with db.SessionLocal.begin() as session:
+                approval = session.get(ApprovalRequest, approval_id)
+                policy = session.query(Policy).filter_by(agent_id=approval.agent_id).one()
+                agent = session.get(Agent, approval.agent_id)
+                tool = session.query(RegisteredTool).filter_by(organization_id=approval.organization_id).one()
+                approval.action_fingerprint = Gateway(session, main_module._environment)._fingerprint(
+                    approval.organization_id, approval.agent_id, approval.session_id, approval.tool_name,
+                    approval.action_parameters, [policy.version, policy.rules, agent.credential_hash, tool.version],
+                )
+        else:
+            change_pause(api, "pause")
+            paused = api.post("/api/v1/execute", json={**action, "approval_id": approval_id}).json()
+            assert paused["reason_codes"] == ["ORGANIZATION_PAUSED"]
+            change_pause(api, "resume")
+
+        stale = api.post("/api/v1/execute", json={**action, "approval_id": approval_id}).json()
+        assert stale["reason_codes"] == ["INVALID_APPROVAL"]
+        dispatch.assert_not_called()
+        new_id = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert new_id != approval_id
+        assert api.post(f"/api/v1/approvals/{new_id}/approve", params=tenant, headers=REVIEWER).status_code == 200
+        assert api.post("/api/v1/execute", json={**action, "approval_id": new_id}).json()["execution_status"] == "SUCCEEDED"
+        dispatch.assert_called_once()
+
+
+def test_control_routes_validate_input_and_reject_demo_agent_and_reviewer():
+    agent = {"Authorization": "Bearer demo-permitted-key-123456"}
+    with client() as api:
+        for headers in (agent, REVIEWER, {}):
+            assert api.get(f"{DEMO_CONTROLS}/controls", headers=headers).status_code == 401
+            for operation in ("pause", "resume"):
+                assert api.post(f"{DEMO_CONTROLS}/{operation}", headers=headers, json={"reason": "Test"}).status_code == 401
+        for payload in ({}, {"reason": "  "}, {"reason": 123}, {"reason": "x" * 1001},
+                        {"reason": "test\x00"}, {"reason": "Test", "paused": True}):
+            assert api.post(f"{DEMO_CONTROLS}/pause", headers=ADMIN, json=payload).status_code == 422
+        assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json()["version"] == 1
+
+
+def test_deployment_pause_is_tenant_scoped_with_named_operator_attribution(monkeypatch):
+    import json
+    from datetime import timedelta
+    from hashlib import sha256
+
+    from app.models import Policy, RegisteredTool, utcnow
+
+    identities = []
+    headers = {}
+    for identity, tenant, role, expired in (
+        ("alpha-admin", "alpha", "ADMIN", False),
+        ("beta-admin", "beta", "ADMIN", False),
+        ("alpha-expired", "alpha", "ADMIN", True),
+    ):
+        token = f"synthetic-deployment-token-{identity}"
+        headers[identity] = {"Authorization": f"Bearer {token}"}
+        identities.append({
+            "id": identity, "organization_id": tenant, "role": role,
+            "token_sha256": sha256(token.encode()).hexdigest(),
+            "expires_at": (utcnow() + timedelta(days=-1 if expired else 1)).isoformat(),
+        })
+    monkeypatch.setenv("VERITYGRID_OPERATOR_IDENTITIES", json.dumps(identities))
+    with client() as api:
+        for operation in ("pause", "resume"):
+            for actor in ("beta-admin", "alpha-expired"):
+                response = api.post(f"/api/v1/organizations/alpha/{operation}", headers=headers[actor], json={"reason": "Test"})
+                assert response.status_code == 401
+        paused = api.post("/api/v1/organizations/alpha/pause", headers=headers["alpha-admin"], json={"reason": "Test"})
+        assert paused.status_code == 200 and paused.json()["operator_id"] == "alpha-admin"
+        assert api.get("/api/v1/organizations/beta/controls", headers=headers["beta-admin"]).json()["execution_paused"] is False
+        audit = api.get("/api/v1/audit/records?organization_id=alpha", headers=headers["alpha-admin"]).json()
+        assert audit[0]["payload"]["operator_id"] == "alpha-admin"
+
+        credential = "test-beta-agent-credential"
+        registration = api.post("/api/v1/agents", headers=headers["beta-admin"], json={
+            "organization_id": "beta", "name": "Synthetic beta agent", "credential": credential,
+        })
+        assert registration.status_code == 200
+        agent_id = registration.json()["id"]
+        with db.SessionLocal.begin() as session:
+            session.add(RegisteredTool(organization_id="beta", name="issue_refund"))
+            session.add(Policy(organization_id="beta", agent_id=agent_id, version="beta-v1", rules={
+                "allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "500.00",
+                "approval_threshold": "100.00",
+            }))
+        result = api.post("/api/v1/execute", json=refund_payload(
+            organization_id="beta", agent_id=agent_id, credential=credential,
+        )).json()
+        assert result["execution_status"] == "SUCCEEDED"
+
+
+def test_emergency_control_change_rolls_back_if_audit_write_fails(monkeypatch):
+    import app.management as management
+
+    def fail_audit(*_args, **_kwargs):
+        raise RuntimeError("Synthetic audit failure")
+
+    with TestClient(main_module.app, raise_server_exceptions=False) as api:
+        before = api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json()
+        with monkeypatch.context() as patch:
+            patch.setattr(management, "append_audit", fail_audit)
+            response = api.post(f"{DEMO_CONTROLS}/pause", headers=ADMIN, json={"reason": "Test"})
+        assert response.status_code == 500
+        assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == before
+        assert api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json() == []
+
+
+@pytest.mark.parametrize("missing_table", [False, True], ids=["missing-row", "unreadable-table"])
+def test_unavailable_emergency_controls_fail_closed_even_after_restart(gateway_database, monkeypatch, missing_table):
+    from app.models import OrganizationControl
+
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unavailable controls dispatched"))
+    with client() as api:
+        change_pause(api, "pause")
+    with gateway_database.begin() as connection:
+        if missing_table:
+            OrganizationControl.__table__.drop(connection)
+        else:
+            connection.execute(OrganizationControl.__table__.delete())
+
+    with client() as api:
+        assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).status_code == 503
+        response = api.post(f"{DEMO_CONTROLS}/resume", headers=ADMIN, json={"reason": "Test"})
+        assert response.status_code == 503
+        blocked = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert blocked["decision"] == "BLOCK"
+        assert blocked["reason_codes"] == ["ORGANIZATION_CONTROL_UNAVAILABLE"]
+        audit = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()
+        assert audit[-1]["payload"]["reason_codes"] == ["ORGANIZATION_CONTROL_UNAVAILABLE"]
+
+
+def test_pause_and_execution_are_serialized(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import app.management as management
+
+    audit_started = Event()
+    execution_attempted_lock = Event()
+    release_pause = Event()
+    append_audit = management.append_audit
+    lock_writes = db.lock_writes
+
+    def hold_pause_open(*args, **kwargs):
+        audit_started.set()
+        assert release_pause.wait(10)
+        return append_audit(*args, **kwargs)
+
+    def observe_lock_attempt(session):
+        if audit_started.is_set():
+            execution_attempted_lock.set()
+        lock_writes(session)
+
+    monkeypatch.setattr(management, "append_audit", hold_pause_open)
+    monkeypatch.setattr(db, "lock_writes", observe_lock_attempt)
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Paused action dispatched"))
+    with client() as api, ThreadPoolExecutor(max_workers=2) as pool:
+        paused = pool.submit(change_pause, api, "pause")
+        try:
+            assert audit_started.wait(10)
+            execution = pool.submit(api.post, "/api/v1/execute", json=refund_payload())
+            assert execution_attempted_lock.wait(10)
+            assert not execution.done()
+        finally:
+            release_pause.set()
+        assert paused.result(timeout=10)["execution_paused"] is True
+        assert execution.result(timeout=10).json()["reason_codes"] == ["ORGANIZATION_PAUSED"]
+
+
+def test_additive_control_migration_backfills_existing_organizations(gateway_database):
+    from app.models import Organization, OrganizationControl
+
+    config = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
+    with gateway_database.begin() as connection:
+        config.attributes["connection"] = connection
+        if gateway_database.dialect.name == "postgresql":
+            command.downgrade(config, "0001")
+        else:
+            command.upgrade(config, "0001")
+        connection.execute(Organization.__table__.insert().values(id="legacy-org", name="Legacy organization"))
+        command.upgrade(config, "head")
+        command.check(config)
+        control = connection.execute(OrganizationControl.__table__.select()).mappings().one()
+        assert control["organization_id"] == "legacy-org"
+        assert control["execution_paused"] is False and control["version"] == 1
+
+
+@pytest.mark.skipif(bool(getenv("VERITYGRID_TEST_POSTGRES_URL")), reason="Legacy SQLite startup path")
+def test_legacy_sqlite_startup_initializes_controls_without_replacing_existing_data(gateway_database):
+    from app.models import Base, Organization, OrganizationControl
+
+    tables = [table for table in Base.metadata.sorted_tables if table is not OrganizationControl.__table__]
+    with gateway_database.begin() as connection:
+        Base.metadata.create_all(connection, tables=tables)
+        connection.execute(Organization.__table__.insert().values(id="demo-org", name="Legacy name"))
+    with client() as api:
+        response = api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN)
+        assert response.status_code == 200
+        assert response.json()["version"] == 1 and response.json()["execution_paused"] is False
+        with db.SessionLocal() as session:
+            assert session.get(Organization, "demo-org").name == "Legacy name"
