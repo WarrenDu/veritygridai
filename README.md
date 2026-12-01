@@ -38,7 +38,36 @@ Invoke-RestMethod "$base/audit/verify?organization_id=demo-org" `
 
 The expected refund statuses are `SUCCEEDED`, `BLOCKED`, and `BLOCKED` with `REQUIRE_APPROVAL` before review. The last refund retry returns `SUCCEEDED` after review. A completed request can be retried with its original action and idempotency key. The server rejects reuse of that key for a different action.
 
-`POST /api/v1/verify` uses an agent bearer credential and returns an advisory decision. It does not create an approval. To request approval, submit the action to `POST /api/v1/execute`. Until the Python SDK is implemented, Python clients can call these endpoints using an HTTP client.
+`POST /api/v1/verify` uses an agent bearer credential and returns an advisory decision. To request approval, submit the action to `POST /api/v1/execute`.
+
+## Python SDK
+
+From the repository root, run `python -m pip install ./sdk/python`. With the backend running, set `VERITYGRID_API_KEY` to the demo credential for `agent-permitted`.
+
+```python
+import os
+
+from veritygrid import VerityGrid
+
+with VerityGrid(
+    api_key=os.environ["VERITYGRID_API_KEY"],
+    organization_id="demo-org",
+    agent_id="agent-permitted",
+    session_id="sdk-demo",
+) as client:
+    result = client.execute(
+        tool="issue_refund",
+        parameters={"order_id": "ORDER-1024", "amount": "50.00"},
+        idempotency_key="sdk-refund-1024",
+    )
+    print(result.decision, result.execution_status)
+```
+
+`verify()` is advisory. Enforcement requires routing protected actions through `execute()`. If the gateway returns `REQUIRE_APPROVAL`, have an authorized reviewer approve the request, then retry with the returned `approval_id` and the original session, parameters, and idempotency key.
+
+The SDK raises `VerityGridError` for transport errors, HTTP errors, and invalid responses. The timeout is configurable in seconds. After an ambiguous transport failure, retry the same action with its original idempotency key. [HTTPX timeouts](https://www.python-httpx.org/advanced/timeouts/)
+
+Run `python -m pytest -q sdk/python/tests` from the repository root after installing the SDK and backend test dependencies.
 
 ## Architecture
 
