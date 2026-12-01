@@ -25,6 +25,8 @@ A deployment-configured bearer token authorizes a reviewer for the synthetic ten
 
 The separate demo admin token authorizes agent credential rotation, disablement, and policy publication. A policy publication replaces the active per-agent version atomically. Approval fingerprints incorporate the policy and credential state, so old approvals cannot authorize new executions after either changes. Management changes and review decisions append audit events in the same transaction. The policy preview evaluates a hypothetical action without tool dispatch or a database write.
 
+Newly issued credentials carry an expiration and operation scopes. The gateway checks them before advisory verification, protected dispatch, and cached execution retrieval. Existing demo credentials retain their original behavior until rotation. Credential metadata, the replacement hash, and its audit event commit together.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.

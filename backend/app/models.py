@@ -33,6 +33,13 @@ class Agent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class CredentialGrant(Base):
+    __tablename__ = "credential_grants"
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), primary_key=True)
+    scopes: Mapped[list] = mapped_column(JSON, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class RegisteredTool(Base):
     __tablename__ = "registered_tools"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_text)

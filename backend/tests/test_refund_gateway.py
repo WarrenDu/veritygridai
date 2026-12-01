@@ -334,3 +334,42 @@ def test_admin_audit_pagination_returns_redacted_events():
         assert first[0]["payload"]["event"] == "verification"
         assert second[0]["payload"]["event"] == "tool_executed"
         assert action["credential"] not in second_response.text
+
+
+def test_credential_scope_and_expiration_gate_both_routes(monkeypatch):
+    from app.models import CredentialGrant, utcnow
+
+    with client() as api:
+        monkeypatch.setattr(main_module._environment, "execute_refund",
+                            lambda *_: pytest.fail("Out-of-scope credential dispatched"))
+        rotated = api.post(
+            "/api/v1/agents/agent-permitted/rotate?organization_id=demo-org",
+            headers=ADMIN, json={"scopes": ["verify"], "expires_in_hours": 1},
+        )
+        assert rotated.status_code == 200
+        assert rotated.json()["scopes"] == ["verify"]
+        action = refund_payload(credential=rotated.json()["credential"])
+        headers = {"Authorization": f"Bearer {action['credential']}"}
+        assert api.post("/api/v1/verify", json=action, headers=headers).json()["decision"] == "ALLOW"
+        assert api.post("/api/v1/execute", json=action).json()["reason_codes"] == ["INVALID_CREDENTIAL"]
+        with db.SessionLocal.begin() as session:
+            session.get(CredentialGrant, "agent-permitted").expires_at = utcnow()
+        assert api.post("/api/v1/verify", json=action, headers=headers).status_code == 401
+
+
+def test_expired_execute_credential_cannot_retrieve_cached_result():
+    from app.models import CredentialGrant, utcnow
+
+    with client() as api:
+        rotated = api.post(
+            "/api/v1/agents/agent-permitted/rotate?organization_id=demo-org",
+            headers=ADMIN, json={"scopes": ["execute"]},
+        )
+        assert rotated.status_code == 200
+        action = refund_payload(credential=rotated.json()["credential"])
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+        with db.SessionLocal.begin() as session:
+            session.get(CredentialGrant, "agent-permitted").expires_at = utcnow()
+        response = api.post("/api/v1/execute", json=action).json()
+        assert response["reason_codes"] == ["INVALID_CREDENTIAL"]
+        assert "execution" not in response

@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from .audit import append_audit, verify_audit_chain
+from .credentials import issue_grant
 from .db import Base, SessionLocal, engine, get_db, get_write_db
 from .environment import SyntheticRefundEnvironment
 from .gateway import Gateway
@@ -134,6 +135,7 @@ def register_agent(
     )
     db.add(agent)
     db.flush()
+    issue_grant(db, agent.id, payload.credential_options)
     append_audit(db, agent.organization_id, {"event": "agent_registered", "agent_id": agent.id})
     return {"id": agent.id, "organization_id": agent.organization_id, "name": agent.name, "active": agent.active}
 
@@ -144,7 +146,7 @@ def verify(
     db: Session = Depends(get_write_db, scope="function"),
 ) -> dict:
     gateway = Gateway(db, _environment)
-    if auth is None or gateway.authenticate(payload.organization_id, payload.agent_id, auth.credentials) is None:
+    if auth is None or gateway.authenticate(payload.organization_id, payload.agent_id, auth.credentials, "verify") is None:
         raise HTTPException(401, "Agent authentication required", headers={"WWW-Authenticate": "Bearer"})
     return gateway.verify(
         payload.organization_id,

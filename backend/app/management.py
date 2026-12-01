@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .audit import append_audit
+from .credentials import CredentialOptions, issue_grant
 from .db import get_db, get_write_db
 from .models import Agent, ApprovalRequest, AuditRecord, Policy, RegisteredTool, utcnow
 from .operators import bearer, require_demo_operator
@@ -65,16 +66,20 @@ def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50,
 
 
 @router.post("/agents/{agent_id}/rotate")
-def rotate_agent(agent_id: str, organization_id: str, response: Response, auth: Auth, db: WriteDB) -> dict:
+def rotate_agent(
+    agent_id: str, organization_id: str, response: Response, auth: Auth, db: WriteDB,
+    options: CredentialOptions | None = None,
+) -> dict:
     require_demo_operator(organization_id, "ADMIN", auth)
     agent = find_agent(db, organization_id, agent_id)
     if not agent.active or agent.disabled_at is not None:
         raise HTTPException(409, "Agent is disabled")
     credential = token_urlsafe(32)
     agent.credential_hash = bcrypt.hashpw(credential.encode(), bcrypt.gensalt()).decode()
+    grant = issue_grant(db, agent.id, options or CredentialOptions())
     append_audit(db, organization_id, {"event": "agent_credential_rotated", "agent_id": agent.id})
     response.headers["Cache-Control"] = "no-store"
-    return {**agent_details(agent), "credential": credential}
+    return {**agent_details(agent), "credential": credential, "scopes": grant.scopes, "expires_at": grant.expires_at}
 
 
 @router.post("/agents/{agent_id}/disable")

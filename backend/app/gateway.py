@@ -8,10 +8,12 @@ import bcrypt
 from sqlalchemy.orm import Session
 
 from .audit import append_audit
+from .credentials import Scope, grant_allows
 from .environment import SyntheticRefundEnvironment
 from .models import (
     Agent,
     ApprovalRequest,
+    CredentialGrant,
     ExecutionRecord,
     Policy,
     RegisteredTool,
@@ -27,7 +29,7 @@ class Gateway:
         self.environment = environment
         self.policy_engine = PolicyEngine()
 
-    def authenticate(self, organization_id: str, agent_id: str, credential: str) -> Agent | None:
+    def authenticate(self, organization_id: str, agent_id: str, credential: str, scope: Scope) -> Agent | None:
         agent = (
             self.db.query(Agent)
             .filter(
@@ -39,6 +41,9 @@ class Gateway:
             .first()
         )
         if agent is None:
+            return None
+        grant = self.db.get(CredentialGrant, agent.id)
+        if grant is not None and not grant_allows(grant, scope, utcnow()):
             return None
         try:
             if bcrypt.checkpw(credential.encode("utf-8"), agent.credential_hash.encode("utf-8")):
@@ -130,7 +135,7 @@ class Gateway:
         idempotency_key: str,
         approval_id: str | None = None,
     ) -> dict:
-        agent = self.authenticate(organization_id, agent_id, credential)
+        agent = self.authenticate(organization_id, agent_id, credential, "execute")
         if agent is None:
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["INVALID_CREDENTIAL"]}
 

@@ -2,11 +2,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
+from .credentials import CredentialOptions
+
 
 class AgentCreate(BaseModel):
     organization_id: str
     name: str
     credential: str = Field(min_length=16)
+    credential_options: CredentialOptions = Field(default_factory=CredentialOptions)
 
 
 class VerificationRequest(BaseModel):

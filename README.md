@@ -90,6 +90,8 @@ The [interactive API docs](http://localhost:8000/docs) expose these endpoints un
 
 Call `client.audit_records(admin_token=..., after_sequence=0, limit=50)` from operator code. Pass the last returned sequence to fetch the next page. Keep the admin token in operator code, outside agent configuration.
 
+Newly registered and rotated credentials default to a 24-hour lifetime and both `verify` and `execute` scopes. To issue a one-hour advisory credential, send `{"scopes":["verify"],"expires_in_hours":1}` as the rotation body or as `credential_options` in the registration body. Lifetimes range from 1 to 720 hours. Agent policies still control which tools and actions the agent can use. Existing credentials retain their previous behavior until an admin rotates or disables them.
+
 ### Try a proposed policy
 
 In **Developer infrastructure**, open the policy preview route and choose **Try it out**. Use `agent-permitted` as the agent ID and this request body.
