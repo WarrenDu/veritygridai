@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .audit import append_audit, verify_audit_chain
 from .credentials import issue_grant
-from .db import Base, SessionLocal, engine, get_db, get_write_db
+from .db import Base, SessionLocal, engine, get_db, get_write_db, lock_writes
 from .environment import SyntheticRefundEnvironment
 from .gateway import Gateway
 from .models import (
@@ -35,9 +35,11 @@ async def lifespan(_: FastAPI):
 
 
 def startup() -> None:
-    Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "sqlite":
+        Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
+        lock_writes(db)
         org = db.query(Organization).filter(Organization.id == "demo-org").first()
         if org is None:
             org = Organization(id="demo-org", name="Synthetic Demonstration Organization")

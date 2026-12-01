@@ -1,8 +1,15 @@
+from os import getenv
+from pathlib import Path
+from uuid import uuid4
+
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
 import pytest
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.schema import CreateSchema, DropSchema
 from app import db
 from app.environment import SyntheticRefundEnvironment
 import app.main as main_module
@@ -12,17 +19,52 @@ REVIEWER = {"Authorization": "Bearer " + "reviewer-fixture-token-123456789012"}
 ADMIN = {"Authorization": "Bearer " + "admin-fixture-token-123456789012345"}
 
 
+@pytest.fixture
+def gateway_database(tmp_path):
+    url = getenv("VERITYGRID_TEST_POSTGRES_URL")
+    if not url:
+        engine = create_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+        return
+
+    schema = f"vg_test_{uuid4().hex}"
+    admin_engine = db.create_database_engine(url)
+    engine = db.create_database_engine(url)
+    with admin_engine.begin() as connection:
+        connection.execute(CreateSchema(schema))
+
+    @event.listens_for(engine, "connect")
+    def set_search_path(driver_connection, _):
+        with driver_connection.cursor() as cursor:
+            cursor.execute(f'SET search_path TO "{schema}"')
+        driver_connection.commit()
+
+    try:
+        config = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
+        with engine.begin() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+            command.check(config)
+        yield engine
+    finally:
+        engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin_engine.dispose()
+
+
 @pytest.fixture(autouse=True)
-def reset_demo_state(tmp_path, monkeypatch):
-    engine = create_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+def reset_demo_state(gateway_database, monkeypatch):
+    engine = gateway_database
     monkeypatch.setattr(main_module, "engine", engine)
     monkeypatch.setattr(main_module, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
     monkeypatch.setattr(db, "SessionLocal", main_module.SessionLocal)
     monkeypatch.setattr(main_module, "_environment", SyntheticRefundEnvironment())
     monkeypatch.setenv("VERITYGRID_DEMO_REVIEWER_TOKEN", REVIEWER["Authorization"].split()[1])
     monkeypatch.setenv("VERITYGRID_DEMO_ADMIN_TOKEN", ADMIN["Authorization"].split()[1])
-    yield
-    engine.dispose()
 
 
 def client() -> TestClient:
