@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verification Playground | VerityGrid AI</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; color: #182538; background: #edf2f7; }
+    header { padding: 1rem max(1rem, calc((100% - 68rem) / 2)); background: #122840; color: #fff; }
+    header a { color: #d5e9fd; }
+    nav { display: flex; justify-content: space-between; gap: 1rem; }
+    main { max-width: 70rem; margin: auto; padding: 2rem 1rem; }
+    h1 { font-size: clamp(1.8rem, 5vw, 2.7rem); margin: 0; line-height: 1.15; }
+    h2 { font-size: 1.2rem; margin: 0 0 1rem; }
+    p { margin: .6rem 0 1.5rem; }
+    .layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; align-items: start; }
+    .panel { padding: clamp(1rem, 3vw, 1.5rem); background: white; border: 1px solid #cbd6e2; border-radius: .8rem; }
+    .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    label { display: block; margin-bottom: 1rem; font-weight: 600; }
+    .fields label { margin: 0 0 1rem; }
+    input, textarea { display: block; width: 100%; padding: .65rem; margin-top: .35rem; color: inherit; background: #f7f9fc; border: 1px solid #8598ac; border-radius: .35rem; font: inherit; }
+    textarea, code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+    textarea { resize: vertical; }
+    button { padding: .65rem 1rem; background: #154a80; border: 0; border-radius: .35rem; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .65; cursor: wait; }
+    :focus-visible { outline: 3px solid #357cbd; outline-offset: 2px; }
+    #result p { margin-bottom: 1rem; }
+    #result ul { padding-left: 1.3rem; }
+    #decision { display: inline-block; background: #e6edf5; padding: .25rem .6rem; border-radius: .35rem; }
+    #decision[hidden] { display: none; }
+    #decision[data-state="ALLOW"] { color: #075a32; background: #dcf6e9; }
+    #decision[data-state="BLOCK"], #decision[data-state="error"] { color: #8a152b; background: #ffedf0; }
+    #decision[data-state="REQUIRE_APPROVAL"] { color: #704100; background: #fff1ca; }
+    @media (max-width: 46rem) { .layout { grid-template-columns: 1fr; } }
+    @media (max-width: 28rem) { .fields { grid-template-columns: 1fr; gap: 0; } }
+  </style>
+</head>
+<body>
+  <header><nav aria-label="Project"><strong>VerityGrid AI</strong><a href="/docs">API docs</a></nav></header>
+  <main>
+    <h1>Verification Playground</h1>
+    <p>Evaluate a synthetic action against proposed policy rules before publishing them.</p>
+    <div class="layout">
+      <form id="preview" class="panel">
+        <h2>Preview inputs</h2>
+        <div class="fields">
+          <label>Organization ID<input id="organization" value="demo-org" required></label>
+          <label>Agent ID<input id="agent" value="agent-permitted" required></label>
+        </div>
+        <label>Admin bearer token<input id="token" type="password" autocomplete="off" required></label>
+        <label>Tool name<input id="tool" value="issue_refund" maxlength="200" required></label>
+        <label>Action parameters (JSON)<textarea id="parameters" rows="4" spellcheck="false" required>{
+  "order_id": "ORDER-1024",
+  "amount": "50.00"
+}</textarea></label>
+        <label>Proposed rules (JSON)<textarea id="rules" rows="7" spellcheck="false" required>{
+  "allow_tools": ["issue_refund"],
+  "deny_tools": [],
+  "daily_limit": "500.00",
+  "approval_threshold": "100.00"
+}</textarea></label>
+        <button id="run" type="submit">Run policy preview</button>
+      </form>
+      <section class="panel" aria-labelledby="result-heading">
+        <h2 id="result-heading">Policy decision</h2>
+        <div id="result" role="status" aria-atomic="true">
+          <strong id="decision" hidden></strong>
+          <p id="explanation">Run a preview to see the decision and reason codes.</p>
+          <ul id="reasons" hidden></ul>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const field = (id) => document.getElementById(id);
+    const decisions = { ALLOW: 'Allow', BLOCK: 'Block', REQUIRE_APPROVAL: 'Require approval' };
+
+    function readObject(id, label) {
+      let value;
+      try {
+        value = JSON.parse(field(id).value);
+      } catch {
+        throw new Error(`${label} must contain valid JSON.`);
+      }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`${label} must be a JSON object.`);
+      }
+      return value;
+    }
+
+    function showResult(state, label, message, codes = []) {
+      field('decision').dataset.state = state;
+      field('decision').textContent = label;
+      field('decision').hidden = false;
+      field('explanation').textContent = message;
+      const reasons = field('reasons');
+      reasons.replaceChildren(...codes.map((code) => {
+        const item = document.createElement('li');
+        const text = document.createElement('code');
+        text.textContent = code;
+        item.append(text);
+        return item;
+      }));
+      reasons.hidden = codes.length === 0;
+    }
+
+    function errorMessage(detail, status) {
+      if (typeof detail === 'string') return detail;
+      if (Array.isArray(detail)) {
+        return detail.map(({ loc, msg }) => `${loc.slice(1).join('.')}: ${msg}`).join(' ');
+      }
+      return `The API returned HTTP ${status}.`;
+    }
+
+    field('preview').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const run = field('run');
+      if (run.disabled) return;
+      run.disabled = true;
+      try {
+        const organization = field('organization').value.trim();
+        const agent = field('agent').value.trim();
+        const token = field('token').value.trim();
+        const tool = field('tool').value.trim();
+        if (!organization || !agent || !token || !tool) {
+          throw new Error('Enter the organization, agent, admin token, and tool name.');
+        }
+        const parameters = readObject('parameters', 'Action parameters');
+        const rules = readObject('rules', 'Proposed rules');
+        const query = new URLSearchParams({ organization_id: organization });
+        showResult('pending', 'Running preview', 'Waiting for the policy decision.');
+        const response = await fetch(`/api/v1/agents/${encodeURIComponent(agent)}/policies/preview?${query}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tool, parameters, rules }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(errorMessage(result.detail, response.status));
+        if (!Object.hasOwn(decisions, result.decision) || typeof result.explanation !== 'string' ||
+            !Array.isArray(result.reason_codes)) {
+          throw new Error('The API returned an invalid policy decision.');
+        }
+        showResult(result.decision, decisions[result.decision], result.explanation, result.reason_codes);
+      } catch (error) {
+        showResult('error', 'Preview failed', error.message);
+      } finally {
+        run.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
