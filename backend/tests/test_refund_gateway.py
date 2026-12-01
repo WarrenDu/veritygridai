@@ -373,3 +373,29 @@ def test_expired_execute_credential_cannot_retrieve_cached_result():
         response = api.post("/api/v1/execute", json=action).json()
         assert response["reason_codes"] == ["INVALID_CREDENTIAL"]
         assert "execution" not in response
+
+
+def test_admin_can_page_agent_activity_without_exposing_credentials_or_other_agents():
+    with client() as api:
+        tenant = {"organization_id": "demo-org"}
+        action = refund_payload(agent="approval", amount="150.00")
+        pending = api.post("/api/v1/execute", json=action).json()
+        approval_id = pending["approval_id"]
+        assert api.post(f"/api/v1/approvals/{approval_id}/approve", params=tenant, headers=REVIEWER).status_code == 200
+        assert api.post("/api/v1/execute", json={**action, "approval_id": approval_id}).json()["execution_status"] == "SUCCEEDED"
+        assert api.post("/api/v1/execute", json=refund_payload(agent="unauthorized")).json()["decision"] == "BLOCK"
+        rotated = api.post("/api/v1/agents/agent-approval/rotate", params=tenant, headers=ADMIN).json()
+        url = "/api/v1/agents/agent-approval/activity"
+        assert api.get(url, params=tenant, headers=REVIEWER).status_code == 401
+        assert api.get(url, params={"organization_id": "other"}, headers=ADMIN).status_code == 401
+        first = api.get(url, params={**tenant, "limit": 2}, headers=ADMIN)
+        second = api.get(url, params={**tenant, "limit": 3, "offset": 2}, headers=ADMIN)
+        assert first.status_code == second.status_code == 200
+        history = first.json() + second.json()
+        assert [item["kind"] for item in history] == [
+            "credential", "execution", "verification", "approval", "verification",
+        ]
+        assert history[3]["id"] == approval_id and history[3]["outcome"] == "APPROVED"
+        assert len({item["id"] for item in history}) == 5
+        assert rotated["credential"] not in first.text + second.text
+        assert "parameters" not in first.text + second.text

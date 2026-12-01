@@ -78,6 +78,7 @@ The [interactive API docs](http://localhost:8000/docs) expose these endpoints un
 | Role | Endpoint | Operation |
 | --- | --- | --- |
 | Admin | `GET /api/v1/agents` | List agents and their active status |
+| Admin | `GET /api/v1/agents/{agent_id}/activity` | Page through an agent's verification, approval, execution, and credential activity |
 | Admin | `POST /api/v1/agents/{agent_id}/rotate` | Replace the credential immediately and return the new secret once |
 | Admin | `POST /api/v1/agents/{agent_id}/disable` | Revoke gateway access for an agent |
 | Admin | `GET /api/v1/agents/{agent_id}/policies` | Inspect active and historical policy versions |
@@ -89,6 +90,8 @@ The [interactive API docs](http://localhost:8000/docs) expose these endpoints un
 | Admin | `GET /api/v1/audit/records` | Read redacted audit records ordered by sequence |
 
 Call `client.audit_records(admin_token=..., after_sequence=0, limit=50)` from operator code. Pass the last returned sequence to fetch the next page. Keep the admin token in operator code, outside agent configuration.
+
+The activity endpoint returns newest records first and accepts `limit` (1–100) and `offset`. Each entry includes its source record ID, type, timestamp, and outcome. Tool-related entries also include the tool name. Approval entries show the stored status at the time the page is read. Activity summaries omit request parameters and credentials.
 
 Newly registered and rotated credentials default to a 24-hour lifetime and both `verify` and `execute` scopes. To issue a one-hour advisory credential, send `{"scopes":["verify"],"expires_in_hours":1}` as the rotation body or as `credential_options` in the registration body. Lifetimes range from 1 to 720 hours. Agent policies still control which tools and actions the agent can use. Existing credentials retain their previous behavior until an admin rotates or disables them.
 

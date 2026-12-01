@@ -6,13 +6,16 @@ import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, update
+from sqlalchemy import literal, select, union_all, update
 from sqlalchemy.orm import Session
 
 from .audit import append_audit
 from .credentials import CredentialOptions, issue_grant
 from .db import get_db, get_write_db
-from .models import Agent, ApprovalRequest, AuditRecord, Policy, RegisteredTool, utcnow
+from .models import (
+    Agent, ApprovalRequest, AuditRecord, ExecutionRecord, Policy, RegisteredTool,
+    VerificationDecision, utcnow,
+)
 from .operators import bearer, require_demo_operator
 from .policies import PolicyEngine, RefundPolicy
 
@@ -63,6 +66,39 @@ def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50,
     agents = db.scalars(select(Agent).filter_by(organization_id=organization_id).order_by(Agent.id)
                         .limit(limit).offset(offset))
     return [agent_details(agent) for agent in agents]
+
+
+@router.get("/agents/{agent_id}/activity")
+def agent_activity(
+    agent_id: str, organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0,
+) -> list[dict]:
+    require_demo_operator(organization_id, "ADMIN", auth)
+    find_agent(db, organization_id, agent_id)
+    decisions = select(
+        VerificationDecision.id, literal("verification").label("kind"), VerificationDecision.created_at,
+        VerificationDecision.decision.label("outcome"), VerificationDecision.tool_name,
+    ).where(VerificationDecision.organization_id == organization_id, VerificationDecision.agent_id == agent_id)
+    approvals = select(
+        ApprovalRequest.id, literal("approval"), ApprovalRequest.created_at, ApprovalRequest.status,
+        ApprovalRequest.tool_name,
+    ).where(ApprovalRequest.organization_id == organization_id, ApprovalRequest.agent_id == agent_id)
+    executions = select(
+        ExecutionRecord.id, literal("execution"), ExecutionRecord.created_at, ExecutionRecord.status,
+        ExecutionRecord.tool_name,
+    ).where(ExecutionRecord.organization_id == organization_id, ExecutionRecord.agent_id == agent_id)
+    event = AuditRecord.payload["event"].as_string()
+    credentials = select(
+        AuditRecord.id, literal("credential"), AuditRecord.created_at, event, literal(None),
+    ).where(
+        AuditRecord.organization_id == organization_id,
+        AuditRecord.payload["agent_id"].as_string() == agent_id,
+        event.in_(("agent_registered", "agent_credential_rotated", "agent_disabled")),
+    )
+    activity = union_all(decisions, approvals, executions, credentials).subquery()
+    rows = db.execute(select(activity).order_by(
+        activity.c.created_at.desc(), activity.c.kind, activity.c.id,
+    ).limit(limit).offset(offset)).mappings()
+    return [dict(row) for row in rows]
 
 
 @router.post("/agents/{agent_id}/rotate")
