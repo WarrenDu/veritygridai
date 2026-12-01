@@ -47,7 +47,7 @@ jobs:
         run: |
           docker run --detach --name veritygrid-smoke --publish 127.0.0.1:8000:8000 "$IMAGE"
           trap 'docker logs veritygrid-smoke; docker rm --force veritygrid-smoke' EXIT
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 \
+          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 --max-time 3 \
             http://127.0.0.1:8000/health
       - name: Publish tested image
         env:
