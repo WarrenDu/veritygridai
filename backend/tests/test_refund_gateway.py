@@ -631,6 +631,82 @@ def change_pause(api, operation, reason="Synthetic incident"):
     return response.json()
 
 
+def test_pause_resume_and_order_denial_take_precedence_over_approved_refund(monkeypatch):
+    from unittest.mock import Mock
+
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    tenant = {"organization_id": "demo-org"}
+    action = refund_payload(agent="approval", amount="120.00")
+    policy_url = "/api/v1/agents/agent-approval/policies"
+    rules = {
+        "allow_tools": ["issue_refund"], "deny_tools": [], "allow_orders": ["ORDER-1024"],
+        "daily_limit": "500.00", "monthly_limit": "175.00", "approval_threshold": "100.00",
+    }
+    with client() as api:
+        assert api.post(policy_url, params=tenant, headers=ADMIN, json={
+            "version": "phase4-allowed", "rules": rules,
+        }).status_code == 201
+        pending = api.post("/api/v1/execute", json=action).json()
+        assert pending["decision"] == "REQUIRE_APPROVAL"
+        approval_id = pending["approval_id"]
+        assert api.post(f"/api/v1/approvals/{approval_id}/approve", params=tenant, headers=REVIEWER).status_code == 200
+        approved = {**action, "approval_id": approval_id}
+
+        change_pause(api, "pause")
+        assert api.post("/api/v1/execute", json=approved).json()["reason_codes"] == ["ORGANIZATION_PAUSED"]
+        change_pause(api, "resume")
+        assert api.post("/api/v1/execute", json=approved).json()["reason_codes"] == ["INVALID_APPROVAL"]
+        assert api.post(policy_url, params=tenant, headers=ADMIN, json={
+            "version": "phase4-denied", "rules": {**rules, "deny_orders": ["ORDER-1024"]},
+        }).status_code == 201
+        for payload in (action, approved):
+            assert api.post("/api/v1/execute", json=payload).json()["reason_codes"] == ["EXPLICIT_RESOURCE_DENY"]
+        dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize(("daily_limit", "monthly_limit", "reason"), [
+    ("175.00", "500.00", "DAILY_LIMIT_EXCEEDED"),
+    ("500.00", "175.00", "MONTHLY_LIMIT_EXCEEDED"),
+    ("175.00", "175.00", "DAILY_LIMIT_EXCEEDED"),
+])
+def test_budget_precedence_preserves_approved_action_and_exact_retries(monkeypatch, daily_limit, monthly_limit, reason):
+    from datetime import datetime, timezone
+    from unittest.mock import Mock
+
+    from app.models import ApprovalRequest
+
+    monkeypatch.setattr("app.gateway.utcnow", lambda: datetime(2030, 6, 1, 12, tzinfo=timezone.utc))
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    tenant = {"organization_id": "demo-org"}
+    action = refund_payload(agent="approval", amount="120.00", idempotency_key="approved")
+    spend = refund_payload(agent="approval", amount="60.00", idempotency_key="spend")
+    with client() as api:
+        assert api.post("/api/v1/agents/agent-approval/policies", params=tenant, headers=ADMIN, json={
+            "version": "phase4-budgets", "rules": {
+                "allow_tools": ["issue_refund"], "deny_tools": [], "allow_orders": ["ORDER-1024"],
+                "daily_limit": daily_limit, "monthly_limit": monthly_limit, "approval_threshold": "100.00",
+            },
+        }).status_code == 201
+        pending = api.post("/api/v1/execute", json=action).json()
+        assert pending["decision"] == "REQUIRE_APPROVAL"
+        approval_id = pending["approval_id"]
+        assert api.post(f"/api/v1/approvals/{approval_id}/approve", params=tenant, headers=REVIEWER).status_code == 200
+        original = api.post("/api/v1/execute", json=spend).json()
+        assert original["execution_status"] == "SUCCEEDED"
+        assert api.post("/api/v1/execute", json=spend).json() == original
+        # Another $56 would exceed the tightest cap if the stored retry were counted twice.
+        remaining = refund_payload(agent="approval", amount="56.00", idempotency_key="remaining")
+        assert api.post("/api/v1/execute", json=remaining).json()["execution_status"] == "SUCCEEDED"
+        blocked = api.post("/api/v1/execute", json={**action, "approval_id": approval_id}).json()
+        assert blocked == {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": [reason]}
+        assert dispatch.call_count == 2
+        with db.SessionLocal() as session:
+            assert session.get(ApprovalRequest, approval_id).consumed_at is None
+        assert api.get("/api/v1/audit/verify", params=tenant, headers=ADMIN).json()["valid"]
+
+
 def test_pause_blocks_new_actions_but_preserves_exact_cached_retry(monkeypatch):
     from unittest.mock import Mock
 

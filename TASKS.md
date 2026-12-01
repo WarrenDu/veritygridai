@@ -32,7 +32,7 @@
 - [x] 4.2 Resource-level permissions using validated order identifiers.
 - [x] 4.3 Per-agent monthly spending limits by UTC calendar month.
 - [ ] Add organization-wide shared budgets as a later extension.
-- [ ] 4.4 Combined policy precedence, regression testing, and documentation.
+- [x] 4.4 Combined policy precedence, regression testing, and documentation. Full backend and SDK runs passed on SQLite (72 passed, 2 skipped) and PostgreSQL 17 (71 passed, 3 skipped). Both runs skipped the Redis integration tests, and PostgreSQL also skipped the SQLite-only startup test.
 
 ## Phase 5 — Task Verification and Evaluation
 

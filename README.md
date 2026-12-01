@@ -188,6 +188,14 @@ Invoke-RestMethod $base/execute -Method Post -ContentType application/json -Body
 Invoke-RestMethod "$base/audit/verify?organization_id=demo-org" -Headers $admin
 ```
 
+### How refund controls interact
+
+For protected execution, the gateway authenticates the agent, checks its execution scope, and applies configured rate limits before looking up the idempotency key. An exactly matching completed request returns its stored result without dispatch or additional spending. Reusing a key with a different action or agent returns `IDEMPOTENCY_CONFLICT`.
+
+For a new action, emergency controls are checked before tool and order policy. Explicit tool and order denies take precedence over their corresponding allow lists. A policy block takes precedence over an approval, and a pause or resume invalidates approvals issued under an earlier control version.
+
+The policy also checks the refund amount against the daily ceiling and then the monthly ceiling before deciding if human approval is required. For protected execution, after any required approval is validated, the gateway checks cumulative daily spending before cumulative monthly spending. A budget block leaves the approval unconsumed and prevents tool dispatch.
+
 ## Architecture
 
 - `app/policies.py`: deterministic policy evaluation

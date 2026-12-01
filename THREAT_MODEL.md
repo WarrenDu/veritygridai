@@ -38,6 +38,8 @@ Each genuine transition increments the control version. Approval fingerprints in
 
 Missing, invalid, or unreadable control state prevents new dispatch. The service records a block when its audit store is reachable and fails the request if it cannot use the database safely. SQLite startup initializes legacy databases once, and PostgreSQL migration initializes existing organizations. Subsequent startups do not recreate missing control state. All serving replicas must support the control before operators rely on it.
 
+For new refunds, the gateway checks emergency controls before evaluating tool and order policy. A valid approval cannot override a policy deny or a cumulative spending limit. Within the write transaction, cumulative daily spending takes precedence over monthly spending, and a budget block occurs before the approval can be consumed.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.
