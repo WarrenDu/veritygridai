@@ -1,6 +1,7 @@
 import hashlib
 import json
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -24,10 +25,14 @@ from .policies import PolicyEngine
 
 
 class Gateway:
-    def __init__(self, db: Session, environment: SyntheticRefundEnvironment) -> None:
+    def __init__(
+        self, db: Session, environment: SyntheticRefundEnvironment,
+        *, check_rate_limit: Callable[[str, str, Scope], None] | None = None,
+    ) -> None:
         self.db = db
         self.environment = environment
         self.policy_engine = PolicyEngine()
+        self.check_rate_limit = check_rate_limit
 
     def authenticate(self, organization_id: str, agent_id: str, credential: str, scope: Scope) -> Agent | None:
         agent = (
@@ -46,11 +51,14 @@ class Gateway:
         if grant is not None and not grant_allows(grant, scope, utcnow()):
             return None
         try:
-            if bcrypt.checkpw(credential.encode("utf-8"), agent.credential_hash.encode("utf-8")):
-                return agent
+            valid = bcrypt.checkpw(credential.encode("utf-8"), agent.credential_hash.encode("utf-8"))
         except ValueError:
             return None
-        return None
+        if not valid:
+            return None
+        if self.check_rate_limit is not None:
+            self.check_rate_limit(agent.organization_id, agent.id, scope)
+        return agent
 
     def verify(self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict, *, create_approval: bool = False) -> dict:
         started = time.perf_counter()

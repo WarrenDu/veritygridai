@@ -22,11 +22,12 @@
 ## Phase 3 milestones
 
 - [x] Add PostgreSQL support, an initial Alembic migration, and PostgreSQL CI coverage for the refund gateway.
+- [x] Add Redis-backed rate limiting for authenticated verification and execution requests.
 
 ## Remaining work
 
 - [ ] Expand the Python SDK with shadow mode, task verification, and evaluation calls as those backend capabilities land.
-- [ ] Add Redis-backed rate limiting and deployment identity management.
+- [ ] Add deployment identity management.
 - [ ] Expand policies for monthly budgets, resource permissions, and organization-wide emergency controls.
 - [ ] Add task verification, evaluation datasets and benchmarks, dashboard, and MCP and model adapters.
 - [ ] Add external audit checkpoints and reconciliation for downstream side effects.

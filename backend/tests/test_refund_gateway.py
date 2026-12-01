@@ -216,6 +216,43 @@ def test_concurrent_refunds_cannot_exceed_daily_limit():
         assert any(result.get("reason_codes") == ["DAILY_LIMIT_EXCEEDED"] for result in results)
 
 
+@pytest.mark.skipif(not getenv("VERITYGRID_TEST_REDIS_URL"), reason="Requires Redis")
+def test_rate_limit_applies_after_authentication_and_before_gateway_writes(monkeypatch):
+    from unittest.mock import Mock
+
+    from app import rate_limit
+    from app.models import ExecutionRecord, VerificationDecision
+
+    monkeypatch.setattr(rate_limit, "_KEY_PREFIX", f"veritygrid:test:{uuid4().hex}")
+    monkeypatch.setattr(main_module.settings, "redis_url", getenv("VERITYGRID_TEST_REDIS_URL"))
+    monkeypatch.setattr(main_module.settings, "rate_limit_requests", 1)
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    payload = refund_payload()
+    verify_payload = {key: value for key, value in payload.items() if key not in {"credential", "idempotency_key"}}
+    auth = {"Authorization": f"Bearer {payload['credential']}"}
+
+    with client() as test_client:
+        invalid = test_client.post("/api/v1/execute", json={**payload, "credential": "invalid-credential"})
+        assert invalid.json()["reason_codes"] == ["INVALID_CREDENTIAL"]
+        assert test_client.post("/api/v1/verify", json=verify_payload).status_code == 401
+        assert test_client.post("/api/v1/verify", headers=auth, json=verify_payload).json()["decision"] == "ALLOW"
+        limited_verify = test_client.post("/api/v1/verify", headers=auth, json=verify_payload)
+        assert limited_verify.status_code == 429
+        assert 1 <= int(limited_verify.headers["Retry-After"]) <= main_module.settings.rate_limit_window_seconds
+
+        assert test_client.post("/api/v1/execute", json=payload).json()["execution_status"] == "SUCCEEDED"
+        assert test_client.post("/api/v1/execute", json=payload).status_code == 429
+        limited_execute = test_client.post("/api/v1/execute", json={**payload, "idempotency_key": "second-refund"})
+        assert limited_execute.status_code == 429
+        assert 1 <= int(limited_execute.headers["Retry-After"]) <= main_module.settings.rate_limit_window_seconds
+
+    dispatch.assert_called_once()
+    with db.SessionLocal() as session:
+        assert session.query(ExecutionRecord).count() == 1
+        assert session.query(VerificationDecision).count() == 2
+
+
 def test_failed_audit_write_rolls_back_refund(monkeypatch):
     import app.gateway as gateway_module
     from app.models import ExecutionRecord, VerificationDecision
