@@ -3,4 +3,7 @@ services:
     build:
       context: ./backend
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    environment:
+      VERITYGRID_DEMO_REVIEWER_TOKEN: ${VERITYGRID_DEMO_REVIEWER_TOKEN:-}
+      VERITYGRID_DEMO_ADMIN_TOKEN: ${VERITYGRID_DEMO_ADMIN_TOKEN:-}

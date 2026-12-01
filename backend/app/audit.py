@@ -29,8 +29,7 @@ def append_audit(db: Session, organization_id: str, payload: dict) -> AuditRecor
         record_hash=record_hash,
     )
     db.add(record)
-    db.commit()
-    db.refresh(record)
+    db.flush()
     return record
 
 
@@ -42,7 +41,9 @@ def verify_audit_chain(db: Session, organization_id: str) -> bool:
         .all()
     )
     previous = "0" * 64
-    for record in records:
+    for sequence, record in enumerate(records, start=1):
+        if record.sequence != sequence:
+            return False
         canonical = json.dumps(
             {
                 "sequence": record.sequence,

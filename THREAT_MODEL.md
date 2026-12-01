@@ -17,6 +17,12 @@
 4. **Reviewers to approvals**: Approval is bound to exact identity, action, parameters, resource, policy version, and expiration.
 5. **Application to audit storage**: Records are append-oriented and chained with SHA-256 hashes.
 
+## Phase 1 enforcement design
+
+The local demonstration serializes SQLite writes with an immediate transaction. Policy evaluation, approval consumption, the synthetic financial ledger, and the audit record commit together. The synthetic tool computes a result from ledger state and has no external side effects. Future external adapters need downstream idempotency and reconciliation for ambiguous outcomes.
+
+A deployment-configured bearer token authorizes a reviewer for the synthetic tenant. Reviewer access defaults to disabled. The seeded agent credentials are public demonstration fixtures, so the service must bind to loopback.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.
@@ -35,7 +41,7 @@
 | Direct tool bypass | Protected demonstration tools are only callable through the gateway |
 | Approval replay | Single-use, expiring approvals bound to action fingerprint |
 | TOCTOU | Revalidate approval and policy context immediately before dispatch |
-| Overspending | Atomic spending reservations and usage checks |
+| Overspending | Daily spending and remaining order value checked in the same transaction as the synthetic ledger |
 | Audit tampering | SHA-256 chain and independent chain verification |
 | Tenant access | Tenant-scoped agent, tool, policy, and audit lookups |
 

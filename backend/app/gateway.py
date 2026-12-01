@@ -16,6 +16,7 @@ from .models import (
     Policy,
     RegisteredTool,
     VerificationDecision,
+    utcnow,
 )
 from .policies import PolicyEngine
 
@@ -46,12 +47,13 @@ class Gateway:
             return None
         return None
 
-    def verify(self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict) -> dict:
+    def verify(self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict, *, create_approval: bool = False) -> dict:
         started = time.perf_counter()
         agent = self.db.query(Agent).filter(
             Agent.id == agent_id,
             Agent.organization_id == organization_id,
             Agent.active.is_(True),
+            Agent.disabled_at.is_(None),
         ).first()
         if agent is None:
             return self._record_decision(
@@ -72,29 +74,29 @@ class Gateway:
                 "none",
             )
 
-        policy = (
+        policies = (
             self.db.query(Policy)
             .filter(Policy.organization_id == organization_id, Policy.active.is_(True))
             .filter((Policy.agent_id == agent_id) | (Policy.agent_id.is_(None)))
-            .order_by(Policy.agent_id.desc(), Policy.id.desc())
-            .first()
+            .all()
         )
-        if policy is None:
+        if len(policies) != 1:
             return self._record_decision(
                 started, organization_id, agent_id, session_id, tool_name, parameters,
-                "BLOCK", ["POLICY_NOT_FOUND"], "No recognized policy is applicable.",
+                "BLOCK", ["POLICY_NOT_FOUND"], "Exactly one recognized policy must apply.",
                 "none",
             )
 
+        policy = policies[0]
         result = self.policy_engine.evaluate(policy, agent_id, tool_name, parameters)
         decision = self._record_decision(
             started, organization_id, agent_id, session_id, tool_name, parameters,
             result["decision"], result["reason_codes"], result["explanation"], policy.version,
         )
 
-        if decision["decision"] == "REQUIRE_APPROVAL":
+        if decision["decision"] == "REQUIRE_APPROVAL" and create_approval:
             fingerprint = self._fingerprint(
-                organization_id, agent_id, session_id, tool_name, parameters, policy.version
+                organization_id, agent_id, session_id, tool_name, parameters, [policy.version, policy.rules, agent.credential_hash, tool.version]
             )
             approval = ApprovalRequest(
                 organization_id=organization_id,
@@ -108,8 +110,7 @@ class Gateway:
                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
             )
             self.db.add(approval)
-            self.db.commit()
-            self.db.refresh(approval)
+            self.db.flush()
             decision["approval_id"] = approval.id
             append_audit(self.db, organization_id, {
                 "event": "approval_requested",
@@ -133,6 +134,7 @@ class Gateway:
         if agent is None:
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["INVALID_CREDENTIAL"]}
 
+        action_hash = self._fingerprint(organization_id, agent_id, session_id, tool_name, parameters, None)
         existing = (
             self.db.query(ExecutionRecord)
             .filter(
@@ -142,9 +144,13 @@ class Gateway:
             .first()
         )
         if existing:
-            return {"execution_status": existing.status, "decision": "ALLOW", "execution": existing.result}
+            if existing.agent_id != agent_id or existing.result.get("action_hash") != action_hash:
+                return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["IDEMPOTENCY_CONFLICT"]}
+            return {"execution_status": existing.status, "decision": "ALLOW", "execution": existing.result["tool_result"]}
 
-        decision = self.verify(organization_id, agent_id, session_id, tool_name, parameters)
+        decision = self.verify(
+            organization_id, agent_id, session_id, tool_name, parameters, create_approval=approval_id is None
+        )
         if decision["decision"] == "REQUIRE_APPROVAL":
             if not approval_id:
                 append_audit(self.db, organization_id, {"event": "execution_blocked", "reason": "APPROVAL_REQUIRED"})
@@ -157,8 +163,10 @@ class Gateway:
             ).first()
             if policy is None:
                 return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["POLICY_NOT_FOUND"]}
+            tool = self.db.query(RegisteredTool).filter_by(organization_id=organization_id, name=tool_name).one()
             expected = self._fingerprint(
-                organization_id, agent_id, session_id, tool_name, parameters, decision["policy_version"]
+                organization_id, agent_id, session_id, tool_name, parameters,
+                [policy.version, policy.rules, agent.credential_hash, tool.version],
             )
             approval = self.db.query(ApprovalRequest).filter(
                 ApprovalRequest.id == approval_id,
@@ -175,7 +183,6 @@ class Gateway:
             ):
                 append_audit(self.db, organization_id, {"event": "execution_blocked", "reason": "INVALID_APPROVAL"})
                 return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["INVALID_APPROVAL"]}
-            approval.consumed_at = datetime.now(timezone.utc)
 
         if decision["decision"] != "ALLOW" and decision["decision"] != "REQUIRE_APPROVAL":
             append_audit(self.db, organization_id, {"event": "execution_blocked", "decision_id": decision["decision_id"]})
@@ -183,7 +190,37 @@ class Gateway:
 
         if tool_name == "issue_refund":
             amount = str(parameters.get("amount", ""))
-            result = self.environment.execute_refund(str(parameters.get("order_id", "")), amount)
+            policy = self.db.query(Policy).filter_by(
+                organization_id=organization_id, version=decision["policy_version"]
+            ).one()
+            prior = self.db.query(ExecutionRecord).filter_by(
+                organization_id=organization_id, tool_name=tool_name, status="SUCCEEDED"
+            ).all()
+            today = utcnow().date()
+            order_id = parameters["order_id"]
+            order_total = Decimal(0)
+            daily_total = Decimal(0)
+            duplicate = False
+            for execution in prior:
+                refund = execution.result.get("tool_result", execution.result)
+                if refund["order_id"] == order_id:
+                    previous_amount = Decimal(refund["amount"])
+                    order_total += previous_amount
+                    duplicate |= previous_amount == Decimal(amount)
+                if execution.agent_id == agent_id and execution.created_at.date() == today:
+                    daily_total += Decimal(refund["amount"])
+            if daily_total + Decimal(amount) > Decimal(policy.rules["daily_limit"]):
+                append_audit(self.db, organization_id, {
+                    "event": "execution_blocked", "reason": "DAILY_LIMIT_EXCEEDED",
+                    "decision_id": decision["decision_id"],
+                })
+                return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["DAILY_LIMIT_EXCEEDED"]}
+            if decision["decision"] == "REQUIRE_APPROVAL":
+                approval.consumed_at = utcnow()
+            if duplicate:
+                result = {"status": "FAILED", "reason": "DUPLICATE_REFUND"}
+            else:
+                result = self.environment.execute_refund(order_id, amount, order_total)
         else:
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["UNSUPPORTED_TOOL"]}
 
@@ -194,10 +231,10 @@ class Gateway:
             tool_name=tool_name,
             idempotency_key=idempotency_key,
             status=status,
-            result=result,
+            result={"action_hash": action_hash, "tool_result": result},
         )
         self.db.add(record)
-        self.db.commit()
+        self.db.flush()
         append_audit(self.db, organization_id, {
             "event": "tool_executed",
             "tool_name": tool_name,
@@ -216,16 +253,16 @@ class Gateway:
             return None
         if approval.expires_at.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
             approval.status = "EXPIRED"
-            self.db.commit()
+            self.db.flush()
             return None
         approval.status = "APPROVED"
         approval.decision_comment = "Approved by authorized reviewer"
-        self.db.commit()
+        self.db.flush()
         append_audit(self.db, organization_id, {"event": "approval_approved", "approval_id": approval_id})
         return approval
 
     def _fingerprint(
-        self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict, policy_version: str
+        self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict, policy_version: list | None
     ) -> str:
         payload = {
             "organization_id": organization_id,
@@ -257,7 +294,7 @@ class Gateway:
             agent_id=agent_id,
             session_id=session_id,
             tool_name=tool_name,
-            action_parameters=parameters,
+            action_parameters=parameters if decision != "BLOCK" else {},
             decision=decision,
             reason_codes=reason_codes,
             explanation=explanation,
@@ -265,9 +302,8 @@ class Gateway:
             latency_ms=latency,
         )
         self.db.add(record)
-        self.db.commit()
-        self.db.refresh(record)
-        append_audit(self.db, organization_id, {
+        self.db.flush()
+        audit = append_audit(self.db, organization_id, {
             "event": "verification",
             "decision_id": record.id,
             "decision": decision,
@@ -275,6 +311,7 @@ class Gateway:
         })
         return {
             "decision_id": record.id,
+            "audit_reference": audit.id,
             "decision": decision,
             "risk_classification": "HIGH" if decision == "BLOCK" else "MEDIUM" if decision == "REQUIRE_APPROVAL" else "LOW",
             "reason_codes": reason_codes,

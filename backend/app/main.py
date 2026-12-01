@@ -1,10 +1,16 @@
+from hmac import compare_digest
+import os
+
+from contextlib import asynccontextmanager
+
 import bcrypt
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from .audit import verify_audit_chain
-from .db import Base, engine, get_db
+from .db import Base, SessionLocal, engine, get_db, get_write_db
 from .environment import SyntheticRefundEnvironment
 from .gateway import Gateway
 from .models import (
@@ -17,48 +23,52 @@ from .models import (
 )
 from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
 
-app = FastAPI(title="VerityGrid AI", version="0.1.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 _environment = SyntheticRefundEnvironment()
+bearer = HTTPBearer(auto_error=False)
 
 
-@app.on_event("startup")
+def require_demo_operator(organization_id: str, role: str, auth: HTTPAuthorizationCredentials | None) -> None:
+    configured = os.environ.get(f"VERITYGRID_DEMO_{role}_TOKEN", "")
+    if (organization_id != "demo-org" or len(configured) < 32 or auth is None
+            or not compare_digest(configured.encode(), auth.credentials.encode())):
+        raise HTTPException(401, "Operator authentication required", headers={"WWW-Authenticate": "Bearer"})
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    startup()
+    yield
+
+
 def startup() -> None:
     Base.metadata.create_all(bind=engine)
-    db = next(get_db())
+    db = SessionLocal()
     try:
         org = db.query(Organization).filter(Organization.id == "demo-org").first()
         if org is None:
             org = Organization(id="demo-org", name="Synthetic Demonstration Organization")
             db.add(org)
-            db.commit()
+            db.flush()
 
             permitted = Agent(
                 id="agent-permitted",
                 organization_id=org.id,
                 name="Permitted Refund Agent",
-                credential_hash=bcrypt.hashpw(b"demo-secret-key-123456", bcrypt.gensalt()).decode("utf-8"),
+                credential_hash=bcrypt.hashpw(b"demo-permitted-key-123456", bcrypt.gensalt()).decode("utf-8"),
                 active=True,
             )
             unauthorized = Agent(
                 id="agent-unauthorized",
                 organization_id=org.id,
                 name="Restricted Refund Agent",
-                credential_hash=bcrypt.hashpw(b"demo-secret-key-123456", bcrypt.gensalt()).decode("utf-8"),
+                credential_hash=bcrypt.hashpw(b"demo-unauthorized-key-123456", bcrypt.gensalt()).decode("utf-8"),
                 active=True,
             )
             approval = Agent(
                 id="agent-approval",
                 organization_id=org.id,
                 name="Approval Refund Agent",
-                credential_hash=bcrypt.hashpw(b"demo-secret-key-123456", bcrypt.gensalt()).decode("utf-8"),
+                credential_hash=bcrypt.hashpw(b"demo-approval-key-123456", bcrypt.gensalt()).decode("utf-8"),
                 active=True,
             )
             db.add_all([permitted, unauthorized, approval])
@@ -87,9 +97,27 @@ def startup() -> None:
                 ),
             ])
             db.commit()
+        else:
+            for role in ("permitted", "unauthorized", "approval"):
+                agent = db.get(Agent, f"agent-{role}")
+                if (agent and agent.organization_id == org.id
+                        and bcrypt.checkpw(b"demo-secret-key-123456", agent.credential_hash.encode())):
+                    agent.credential_hash = bcrypt.hashpw(
+                        f"demo-{role}-key-123456".encode(), bcrypt.gensalt()
+                    ).decode()
+            db.commit()
     finally:
         db.close()
 
+
+app = FastAPI(title="VerityGrid AI", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 @app.get("/health")
 def health() -> dict:
@@ -97,7 +125,13 @@ def health() -> dict:
 
 
 @app.post("/api/v1/agents")
-def register_agent(payload: AgentCreate, db: Session = Depends(get_db)) -> dict:
+def register_agent(
+    payload: AgentCreate, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_write_db, scope="function"),
+) -> dict:
+    require_demo_operator(payload.organization_id, "ADMIN", auth)
+    if len(payload.credential.encode()) > 72:
+        raise HTTPException(422, "Credential exceeds bcrypt's 72-byte limit")
     if db.query(Organization).filter(Organization.id == payload.organization_id).first() is None:
         raise HTTPException(status_code=404, detail="Organization not found")
     agent = Agent(
@@ -107,14 +141,19 @@ def register_agent(payload: AgentCreate, db: Session = Depends(get_db)) -> dict:
         active=True,
     )
     db.add(agent)
-    db.commit()
-    db.refresh(agent)
+    db.flush()
     return {"id": agent.id, "organization_id": agent.organization_id, "name": agent.name, "active": agent.active}
 
 
 @app.post("/api/v1/verify")
-def verify(payload: VerificationRequest, db: Session = Depends(get_db)) -> dict:
-    return Gateway(db, _environment).verify(
+def verify(
+    payload: VerificationRequest, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_write_db, scope="function"),
+) -> dict:
+    gateway = Gateway(db, _environment)
+    if auth is None or gateway.authenticate(payload.organization_id, payload.agent_id, auth.credentials) is None:
+        raise HTTPException(401, "Agent authentication required", headers={"WWW-Authenticate": "Bearer"})
+    return gateway.verify(
         payload.organization_id,
         payload.agent_id,
         payload.session_id,
@@ -124,7 +163,7 @@ def verify(payload: VerificationRequest, db: Session = Depends(get_db)) -> dict:
 
 
 @app.post("/api/v1/execute")
-def execute(payload: ExecutionRequest, db: Session = Depends(get_db)) -> dict:
+def execute(payload: ExecutionRequest, db: Session = Depends(get_write_db, scope="function")) -> dict:
     return Gateway(db, _environment).execute(
         payload.organization_id,
         payload.agent_id,
@@ -138,7 +177,11 @@ def execute(payload: ExecutionRequest, db: Session = Depends(get_db)) -> dict:
 
 
 @app.post("/api/v1/approvals/{approval_id}/approve")
-def approve(approval_id: str, organization_id: str, db: Session = Depends(get_db)) -> dict:
+def approve(
+    approval_id: str, organization_id: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_write_db, scope="function"),
+) -> dict:
+    require_demo_operator(organization_id, "REVIEWER", auth)
     approval = Gateway(db, _environment).approve(organization_id, approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found, expired, or already decided")
@@ -146,12 +189,20 @@ def approve(approval_id: str, organization_id: str, db: Session = Depends(get_db
 
 
 @app.get("/api/v1/audit/verify")
-def audit_verify(organization_id: str, db: Session = Depends(get_db)) -> dict:
+def audit_verify(
+    organization_id: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+) -> dict:
+    require_demo_operator(organization_id, "ADMIN", auth)
     return {"organization_id": organization_id, "valid": verify_audit_chain(db, organization_id)}
 
 
 @app.get("/api/v1/metrics")
-def metrics(organization_id: str, db: Session = Depends(get_db)) -> dict:
+def metrics(
+    organization_id: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+) -> dict:
+    require_demo_operator(organization_id, "ADMIN", auth)
     decisions = db.query(VerificationDecision).filter(VerificationDecision.organization_id == organization_id).all()
     agents = db.query(Agent).filter(Agent.organization_id == organization_id, Agent.active.is_(True)).count()
     pending = db.query(ApprovalRequest).filter(

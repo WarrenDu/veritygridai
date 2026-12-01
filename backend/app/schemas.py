@@ -1,6 +1,6 @@
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class AgentCreate(BaseModel):
@@ -16,6 +16,12 @@ class VerificationRequest(BaseModel):
     tool_name: str
     parameters: dict[str, Any]
     target_resource: str | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if self.target_resource is not None and self.target_resource != self.parameters.get("order_id"):
+            raise ValueError("Target resource must match the order identifier")
+        return self
 
 
 class ExecutionRequest(VerificationRequest):
