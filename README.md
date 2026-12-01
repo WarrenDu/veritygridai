@@ -152,6 +152,14 @@ The migration creates the PostgreSQL schema. Application startup seeds the synth
 
 PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to preserve spending limits, approval consumption, idempotency, and audit ordering. For local PostgreSQL integration tests, set `VERITYGRID_TEST_POSTGRES_URL` to a dedicated test database where the test role can create schemas, then run `python -m pytest -q tests/test_refund_gateway.py` from `backend`. The test suite creates and removes an isolated schema for each test.
 
+## Redis rate limiting
+
+Set `VERITYGRID_REDIS_URL` before starting the backend to enable rate limiting. By default each organization and agent gets 60 authenticated requests per 60-second window for each of `/api/v1/verify` and `/api/v1/execute`. Set `VERITYGRID_RATE_LIMIT_REQUESTS` and `VERITYGRID_RATE_LIMIT_WINDOW_SECONDS` to change those values. Use the same settings and Redis database across replicas, and a separate Redis database for each deployment.
+
+The first request starts the window. Authenticated execution retries count toward the quota. A request over the limit receives HTTP 429 with a `Retry-After` header in seconds. If the configured Redis server is unavailable, authenticated requests to those two endpoints receive HTTP 503. Health, operator routes, and policy preview keep their existing behavior.
+
+Rate limiting is disabled when the Redis URL is unset. To run Redis integration tests, set `VERITYGRID_TEST_REDIS_URL` to a test Redis database and run `python -m pytest -q tests/test_rate_limit.py tests/test_refund_gateway.py` from `backend`.
+
 ## Verification result
 
 The Phase 1 suite passed all 10 tests on Windows with Python 3.12. It checks all three refund paths, reviewer authorization, replay and idempotency, approval expiry, tenant scoping, concurrent spending, audit integrity, and rollback on audit failure. A Hypothesis test checks deny precedence across generated refund amounts. Starlette emitted one deprecation warning for its HTTPX test transport.

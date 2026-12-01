@@ -2,13 +2,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import bcrypt
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials
+from redis import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from sqlalchemy.orm import Session
 
 from .audit import append_audit, verify_audit_chain
+from .config import settings
 from .credentials import issue_grant
 from .db import Base, SessionLocal, engine, get_db, get_write_db, lock_writes
 from .environment import SyntheticRefundEnvironment
@@ -24,14 +28,30 @@ from .models import (
 from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
 from .operators import bearer, require_demo_operator
 from .management import router as management_router
+from .rate_limit import RateLimiter
 
 _environment = SyntheticRefundEnvironment()
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
     startup()
-    yield
+    application.state.rate_limiter = None
+    if not settings.redis_url:
+        yield
+        return
+    with Redis.from_url(
+        settings.redis_url, socket_connect_timeout=1, socket_timeout=1, retry=Retry(NoBackoff(), 0)
+    ) as redis:
+        application.state.rate_limiter = RateLimiter(
+            redis, settings.rate_limit_requests, settings.rate_limit_window_seconds
+        )
+        yield
+
+
+def agent_gateway(request: Request, db: Session) -> Gateway:
+    limiter = request.app.state.rate_limiter
+    return Gateway(db, _environment, check_rate_limit=limiter.check if limiter is not None else None)
 
 
 def startup() -> None:
@@ -114,6 +134,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 
 @app.get("/playground", include_in_schema=False)
@@ -151,10 +172,10 @@ def register_agent(
 
 @app.post("/api/v1/verify")
 def verify(
-    payload: VerificationRequest, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+    payload: VerificationRequest, request: Request, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_write_db, scope="function"),
 ) -> dict:
-    gateway = Gateway(db, _environment)
+    gateway = agent_gateway(request, db)
     if auth is None or gateway.authenticate(payload.organization_id, payload.agent_id, auth.credentials, "verify") is None:
         raise HTTPException(401, "Agent authentication required", headers={"WWW-Authenticate": "Bearer"})
     return gateway.verify(
@@ -167,8 +188,10 @@ def verify(
 
 
 @app.post("/api/v1/execute")
-def execute(payload: ExecutionRequest, db: Session = Depends(get_write_db, scope="function")) -> dict:
-    return Gateway(db, _environment).execute(
+def execute(
+    payload: ExecutionRequest, request: Request, db: Session = Depends(get_write_db, scope="function"),
+) -> dict:
+    return agent_gateway(request, db).execute(
         payload.organization_id,
         payload.agent_id,
         payload.session_id,
