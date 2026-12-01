@@ -118,6 +118,12 @@ The example returns `ALLOW`. Change the amount to `150.00` for `REQUIRE_APPROVAL
 
 To apply the rules, send `{"version":"refund-v2","rules":{...}}` to the policy publication endpoint. Use a unique version per organization. Later versions apply to new executions, and prior approvals require a new request after a policy or credential change.
 
+### Restrict refunds to specific orders
+
+Add `"allow_orders": ["ORDER-1024"]` to the proposed rules above. Preview with `ORDER-1024` to test the normal refund policy, then try `ORDER-2000` to see `UNAUTHORIZED_RESOURCE`. Publish the rules to apply the restriction to advisory verification and new executions for that agent.
+
+Use `deny_orders` to explicitly block orders. An order in both lists returns `EXPLICIT_RESOURCE_DENY`. Omitting `allow_orders` or setting it to `null` preserves the existing unrestricted order scope, while an empty list permits no orders. Both lists accept exact, case-sensitive identifiers in the form `ORDER-` followed by 1 to 12 ASCII digits. Tool permissions, emergency controls, budgets, and approval requirements still apply.
+
 ## Organization emergency controls
 
 An administrator can stop new protected tool actions for their organization. Use the admin bearer token for that organization.

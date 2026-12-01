@@ -34,3 +34,23 @@ def test_refund_policy_thresholds_and_invalid_amounts(amount, decision):
         "order_id": "ORDER-1024", "amount": amount,
     })
     assert result["decision"] == decision
+
+
+@pytest.mark.parametrize(("resource_rules", "code"), [
+    ({}, "HUMAN_APPROVAL_REQUIRED"),
+    ({"allow_orders": []}, "UNAUTHORIZED_RESOURCE"),
+    ({"allow_orders": ["ORDER-2000"]}, "UNAUTHORIZED_RESOURCE"),
+    ({"allow_orders": ["ORDER-1024"]}, "HUMAN_APPROVAL_REQUIRED"),
+    ({"allow_orders": ["ORDER-1024"], "deny_orders": ["ORDER-1024"]}, "EXPLICIT_RESOURCE_DENY"),
+    ({"allow_orders": ["ORDER-*"]}, "INVALID_POLICY"),
+    ({"deny_orders": ["ORDER-1024\n"]}, "INVALID_POLICY"),
+])
+def test_refund_resource_policy(resource_rules, code):
+    policy = Policy(rules={
+        "allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "500.00",
+        "approval_threshold": "100.00", **resource_rules,
+    })
+    result = PolicyEngine().evaluate(policy, "agent", "issue_refund", {
+        "order_id": "ORDER-1024", "amount": "150.00",
+    })
+    assert result["reason_codes"] == [code]

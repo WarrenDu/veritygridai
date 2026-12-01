@@ -42,6 +42,7 @@ Missing, invalid, or unreadable control state prevents new dispatch. The service
 
 - Unknown tools and invalid identities fail closed.
 - Explicit deny rules override allow rules.
+- Refund resource rules match the validated order identifier used for dispatch. An optional request target must match that identifier. Explicit order denies override allow lists, and a human approval cannot authorize an order that current policy blocks.
 - A protected tool cannot execute without an ALLOW decision.
 - Approval is replay-resistant and parameter-bound.
 - Idempotency prevents duplicate refund execution.

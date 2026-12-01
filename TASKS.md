@@ -29,7 +29,7 @@
 
 - [x] 4.0 Baseline verification at `0457129` with backend and SDK tests and startup smoke checks.
 - [x] 4.1 Organization emergency controls with admin authorization, serialized enforcement, version-bound approvals, and atomic audit logging.
-- [ ] 4.2 Resource-level permissions using validated resource identifiers.
+- [x] 4.2 Resource-level permissions using validated order identifiers.
 - [ ] 4.3 Per-agent monthly spending limits by UTC calendar month, with organization-wide shared budgets as a later extension.
 - [ ] 4.4 Combined policy precedence, regression testing, and documentation.
 

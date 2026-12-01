@@ -1,9 +1,14 @@
 import re
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from .models import Policy
+
+
+ORDER_ID_PATTERN = r"^ORDER-[0-9]{1,12}$"
+OrderID = Annotated[str, StringConstraints(strict=True, pattern=ORDER_ID_PATTERN)]
 
 
 class RefundPolicy(BaseModel):
@@ -12,6 +17,8 @@ class RefundPolicy(BaseModel):
     deny_tools: list[str]
     agent_denies: dict[str, list[str]] = Field(default_factory=dict)
     agent_allows: dict[str, list[str]] = Field(default_factory=dict)
+    allow_orders: list[OrderID] | None = None
+    deny_orders: list[OrderID] = Field(default_factory=list)
     daily_limit: Decimal = Field(gt=0, decimal_places=2)
     approval_threshold: Decimal = Field(ge=0, decimal_places=2)
 
@@ -36,8 +43,12 @@ class PolicyEngine:
             order_id = parameters.get("order_id")
             amount_text = parameters.get("amount")
             if (parameters.keys() != {"order_id", "amount"} or not isinstance(order_id, str)
-                    or not re.fullmatch(r"ORDER-[0-9]{1,12}", order_id)):
+                    or not re.fullmatch(ORDER_ID_PATTERN, order_id)):
                 return self._result("BLOCK", "INVALID_PARAMETERS", "Provide a valid order identifier and amount.")
+            if order_id in rules.deny_orders:
+                return self._result("BLOCK", "EXPLICIT_RESOURCE_DENY", "The order is explicitly denied.")
+            if rules.allow_orders is not None and order_id not in rules.allow_orders:
+                return self._result("BLOCK", "UNAUTHORIZED_RESOURCE", "The policy does not permit this order.")
             if not isinstance(amount_text, str) or not re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,2})?", amount_text):
                 return self._result("BLOCK", "INVALID_AMOUNT", "Use a decimal string with up to two fractional digits.")
             amount = Decimal(amount_text)

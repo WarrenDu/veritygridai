@@ -550,6 +550,42 @@ def test_admin_can_page_agent_activity_without_exposing_credentials_or_other_age
 DEMO_CONTROLS = "/api/v1/organizations/demo-org"
 
 
+def test_published_order_permissions_apply_to_preview_verification_and_dispatch(monkeypatch):
+    from unittest.mock import Mock
+
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    policy = "/api/v1/agents/agent-permitted/policies"
+    tenant = {"organization_id": "demo-org"}
+    rules = {
+        "allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "500.00",
+        "approval_threshold": "100.00", "allow_orders": ["ORDER-2000"],
+    }
+    with client() as api:
+        action = refund_payload(amount="10.00")
+        preview = api.post(f"{policy}/preview", params=tenant, headers=ADMIN, json={
+            "tool": "issue_refund", "parameters": action["parameters"], "rules": rules,
+        })
+        assert preview.json()["reason_codes"] == ["UNAUTHORIZED_RESOURCE"]
+        invalid = api.post(policy, params=tenant, headers=ADMIN, json={
+            "version": "orders-v1", "rules": {**rules, "allow_orders": ["ORDER-*"]},
+        })
+        assert invalid.status_code == 422
+        published = api.post(policy, params=tenant, headers=ADMIN, json={"version": "orders-v1", "rules": rules})
+        assert published.status_code == 201
+        credential = action["credential"]
+        verify = api.post("/api/v1/verify", headers={"Authorization": f"Bearer {credential}"}, json=action)
+        assert verify.json()["reason_codes"] == ["UNAUTHORIZED_RESOURCE"]
+        blocked = api.post("/api/v1/execute", json=action)
+        assert blocked.json()["reason_codes"] == ["UNAUTHORIZED_RESOURCE"]
+        dispatch.assert_not_called()
+        assert api.post("/api/v1/execute", json={**action, "target_resource": "ORDER-2000"}).status_code == 422
+        dispatch.assert_not_called()
+        action["parameters"]["order_id"] = "ORDER-2000"
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+        dispatch.assert_called_once()
+
+
 def change_pause(api, operation, reason="Synthetic incident"):
     response = api.post(f"{DEMO_CONTROLS}/{operation}", headers=ADMIN, json={"reason": reason})
     assert response.status_code == 200, response.text
