@@ -57,7 +57,7 @@ Missing, invalid, or unreadable control state prevents new dispatch. The service
 | Direct tool bypass | Protected demonstration tools are only callable through the gateway |
 | Approval replay | Single-use, expiring approvals bound to action fingerprint |
 | TOCTOU | Revalidate approval and policy context immediately before dispatch |
-| Overspending | Daily spending and remaining order value checked in the same transaction as the synthetic ledger |
+| Overspending | Per-agent daily and optional monthly spending and remaining order value checked in the same transaction as the synthetic ledger. Monthly budgets use successful tenant-scoped refunds and reset at UTC month boundaries. |
 | Audit tampering | SHA-256 chain and independent chain verification |
 | Tenant access | Tenant-scoped agent, tool, policy, and audit lookups |
 

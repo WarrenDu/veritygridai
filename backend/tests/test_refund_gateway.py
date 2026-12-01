@@ -263,14 +263,18 @@ def refund_payload(agent="permitted", amount="50.00", **overrides):
     }
 
 
-def test_concurrent_refunds_cannot_exceed_daily_limit():
+@pytest.mark.parametrize(("limit", "reason"), [
+    ("daily_limit", "DAILY_LIMIT_EXCEEDED"),
+    ("monthly_limit", "MONTHLY_LIMIT_EXCEEDED"),
+])
+def test_concurrent_refunds_cannot_exceed_spending_limit(limit, reason):
     from concurrent.futures import ThreadPoolExecutor
     from app.models import Policy
 
     with client() as test_client:
         with db.SessionLocal.begin() as session:
             policy = session.query(Policy).filter_by(agent_id="agent-permitted").one()
-            policy.rules = {**policy.rules, "daily_limit": "75.00"}
+            policy.rules = {**policy.rules, limit: "75.00"}
 
         def request(key):
             return test_client.post("/api/v1/execute", json=refund_payload(idempotency_key=key)).json()
@@ -278,7 +282,42 @@ def test_concurrent_refunds_cannot_exceed_daily_limit():
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(request, ("first", "second")))
         assert sorted(result["execution_status"] for result in results) == ["BLOCKED", "SUCCEEDED"]
-        assert any(result.get("reason_codes") == ["DAILY_LIMIT_EXCEEDED"] for result in results)
+        assert any(result.get("reason_codes") == [reason] for result in results)
+
+
+def test_monthly_spending_spans_utc_days_and_resets_at_month_boundary(monkeypatch):
+    from datetime import datetime, timezone
+    from unittest.mock import Mock
+
+    from app.models import Policy
+
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    current = datetime(2030, 12, 30, 23, 59, tzinfo=timezone.utc)
+    monkeypatch.setattr("app.gateway.utcnow", lambda: current)
+
+    def refund(api, key, amount, agent="permitted"):
+        payload = refund_payload(agent=agent, amount=amount, idempotency_key=key)
+        return api.post("/api/v1/execute", json=payload).json()
+
+    with client() as api:
+        for agent in ("agent-permitted", "agent-approval"):
+            with db.SessionLocal.begin() as session:
+                policy = session.query(Policy).filter_by(agent_id=agent).one()
+                policy.rules = {**policy.rules, "monthly_limit": "75.00"}
+        first = refund(api, "first", "40.00")
+        assert first["execution_status"] == "SUCCEEDED"
+        current = datetime(2030, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+        assert refund(api, "second", "35.00")["execution_status"] == "SUCCEEDED"
+        assert refund(api, "third", "10.00")["reason_codes"] == ["MONTHLY_LIMIT_EXCEEDED"]
+        assert refund(api, "first", "40.00") == first
+        assert dispatch.call_count == 2
+        assert refund(api, "another-agent", "15.00", agent="approval")["execution_status"] == "SUCCEEDED"
+        current = datetime(2031, 1, 1, tzinfo=timezone.utc)
+        assert refund(api, "third", "10.00")["execution_status"] == "SUCCEEDED"
+        assert dispatch.call_count == 4
+        records = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()
+        assert any(row["payload"].get("reason") == "MONTHLY_LIMIT_EXCEEDED" for row in records)
 
 
 @pytest.mark.skipif(not getenv("VERITYGRID_TEST_REDIS_URL"), reason="Requires Redis")

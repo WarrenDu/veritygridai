@@ -20,6 +20,7 @@ class RefundPolicy(BaseModel):
     allow_orders: list[OrderID] | None = None
     deny_orders: list[OrderID] = Field(default_factory=list)
     daily_limit: Decimal = Field(gt=0, decimal_places=2)
+    monthly_limit: Decimal | None = Field(default=None, gt=0, decimal_places=2)
     approval_threshold: Decimal = Field(ge=0, decimal_places=2)
 
 
@@ -56,6 +57,8 @@ class PolicyEngine:
                 return self._result("BLOCK", "INVALID_AMOUNT", "Refund amount must be positive.")
             if amount > rules.daily_limit:
                 return self._result("BLOCK", "DAILY_LIMIT_EXCEEDED", "Refund exceeds the daily limit.")
+            if rules.monthly_limit is not None and amount > rules.monthly_limit:
+                return self._result("BLOCK", "MONTHLY_LIMIT_EXCEEDED", "Refund exceeds the monthly limit.")
             if amount > rules.approval_threshold:
                 return self._result("REQUIRE_APPROVAL", "HUMAN_APPROVAL_REQUIRED", "Refund exceeds the human approval threshold.")
 

@@ -230,31 +230,48 @@ class Gateway:
 
         if tool_name == "issue_refund":
             amount = str(parameters.get("amount", ""))
+            refund_amount = Decimal(amount)
             policy = self.db.query(Policy).filter_by(
                 organization_id=organization_id, version=decision["policy_version"]
             ).one()
             prior = self.db.query(ExecutionRecord).filter_by(
                 organization_id=organization_id, tool_name=tool_name, status="SUCCEEDED"
             ).all()
-            today = utcnow().date()
+            executed_at = utcnow()
+            today = executed_at.date()
+            month_start = today.replace(day=1)
+            monthly_limit = policy.rules.get("monthly_limit")
             order_id = parameters["order_id"]
             order_total = Decimal(0)
             daily_total = Decimal(0)
+            monthly_total = Decimal(0)
             duplicate = False
             for execution in prior:
                 refund = execution.result.get("tool_result", execution.result)
+                previous_amount = Decimal(refund["amount"])
                 if refund["order_id"] == order_id:
-                    previous_amount = Decimal(refund["amount"])
                     order_total += previous_amount
-                    duplicate |= previous_amount == Decimal(amount)
-                if execution.agent_id == agent_id and execution.created_at.date() == today:
-                    daily_total += Decimal(refund["amount"])
-            if daily_total + Decimal(amount) > Decimal(policy.rules["daily_limit"]):
+                    duplicate |= previous_amount == refund_amount
+                if execution.agent_id == agent_id:
+                    timestamp = execution.created_at
+                    if timestamp.tzinfo is not None:
+                        timestamp = timestamp.astimezone(timezone.utc)
+                    execution_day = timestamp.date()
+                    if execution_day == today:
+                        daily_total += previous_amount
+                    if monthly_limit is not None and month_start <= execution_day <= today:
+                        monthly_total += previous_amount
+            budget_block = None
+            if daily_total + refund_amount > Decimal(policy.rules["daily_limit"]):
+                budget_block = "DAILY_LIMIT_EXCEEDED"
+            elif monthly_limit is not None and monthly_total + refund_amount > Decimal(monthly_limit):
+                budget_block = "MONTHLY_LIMIT_EXCEEDED"
+            if budget_block is not None:
                 append_audit(self.db, organization_id, {
-                    "event": "execution_blocked", "reason": "DAILY_LIMIT_EXCEEDED",
+                    "event": "execution_blocked", "reason": budget_block,
                     "decision_id": decision["decision_id"],
                 })
-                return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["DAILY_LIMIT_EXCEEDED"]}
+                return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": [budget_block]}
             if decision["decision"] == "REQUIRE_APPROVAL":
                 approval.consumed_at = utcnow()
             if duplicate:
@@ -272,6 +289,7 @@ class Gateway:
             idempotency_key=idempotency_key,
             status=status,
             result={"action_hash": action_hash, "tool_result": result},
+            created_at=executed_at,
         )
         self.db.add(record)
         self.db.flush()

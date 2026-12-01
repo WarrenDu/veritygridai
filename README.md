@@ -114,7 +114,7 @@ In **Developer infrastructure**, open the policy preview route and choose **Try 
 }
 ```
 
-The example returns `ALLOW`. Change the amount to `150.00` for `REQUIRE_APPROVAL` or `201.00` for `BLOCK`. Preview evaluates the proposed rules without changing them, creating approval or audit records, or dispatching a tool. It uses the policy's per-request ceiling. Actual execution also checks accumulated spending and current order state.
+The example returns `ALLOW`. Change the amount to `150.00` for `REQUIRE_APPROVAL` or `201.00` for `BLOCK`. Preview evaluates the proposed rules without changing them, creating approval or audit records, or dispatching a tool. Preview and advisory verification check the proposed amount against the policy ceilings. Protected execution also checks accumulated spending and current order state.
 
 To apply the rules, send `{"version":"refund-v2","rules":{...}}` to the policy publication endpoint. Use a unique version per organization. Later versions apply to new executions, and prior approvals require a new request after a policy or credential change.
 
@@ -123,6 +123,12 @@ To apply the rules, send `{"version":"refund-v2","rules":{...}}` to the policy p
 Add `"allow_orders": ["ORDER-1024"]` to the proposed rules above. Preview with `ORDER-1024` to test the normal refund policy, then try `ORDER-2000` to see `UNAUTHORIZED_RESOURCE`. Publish the rules to apply the restriction to advisory verification and new executions for that agent.
 
 Use `deny_orders` to explicitly block orders. An order in both lists returns `EXPLICIT_RESOURCE_DENY`. Omitting `allow_orders` or setting it to `null` preserves the existing unrestricted order scope, while an empty list permits no orders. Both lists accept exact, case-sensitive identifiers in the form `ORDER-` followed by 1 to 12 ASCII digits. Tool permissions, emergency controls, budgets, and approval requirements still apply.
+
+### Set a monthly refund limit
+
+Add `"monthly_limit": "750.00"` to the refund policy and publish it for the agent. The monthly limit applies across all orders for that agent within its organization. The gateway adds the proposed refund to successful refunds in the current UTC calendar month and returns `MONTHLY_LIMIT_EXCEEDED` if the total would exceed the limit. An exact total of `750.00` is permitted when the other checks pass. Successful refunds already recorded for the month count when the limit is introduced or changed.
+
+Monthly spending resets at midnight UTC on the first day of each month. Failed or blocked refunds add no spending. An exact retry of a completed refund returns its stored result without consuming the budget again. The daily limit still applies, and human approval cannot override either budget. Omit `monthly_limit` or set it to `null` to leave the monthly limit disabled.
 
 ## Organization emergency controls
 
