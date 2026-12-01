@@ -97,6 +97,8 @@ Newly registered and rotated credentials default to a 24-hour lifetime and both 
 
 ### Try a proposed policy
 
+With the backend running, open the verification playground and enter the configured demo admin token. Run the prefilled refund example for an `ALLOW` decision, then try `150.00` for `REQUIRE_APPROVAL` or `501.00` for `BLOCK`. The results show the policy engine's explanation and reason codes. [Verification Playground](http://localhost:8000/playground)
+
 In **Developer infrastructure**, open the policy preview route and choose **Try it out**. Use `agent-permitted` as the agent ID and this request body.
 
 ```json

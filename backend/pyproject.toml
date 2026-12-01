@@ -20,3 +20,6 @@ test = ["pytest>=8.3", "httpx>=0.28", "hypothesis>=6.120"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+app = ["playground.html"]

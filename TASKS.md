@@ -17,10 +17,10 @@
 - [x] Add versioned policy publication and preview, credential rotation and disablement, approval review and rejection, and paginated audit retrieval.
 - [x] Verify management changes with unit tests and API integration tests.
 - [x] Add paginated per-agent activity history.
+- [x] Build the dedicated verification playground UI.
 
 ## Remaining work
 
-- [ ] Build the dedicated verification playground UI. Policy preview is available in interactive OpenAPI docs.
 - [ ] Expand the Python SDK with shadow mode, task verification, and evaluation calls as those backend capabilities land.
 - [ ] Add PostgreSQL, Alembic migrations, Redis-backed rate limiting, and deployment identity management.
 - [ ] Expand policies for monthly budgets, resource permissions, and organization-wide emergency controls.
