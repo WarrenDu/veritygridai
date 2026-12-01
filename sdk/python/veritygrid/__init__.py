@@ -56,6 +56,20 @@ class VerityGrid:
             headers={"Authorization": f"Bearer {self._api_key}"},
         )
 
+    def audit_records(
+        self, *, admin_token: str, after_sequence: int = 0, limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Read one page of tenant audit records with an operator credential."""
+        data = self._request(
+            "GET", "/api/v1/audit/records",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            params={"organization_id": self._identity["organization_id"],
+                    "after_sequence": after_sequence, "limit": limit},
+        )
+        if not isinstance(data, list) or any(not isinstance(record, dict) for record in data):
+            raise VerityGridError("Invalid gateway response")
+        return data
+
     def execute(
         self,
         *,
@@ -82,22 +96,26 @@ class VerityGrid:
         fields: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
     ) -> Result:
-        try:
-            response = self._http.post(f"/api/v1/{endpoint}", headers=headers, json={
+        data = self._request(
+            "POST", f"/api/v1/{endpoint}", headers=headers, json={
                 **self._identity,
                 "tool_name": tool,
                 "parameters": parameters,
                 **(fields or {}),
-            })
+            },
+        )
+        if not isinstance(data, dict) or data.get("decision") not in ("ALLOW", "BLOCK", "REQUIRE_APPROVAL"):
+            raise VerityGridError("Invalid gateway response")
+        return Result(data["decision"], data.get("execution_status"), data.get("approval_id"), data)
+
+    def _request(self, method: str, path: str, **options: Any) -> Any:
+        try:
+            response = self._http.request(method, path, **options)
         except httpx.TransportError:
             raise VerityGridError("Could not confirm the gateway response") from None
         if not response.is_success:
             raise VerityGridError("Gateway rejected the HTTP request", status_code=response.status_code)
         try:
-            data = response.json()
-            decision = data["decision"]
-            if decision not in ("ALLOW", "BLOCK", "REQUIRE_APPROVAL"):
-                raise ValueError
-            return Result(decision, data.get("execution_status"), data.get("approval_id"), data)
-        except (KeyError, TypeError, ValueError):
+            return response.json()
+        except ValueError:
             raise VerityGridError("Invalid gateway response") from None

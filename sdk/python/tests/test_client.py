@@ -76,3 +76,17 @@ def test_http_error_preserves_status_without_echoing_response():
             sdk.verify(tool="issue_refund", parameters={})
     assert error.value.status_code == 401
     assert "sensitive error detail" not in str(error.value)
+
+
+def test_audit_pagination_uses_operator_credential():
+    def gateway(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/audit/records"
+        assert dict(request.url.params) == {
+            "organization_id": "demo-org", "after_sequence": "7", "limit": "1",
+        }
+        assert request.headers["Authorization"] == "Bearer operator-test"
+        return httpx.Response(200, json=[{"sequence": 8}])
+
+    with client(gateway) as sdk:
+        assert sdk.audit_records(admin_token="operator-test", after_sequence=7, limit=1) == [{"sequence": 8}]

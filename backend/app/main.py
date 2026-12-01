@@ -1,15 +1,12 @@
-from hmac import compare_digest
-import os
-
 from contextlib import asynccontextmanager
 
 import bcrypt
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
-from .audit import verify_audit_chain
+from .audit import append_audit, verify_audit_chain
 from .db import Base, SessionLocal, engine, get_db, get_write_db
 from .environment import SyntheticRefundEnvironment
 from .gateway import Gateway
@@ -22,16 +19,10 @@ from .models import (
     VerificationDecision,
 )
 from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
+from .operators import bearer, require_demo_operator
+from .management import router as management_router
 
 _environment = SyntheticRefundEnvironment()
-bearer = HTTPBearer(auto_error=False)
-
-
-def require_demo_operator(organization_id: str, role: str, auth: HTTPAuthorizationCredentials | None) -> None:
-    configured = os.environ.get(f"VERITYGRID_DEMO_{role}_TOKEN", "")
-    if (organization_id != "demo-org" or len(configured) < 32 or auth is None
-            or not compare_digest(configured.encode(), auth.credentials.encode())):
-        raise HTTPException(401, "Operator authentication required", headers={"WWW-Authenticate": "Bearer"})
 
 
 @asynccontextmanager
@@ -111,6 +102,7 @@ def startup() -> None:
 
 
 app = FastAPI(title="VerityGrid AI", version="0.1.0", lifespan=lifespan)
+app.include_router(management_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
@@ -142,6 +134,7 @@ def register_agent(
     )
     db.add(agent)
     db.flush()
+    append_audit(db, agent.organization_id, {"event": "agent_registered", "agent_id": agent.id})
     return {"id": agent.id, "organization_id": agent.organization_id, "name": agent.name, "active": agent.active}
 
 
@@ -174,18 +167,6 @@ def execute(payload: ExecutionRequest, db: Session = Depends(get_write_db, scope
         payload.idempotency_key,
         payload.approval_id,
     )
-
-
-@app.post("/api/v1/approvals/{approval_id}/approve")
-def approve(
-    approval_id: str, organization_id: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
-    db: Session = Depends(get_write_db, scope="function"),
-) -> dict:
-    require_demo_operator(organization_id, "REVIEWER", auth)
-    approval = Gateway(db, _environment).approve(organization_id, approval_id)
-    if approval is None:
-        raise HTTPException(status_code=404, detail="Approval not found, expired, or already decided")
-    return {"id": approval.id, "status": approval.status, "expires_at": approval.expires_at.isoformat()}
 
 
 @app.get("/api/v1/audit/verify")

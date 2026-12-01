@@ -23,6 +23,8 @@ The local demonstration serializes SQLite writes with an immediate transaction. 
 
 A deployment-configured bearer token authorizes a reviewer for the synthetic tenant. Reviewer access defaults to disabled. The seeded agent credentials are public demonstration fixtures, so the service must bind to loopback.
 
+The separate demo admin token authorizes agent credential rotation, disablement, and policy publication. A policy publication replaces the active per-agent version atomically. Approval fingerprints incorporate the policy and credential state, so old approvals cannot authorize new executions after either changes. Management changes and review decisions append audit events in the same transaction. The policy preview evaluates a hypothetical action without tool dispatch or a database write.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.

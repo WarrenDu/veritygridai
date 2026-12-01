@@ -229,3 +229,108 @@ def test_verification_requires_valid_tenant_credentials():
         })
         assert response.status_code == 401
         assert test_client.get("/api/v1/metrics?organization_id=another-tenant", headers=ADMIN).status_code == 401
+
+
+def test_rotation_invalidates_credentials_and_approval_then_disable_revokes_access():
+    with client() as api:
+        agent_url = "/api/v1/agents/agent-approval"
+        tenant = {"organization_id": "demo-org"}
+        action = refund_payload(agent="approval", amount="150.00")
+        pending = api.post("/api/v1/execute", json=action).json()
+        review_url = f"/api/v1/approvals/{pending['approval_id']}/approve"
+        assert api.post(review_url, params=tenant, headers=REVIEWER).status_code == 200
+        assert api.post(f"{agent_url}/rotate", params=tenant, headers=REVIEWER).status_code == 401
+        rotated = api.post(f"{agent_url}/rotate", params=tenant, headers=ADMIN)
+        assert rotated.status_code == 200
+        assert rotated.headers["Cache-Control"] == "no-store"
+        key = rotated.json()["credential"]
+        listed = api.get("/api/v1/agents", params=tenant, headers=ADMIN)
+        assert listed.status_code == 200
+        assert "credential" not in listed.text
+        assert api.post("/api/v1/execute", json=action).json()["reason_codes"] == ["INVALID_CREDENTIAL"]
+        action["credential"] = key
+        stale = api.post("/api/v1/execute", json={**action, "approval_id": pending["approval_id"]})
+        assert stale.json()["reason_codes"] == ["INVALID_APPROVAL"]
+        assert api.post("/api/v1/execute", json=action).json()["decision"] == "REQUIRE_APPROVAL"
+        disabled = api.post(f"{agent_url}/disable", params=tenant, headers=ADMIN)
+        assert disabled.status_code == 200 and disabled.json()["active"] is False
+        assert api.post("/api/v1/execute", json=action).json()["reason_codes"] == ["INVALID_CREDENTIAL"]
+        assert api.post(f"{agent_url}/rotate", params=tenant, headers=ADMIN).status_code == 409
+
+
+def test_policy_publication_is_versioned_and_invalidates_previous_approval(monkeypatch):
+    with client() as api:
+        tenant = {"organization_id": "demo-org"}
+        policy_url = "/api/v1/agents/agent-approval/policies"
+        action = refund_payload(agent="approval", amount="150.00")
+        approval_id = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{approval_id}/approve", params=tenant, headers=REVIEWER).status_code == 200
+        publication = {"version": "approval-v2", "rules": {
+            "allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "250",
+            "approval_threshold": "200",
+        }}
+        assert api.post(policy_url, params=tenant, headers=REVIEWER, json=publication).status_code == 401
+        assert api.post(policy_url, params=tenant, headers=ADMIN, json=publication).status_code == 201
+        assert api.post(policy_url, params=tenant, headers=ADMIN, json=publication).status_code == 409
+        versions = api.get(policy_url, params=tenant, headers=ADMIN).json()
+        assert [(version["version"], version["active"]) for version in versions] == [
+            ("approval-v2", True), ("demo-approval-v1", False),
+        ]
+        monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Stale approval dispatched"))
+        stale = api.post("/api/v1/execute", json={**action, "approval_id": approval_id})
+        assert stale.json()["reason_codes"] == ["INVALID_APPROVAL"]
+
+
+def test_reviewer_can_reject_with_comment_and_cannot_overwrite_decision(monkeypatch):
+    with client() as api:
+        tenant = {"organization_id": "demo-org"}
+        action = refund_payload(agent="approval", amount="150.00")
+        approval_id = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        url = f"/api/v1/approvals/{approval_id}"
+        assert api.get("/api/v1/approvals", params=tenant, headers=ADMIN).status_code == 401
+        rejected = api.post(f"{url}/reject", params=tenant, headers=REVIEWER, json={"comment": "Needs documentation"})
+        assert rejected.status_code == 200
+        assert api.post(f"{url}/approve", params=tenant, headers=REVIEWER).status_code == 404
+        history = api.get("/api/v1/approvals", params=tenant, headers=REVIEWER).json()
+        assert history[0]["status"] == "REJECTED"
+        assert history[0]["comment"] == "Needs documentation"
+        assert history[0]["parameters"] == action["parameters"]
+        details = api.get(url, params=tenant, headers=REVIEWER).json()
+        assert details["policy_rules"]["approval_threshold"] == "100.00"
+        monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Rejected action dispatched"))
+        assert api.post("/api/v1/execute", json={**action, "approval_id": approval_id}).json()["reason_codes"] == ["INVALID_APPROVAL"]
+
+
+def test_policy_preview_writes_no_audit_or_execution_data(monkeypatch):
+    from app.models import ApprovalRequest, AuditRecord, ExecutionRecord, VerificationDecision
+
+    with client() as api:
+        monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Preview dispatched"))
+        response = api.post(
+            "/api/v1/agents/agent-permitted/policies/preview?organization_id=demo-org",
+            headers=ADMIN,
+            json={"tool": "issue_refund", "parameters": {"order_id": "ORDER-1024", "amount": "150.00"},
+                  "rules": {"allow_tools": ["issue_refund"], "deny_tools": [],
+                            "approval_threshold": "100", "daily_limit": "200"}},
+        )
+        assert response.status_code == 200
+        assert response.json()["decision"] == "REQUIRE_APPROVAL"
+        with db.SessionLocal() as session:
+            for model in (ApprovalRequest, AuditRecord, ExecutionRecord, VerificationDecision):
+                assert session.query(model).count() == 0
+
+
+def test_admin_audit_pagination_returns_redacted_events():
+    with client() as api:
+        action = refund_payload()
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+        url = "/api/v1/audit/records?organization_id=demo-org&limit=1"
+        assert api.get(url, headers=REVIEWER).status_code == 401
+        first = api.get(url, headers=ADMIN).json()
+        second_response = api.get(f"{url}&after_sequence={first[0]['sequence']}", headers=ADMIN)
+        second = second_response.json()
+        assert len(first) == len(second) == 1
+        assert second[0]["previous_hash"] == first[0]["record_hash"]
+        assert first[0]["payload"]["event"] == "verification"
+        assert second[0]["payload"]["event"] == "tool_executed"
+        assert action["credential"] not in second_response.text

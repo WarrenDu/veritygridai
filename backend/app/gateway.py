@@ -151,6 +151,11 @@ class Gateway:
         decision = self.verify(
             organization_id, agent_id, session_id, tool_name, parameters, create_approval=approval_id is None
         )
+        if approval_id is not None and decision["decision"] == "ALLOW":
+            append_audit(self.db, organization_id, {
+                "event": "execution_blocked", "reason": "INVALID_APPROVAL", "decision_id": decision["decision_id"],
+            })
+            return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["INVALID_APPROVAL"]}
         if decision["decision"] == "REQUIRE_APPROVAL":
             if not approval_id:
                 append_audit(self.db, organization_id, {"event": "execution_blocked", "reason": "APPROVAL_REQUIRED"})
@@ -242,24 +247,6 @@ class Gateway:
             "decision_id": decision["decision_id"],
         })
         return {"execution_status": status, "decision": "ALLOW", "execution": result}
-
-    def approve(self, organization_id: str, approval_id: str) -> ApprovalRequest | None:
-        approval = self.db.query(ApprovalRequest).filter(
-            ApprovalRequest.id == approval_id,
-            ApprovalRequest.organization_id == organization_id,
-            ApprovalRequest.status == "PENDING",
-        ).first()
-        if approval is None:
-            return None
-        if approval.expires_at.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
-            approval.status = "EXPIRED"
-            self.db.flush()
-            return None
-        approval.status = "APPROVED"
-        approval.decision_comment = "Approved by authorized reviewer"
-        self.db.flush()
-        append_audit(self.db, organization_id, {"event": "approval_approved", "approval_id": approval_id})
-        return approval
 
     def _fingerprint(
         self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict, policy_version: list | None

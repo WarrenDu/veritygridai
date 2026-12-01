@@ -69,6 +69,48 @@ The SDK raises `VerityGridError` for transport errors, HTTP errors, and invalid 
 
 Run `python -m pytest -q sdk/python/tests` from the repository root after installing the SDK and backend test dependencies.
 
+The Phase 2 management and SDK milestone passed 27 backend and SDK tests on Windows with Python 3.12. Run both suites from the repository root with `python -m pytest -q backend/tests sdk/python/tests`. Starlette emitted one test transport deprecation warning.
+
+## Developer operations
+
+The [interactive API docs](http://localhost:8000/docs) expose these endpoints under **Developer infrastructure**. For the local demo, send `organization_id=demo-org` and authorize with the role's bearer token.
+
+| Role | Endpoint | Operation |
+| --- | --- | --- |
+| Admin | `GET /api/v1/agents` | List agents and their active status |
+| Admin | `POST /api/v1/agents/{agent_id}/rotate` | Replace the credential immediately and return the new secret once |
+| Admin | `POST /api/v1/agents/{agent_id}/disable` | Revoke gateway access for an agent |
+| Admin | `GET /api/v1/agents/{agent_id}/policies` | Inspect active and historical policy versions |
+| Admin | `POST /api/v1/agents/{agent_id}/policies` | Publish a new version for one agent and retire its previous version |
+| Admin | `POST /api/v1/agents/{agent_id}/policies/preview` | Try proposed rules against a synthetic action |
+| Reviewer | `GET /api/v1/approvals` | List approval history |
+| Reviewer | `GET /api/v1/approvals/{approval_id}` | Inspect the action and the policy version used to request approval |
+| Reviewer | `POST /api/v1/approvals/{approval_id}/{review_action}` | Choose `approve` or `reject` with an optional `{"comment":"..."}` body |
+| Admin | `GET /api/v1/audit/records` | Read redacted audit records ordered by sequence |
+
+Call `client.audit_records(admin_token=..., after_sequence=0, limit=50)` from operator code. Pass the last returned sequence to fetch the next page. Keep the admin token in operator code, outside agent configuration.
+
+### Try a proposed policy
+
+In **Developer infrastructure**, open the policy preview route and choose **Try it out**. Use `agent-permitted` as the agent ID and this request body.
+
+```json
+{
+  "tool": "issue_refund",
+  "parameters": {"order_id": "ORDER-1024", "amount": "50.00"},
+  "rules": {
+    "allow_tools": ["issue_refund"],
+    "deny_tools": [],
+    "daily_limit": "200.00",
+    "approval_threshold": "100.00"
+  }
+}
+```
+
+The example returns `ALLOW`. Change the amount to `150.00` for `REQUIRE_APPROVAL` or `201.00` for `BLOCK`. Preview evaluates the proposed rules without changing them, creating approval or audit records, or dispatching a tool. It uses the policy's per-request ceiling. Actual execution also checks accumulated spending and current order state.
+
+To apply the rules, send `{"version":"refund-v2","rules":{...}}` to the policy publication endpoint. Use a unique version per organization. Later versions apply to new executions, and prior approvals require a new request after a policy or credential change.
+
 ## Architecture
 
 - `app/policies.py`: deterministic policy evaluation
