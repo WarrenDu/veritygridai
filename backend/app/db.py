@@ -1,4 +1,5 @@
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -8,14 +9,31 @@ class Base(DeclarativeBase):
     pass
 
 
-engine = create_engine(settings.database_url, connect_args={"check_same_thread": False})
+def create_database_engine(database_url: str):
+    url = make_url(database_url)
+    if url.get_backend_name() == "sqlite":
+        return create_engine(url, connect_args={"check_same_thread": False})
+    if url.get_backend_name() == "postgresql":
+        return create_engine(url, isolation_level="READ COMMITTED", connect_args={"options": "-c timezone=UTC"})
+    raise ValueError("VerityGrid supports SQLite and PostgreSQL database URLs")
+
+
+engine = create_database_engine(settings.database_url)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def lock_writes(db):
+    if db.get_bind().dialect.name == "postgresql":
+        # Serialize policy, approval, spending, and audit updates until commit.
+        db.execute(text("SELECT pg_advisory_xact_lock(1447511881, 1)"))
+    else:
+        db.execute(text("BEGIN IMMEDIATE"))
 
 
 def get_write_db():
     with SessionLocal() as db:
         with db.begin():
-            db.execute(text("BEGIN IMMEDIATE"))
+            lock_writes(db)
             yield db
 
 

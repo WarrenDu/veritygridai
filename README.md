@@ -136,6 +136,22 @@ The MVP is fail-closed for unknown identities, tools, and policies. Model output
 
 Set both operator environment variables and run `docker compose up --build`. Compose publishes the backend on local loopback. Its SQLite database lives in the container filesystem and is lost when the container is removed. Reviewer and admin endpoints default to disabled without their respective tokens. This deployment uses public synthetic agent fixtures and is suitable for local development only. See [THREAT_MODEL.md](THREAT_MODEL.md) for limitations and trust boundaries.
 
+## PostgreSQL
+
+The backend uses SQLite by default. To use PostgreSQL, create an empty database and set `VERITYGRID_DATABASE_URL` to its SQLAlchemy connection URL with the `postgresql+psycopg` driver. Run the migration once before starting the application, using the same database URL for both processes.
+
+```powershell
+Set-Location backend
+python -m pip install ".[test]"
+$env:VERITYGRID_DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@127.0.0.1:5432/veritygrid"
+python -m alembic upgrade head
+python -m uvicorn app.main:app
+```
+
+The migration creates the PostgreSQL schema. Application startup seeds the synthetic demo records. Existing SQLite files keep their data and can still be used by leaving the database URL unset. Transferring records between SQLite and PostgreSQL is a separate operation.
+
+PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to preserve spending limits, approval consumption, idempotency, and audit ordering. For local PostgreSQL integration tests, set `VERITYGRID_TEST_POSTGRES_URL` to a dedicated test database where the test role can create schemas, then run `python -m pytest -q tests/test_refund_gateway.py` from `backend`. The test suite creates and removes an isolated schema for each test.
+
 ## Verification result
 
 The Phase 1 suite passed all 10 tests on Windows with Python 3.12. It checks all three refund paths, reviewer authorization, replay and idempotency, approval expiry, tenant scoping, concurrent spending, audit integrity, and rollback on audit failure. A Hypothesis test checks deny precedence across generated refund amounts. Starlette emitted one deprecation warning for its HTTPX test transport.
