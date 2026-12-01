@@ -134,3 +134,9 @@ Set both operator environment variables and run `docker compose up --build`. Com
 The Phase 1 suite passed all 10 tests on Windows with Python 3.12. It checks all three refund paths, reviewer authorization, replay and idempotency, approval expiry, tenant scoping, concurrent spending, audit integrity, and rollback on audit failure. A Hypothesis test checks deny precedence across generated refund amounts. Starlette emitted one deprecation warning for its HTTPX test transport.
 
 The write dependency commits before FastAPI sends the response. [FastAPI dependency scopes](https://fastapi.tiangolo.com/advanced/advanced-dependencies/#dependencies-with-yield-and-scope)
+
+## GitHub CI/CD
+
+The [Backend CI/CD workflow](https://github.com/WarrenDu/veritygridai/actions/workflows/backend.yml) runs the backend and SDK tests on pushes and pull requests. After tests pass on a push to `main`, it builds the backend image, smoke-tests `/health` in a local container, and publishes that image to GitHub Container Registry.
+
+Each image uses the commit-specific tag `ghcr.io/warrendu/veritygridai:sha-<full-commit-sha>`. The publish job uses GitHub's built-in workflow token. Access to pull a private image requires GitHub Packages authorization. The workflow delivers a local-demo container to the registry. Deployment to a running environment remains a separate step. [GitHub Container Registry publishing](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images)
