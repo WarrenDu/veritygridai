@@ -63,12 +63,77 @@ def reset_demo_state(gateway_database, monkeypatch):
     monkeypatch.setattr(main_module, "SessionLocal", sessionmaker(bind=engine, expire_on_commit=False))
     monkeypatch.setattr(db, "SessionLocal", main_module.SessionLocal)
     monkeypatch.setattr(main_module, "_environment", SyntheticRefundEnvironment())
+    monkeypatch.delenv("VERITYGRID_OPERATOR_IDENTITIES", raising=False)
     monkeypatch.setenv("VERITYGRID_DEMO_REVIEWER_TOKEN", REVIEWER["Authorization"].split()[1])
     monkeypatch.setenv("VERITYGRID_DEMO_ADMIN_TOKEN", ADMIN["Authorization"].split()[1])
 
 
 def client() -> TestClient:
     return TestClient(main_module.app)
+
+
+def test_deployment_operators_are_tenant_scoped_and_audited(monkeypatch):
+    import json
+    from datetime import timedelta
+    from hashlib import sha256
+
+    from app.models import ApprovalRequest, utcnow
+
+    admin_token = "deployment-admin-fixture-1234567890"
+    reviewer_token = "deployment-reviewer-fixture-1234567890"
+    identities = [
+        {
+            "id": identity_id,
+            "organization_id": organization_id,
+            "role": role,
+            "token_sha256": sha256(token.encode()).hexdigest(),
+            "expires_at": (utcnow() + timedelta(days=1)).isoformat(),
+        }
+        for identity_id, organization_id, role, token in (
+            ("deploy-admin", "deploy-org", "ADMIN", admin_token),
+            ("deploy-reviewer", "deploy-org", "REVIEWER", reviewer_token),
+            ("other-admin", "other-org", "ADMIN", "other-admin-fixture-token-1234567890"),
+        )
+    ]
+    monkeypatch.setenv("VERITYGRID_OPERATOR_IDENTITIES", json.dumps(identities))
+    admin = {"Authorization": f"Bearer {admin_token}"}
+    reviewer = {"Authorization": f"Bearer {reviewer_token}"}
+    agents = "/api/v1/agents?organization_id=deploy-org"
+
+    with client() as test_client:
+        assert test_client.get(agents, headers=admin).json() == []
+        assert test_client.get(agents, headers=reviewer).status_code == 401
+        assert test_client.get("/api/v1/agents?organization_id=other-org", headers=admin).status_code == 401
+        assert test_client.get("/api/v1/agents?organization_id=demo-org", headers=ADMIN).status_code == 401
+        registration = test_client.post("/api/v1/agents", headers=admin, json={
+            "organization_id": "deploy-org", "name": "Deployment agent", "credential": "test-agent-credential-12345",
+        })
+        assert registration.status_code == 200
+        with db.SessionLocal.begin() as session:
+            approval = ApprovalRequest(
+                organization_id="deploy-org", agent_id=registration.json()["id"], session_id="deploy-session",
+                tool_name="issue_refund", action_parameters={}, action_fingerprint="a" * 64,
+                policy_version="deploy-policy", expires_at=utcnow() + timedelta(minutes=5),
+            )
+            session.add(approval)
+            session.flush()
+            path = f"/api/v1/approvals/{approval.id}/approve?organization_id=deploy-org"
+        assert test_client.post(path, headers=admin).status_code == 401
+        assert test_client.post(path, headers=reviewer).json()["status"] == "APPROVED"
+        audit = test_client.get("/api/v1/audit/records?organization_id=deploy-org", headers=admin)
+        assert [item["payload"]["operator_id"] for item in audit.json()] == ["deploy-admin", "deploy-reviewer"]
+        assert admin_token not in audit.text and reviewer_token not in audit.text
+        assert test_client.get("/api/v1/audit/verify?organization_id=deploy-org", headers=admin).json()["valid"]
+
+
+def test_deployment_startup_rejects_active_public_demo_credentials(monkeypatch):
+    monkeypatch.delenv("VERITYGRID_OPERATOR_IDENTITIES", raising=False)
+    with client():
+        pass
+    monkeypatch.setenv("VERITYGRID_OPERATOR_IDENTITIES", "[]")
+    with pytest.raises(RuntimeError, match="active public demo credentials"):
+        with client():
+            pytest.fail("Deployment startup should refuse active public demo credentials")
 
 
 def test_permitted_refund_executes_successfully():

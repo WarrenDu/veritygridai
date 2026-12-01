@@ -27,6 +27,8 @@ The separate demo admin token authorizes agent credential rotation, disablement,
 
 Newly issued credentials carry an expiration and operation scopes. The gateway checks them before advisory verification, protected dispatch, and cached execution retrieval. Existing demo credentials retain their original behavior until rotation. Credential metadata, the replacement hash, and its audit event commit together.
 
+Deployment identities bind high-entropy bearer tokens to one organization, one operator role, and an expiry. The deployment configuration stores token hashes and management audit events carry named operator IDs. Deployment mode disables demo operator tokens and refuses startup when the database still contains active public demo agent credentials. Rotation and revocation take effect as replicas restart with the updated configuration.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.

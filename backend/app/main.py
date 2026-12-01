@@ -26,7 +26,7 @@ from .models import (
     VerificationDecision,
 )
 from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
-from .operators import bearer, require_demo_operator
+from .operators import bearer, deployment_operators, require_operator
 from .management import router as management_router
 from .rate_limit import RateLimiter
 
@@ -54,12 +54,30 @@ def agent_gateway(request: Request, db: Session) -> Gateway:
     return Gateway(db, _environment, check_rate_limit=limiter.check if limiter is not None else None)
 
 
+def reject_public_demo_credentials(db: Session) -> None:
+    for role in ("permitted", "unauthorized", "approval"):
+        agent = db.get(Agent, f"agent-{role}")
+        if agent is None or agent.organization_id != "demo-org" or not agent.active or agent.disabled_at is not None:
+            continue
+        public_tokens = (b"demo-secret-key-123456", f"demo-{role}-key-123456".encode())
+        if any(bcrypt.checkpw(token, agent.credential_hash.encode()) for token in public_tokens):
+            raise RuntimeError("Deployment mode requires a database without active public demo credentials")
+
+
 def startup() -> None:
+    operators = deployment_operators()
     if engine.dialect.name == "sqlite":
         Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         lock_writes(db)
+        if operators is not None:
+            reject_public_demo_credentials(db)
+            for organization_id in sorted({operator.organization_id for operator in operators}):
+                if db.get(Organization, organization_id) is None:
+                    db.add(Organization(id=organization_id, name=organization_id))
+            db.commit()
+            return
         org = db.query(Organization).filter(Organization.id == "demo-org").first()
         if org is None:
             org = Organization(id="demo-org", name="Synthetic Demonstration Organization")
@@ -152,7 +170,7 @@ def register_agent(
     payload: AgentCreate, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_write_db, scope="function"),
 ) -> dict:
-    require_demo_operator(payload.organization_id, "ADMIN", auth)
+    operator_id = require_operator(payload.organization_id, "ADMIN", auth)
     if len(payload.credential.encode()) > 72:
         raise HTTPException(422, "Credential exceeds bcrypt's 72-byte limit")
     if db.query(Organization).filter(Organization.id == payload.organization_id).first() is None:
@@ -166,7 +184,8 @@ def register_agent(
     db.add(agent)
     db.flush()
     issue_grant(db, agent.id, payload.credential_options)
-    append_audit(db, agent.organization_id, {"event": "agent_registered", "agent_id": agent.id})
+    append_audit(db, agent.organization_id, {"event": "agent_registered", "agent_id": agent.id},
+                 operator_id=operator_id)
     return {"id": agent.id, "organization_id": agent.organization_id, "name": agent.name, "active": agent.active}
 
 
@@ -208,7 +227,7 @@ def audit_verify(
     organization_id: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ) -> dict:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    require_operator(organization_id, "ADMIN", auth)
     return {"organization_id": organization_id, "valid": verify_audit_chain(db, organization_id)}
 
 
@@ -217,7 +236,7 @@ def metrics(
     organization_id: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ) -> dict:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    require_operator(organization_id, "ADMIN", auth)
     decisions = db.query(VerificationDecision).filter(VerificationDecision.organization_id == organization_id).all()
     agents = db.query(Agent).filter(Agent.organization_id == organization_id, Agent.active.is_(True)).count()
     pending = db.query(ApprovalRequest).filter(

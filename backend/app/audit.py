@@ -6,7 +6,11 @@ from sqlalchemy.orm import Session
 from .models import AuditRecord
 
 
-def append_audit(db: Session, organization_id: str, payload: dict) -> AuditRecord:
+def append_audit(
+    db: Session, organization_id: str, payload: dict, *, operator_id: str | None = None,
+) -> AuditRecord:
+    if operator_id is not None:
+        payload = {**payload, "operator_id": operator_id}
     last = (
         db.query(AuditRecord)
         .filter(AuditRecord.organization_id == organization_id)
