@@ -152,6 +152,28 @@ The migration creates the PostgreSQL schema. Application startup seeds the synth
 
 PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to preserve spending limits, approval consumption, idempotency, and audit ordering. For local PostgreSQL integration tests, set `VERITYGRID_TEST_POSTGRES_URL` to a dedicated test database where the test role can create schemas, then run `python -m pytest -q tests/test_refund_gateway.py` from `backend`. The test suite creates and removes an isolated schema for each test.
 
+## Deployment operator identities
+
+Set `VERITYGRID_OPERATOR_IDENTITIES` to a JSON array of named operator identities. Each entry has a unique `id`, an `organization_id`, a `role` of `ADMIN` or `REVIEWER`, a unique lowercase `token_sha256`, and an `expires_at` timestamp with a time zone. Each token grants its assigned role for its assigned organization. Operator writes record the identity ID in the audit log.
+
+This PowerShell example generates one admin identity for a fresh deployment database. Use a separate token and entry for a reviewer.
+
+```powershell
+$operatorToken, $operatorHash = python -c "import hashlib, secrets; token = secrets.token_urlsafe(32); print(token); print(hashlib.sha256(token.encode()).hexdigest())"
+$identity = @{
+  id = "ops-admin"
+  organization_id = "deployment-org"
+  role = "ADMIN"
+  token_sha256 = $operatorHash
+  expires_at = [DateTime]::UtcNow.AddDays(30).ToString("o")
+}
+$env:VERITYGRID_OPERATOR_IDENTITIES = ConvertTo-Json -InputObject @($identity) -Compress
+```
+
+Store the generated token in your secret store and use its value as the bearer credential. Supply the same identity configuration to every backend replica. To rotate a token, replace its hash and expiration, then restart the replicas. To revoke a token, remove its entry and restart. A configuration of `[]` disables operator authentication and demo seeding.
+
+With this variable set, startup creates any missing organizations listed in the identities and leaves existing organizations intact. It disables demo operator tokens and skips synthetic demo seeding. Use a fresh database or rotate or disable active public demo agent credentials before switching an existing demo database to deployment mode. Existing tools and policies are managed independently of operator identities.
+
 ## Redis rate limiting
 
 Set `VERITYGRID_REDIS_URL` before starting the backend to enable rate limiting. By default each organization and agent gets 60 authenticated requests per 60-second window for each of `/api/v1/verify` and `/api/v1/execute`. Set `VERITYGRID_RATE_LIMIT_REQUESTS` and `VERITYGRID_RATE_LIMIT_WINDOW_SECONDS` to change those values. Use the same settings and Redis database across replicas, and a separate Redis database for each deployment.

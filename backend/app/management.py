@@ -16,7 +16,7 @@ from .models import (
     Agent, ApprovalRequest, AuditRecord, ExecutionRecord, Policy, RegisteredTool,
     VerificationDecision, utcnow,
 )
-from .operators import bearer, require_demo_operator
+from .operators import bearer, require_operator
 from .policies import PolicyEngine, RefundPolicy
 
 
@@ -62,7 +62,7 @@ def agent_details(agent: Agent) -> dict:
 
 @router.get("/agents")
 def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0) -> list[dict]:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    require_operator(organization_id, "ADMIN", auth)
     agents = db.scalars(select(Agent).filter_by(organization_id=organization_id).order_by(Agent.id)
                         .limit(limit).offset(offset))
     return [agent_details(agent) for agent in agents]
@@ -72,7 +72,7 @@ def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50,
 def agent_activity(
     agent_id: str, organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0,
 ) -> list[dict]:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
     decisions = select(
         VerificationDecision.id, literal("verification").label("kind"), VerificationDecision.created_at,
@@ -106,33 +106,34 @@ def rotate_agent(
     agent_id: str, organization_id: str, response: Response, auth: Auth, db: WriteDB,
     options: CredentialOptions | None = None,
 ) -> dict:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    operator_id = require_operator(organization_id, "ADMIN", auth)
     agent = find_agent(db, organization_id, agent_id)
     if not agent.active or agent.disabled_at is not None:
         raise HTTPException(409, "Agent is disabled")
     credential = token_urlsafe(32)
     agent.credential_hash = bcrypt.hashpw(credential.encode(), bcrypt.gensalt()).decode()
     grant = issue_grant(db, agent.id, options or CredentialOptions())
-    append_audit(db, organization_id, {"event": "agent_credential_rotated", "agent_id": agent.id})
+    append_audit(db, organization_id, {"event": "agent_credential_rotated", "agent_id": agent.id},
+                 operator_id=operator_id)
     response.headers["Cache-Control"] = "no-store"
     return {**agent_details(agent), "credential": credential, "scopes": grant.scopes, "expires_at": grant.expires_at}
 
 
 @router.post("/agents/{agent_id}/disable")
 def disable_agent(agent_id: str, organization_id: str, auth: Auth, db: WriteDB) -> dict:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    operator_id = require_operator(organization_id, "ADMIN", auth)
     agent = find_agent(db, organization_id, agent_id)
     if agent.active:
         agent.active = False
         agent.disabled_at = utcnow()
-        append_audit(db, organization_id, {"event": "agent_disabled", "agent_id": agent.id})
+        append_audit(db, organization_id, {"event": "agent_disabled", "agent_id": agent.id}, operator_id=operator_id)
     return agent_details(agent)
 
 
 @router.get("/agents/{agent_id}/policies")
 def list_policies(agent_id: str, organization_id: str, auth: Auth, db: ReadDB,
                   limit: Limit = 50, offset: Offset = 0) -> list[dict]:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
     policies = db.scalars(select(Policy).filter_by(organization_id=organization_id, agent_id=agent_id)
                           .order_by(Policy.active.desc(), Policy.version).limit(limit).offset(offset))
@@ -141,7 +142,7 @@ def list_policies(agent_id: str, organization_id: str, auth: Auth, db: ReadDB,
 
 @router.post("/agents/{agent_id}/policies", status_code=201)
 def publish_policy(agent_id: str, organization_id: str, payload: PolicyPublication, auth: Auth, db: WriteDB) -> dict:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    operator_id = require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
     if db.scalar(select(Policy.id).filter_by(organization_id=organization_id, version=payload.version)):
         raise HTTPException(409, "Policy version already exists")
@@ -152,13 +153,14 @@ def publish_policy(agent_id: str, organization_id: str, payload: PolicyPublicati
     rules = payload.rules.model_dump(mode="json")
     db.add(Policy(organization_id=organization_id, agent_id=agent_id, version=payload.version,
                   rules=rules, active=True))
-    append_audit(db, organization_id, {"event": "policy_published", "agent_id": agent_id, "version": payload.version})
+    append_audit(db, organization_id, {"event": "policy_published", "agent_id": agent_id, "version": payload.version},
+                 operator_id=operator_id)
     return {"version": payload.version, "active": True, "rules": rules}
 
 
 @router.post("/agents/{agent_id}/policies/preview")
 def preview_policy(agent_id: str, organization_id: str, payload: PolicyPreview, auth: Auth, db: ReadDB) -> dict:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
     tool = db.scalar(select(RegisteredTool).filter_by(organization_id=organization_id, name=payload.tool, active=True))
     if tool is None:
@@ -187,7 +189,7 @@ def approval_details(approval: ApprovalRequest) -> dict:
 @router.get("/approvals")
 def list_approvals(organization_id: str, auth: Auth, db: ReadDB,
                    limit: Limit = 50, offset: Offset = 0) -> list[dict]:
-    require_demo_operator(organization_id, "REVIEWER", auth)
+    require_operator(organization_id, "REVIEWER", auth)
     approvals = db.scalars(select(ApprovalRequest).filter_by(organization_id=organization_id)
                            .order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id)
                            .limit(limit).offset(offset))
@@ -196,7 +198,7 @@ def list_approvals(organization_id: str, auth: Auth, db: ReadDB,
 
 @router.get("/approvals/{approval_id}")
 def get_approval(approval_id: str, organization_id: str, auth: Auth, db: ReadDB) -> dict:
-    require_demo_operator(organization_id, "REVIEWER", auth)
+    require_operator(organization_id, "REVIEWER", auth)
     approval = db.scalar(select(ApprovalRequest).filter_by(id=approval_id, organization_id=organization_id))
     if approval is None:
         raise HTTPException(404, "Approval not found")
@@ -209,20 +211,21 @@ def review_approval(
     approval_id: str, review_action: Literal["approve", "reject"], organization_id: str,
     auth: Auth, db: WriteDB, payload: ReviewComment | None = None,
 ) -> dict:
-    require_demo_operator(organization_id, "REVIEWER", auth)
+    operator_id = require_operator(organization_id, "REVIEWER", auth)
     approval = db.scalar(select(ApprovalRequest).filter_by(id=approval_id, organization_id=organization_id))
     if approval is None or approval_details(approval)["status"] != "PENDING":
         raise HTTPException(404, "Approval not found, expired, or already decided")
     approval.status = "APPROVED" if review_action == "approve" else "REJECTED"
     approval.decision_comment = payload.comment if payload else None
-    append_audit(db, organization_id, {"event": f"approval_{approval.status.lower()}", "approval_id": approval.id})
+    append_audit(db, organization_id, {"event": f"approval_{approval.status.lower()}", "approval_id": approval.id},
+                 operator_id=operator_id)
     return approval_details(approval)
 
 
 @router.get("/audit/records")
 def list_audit_records(organization_id: str, auth: Auth, db: ReadDB,
                        limit: Limit = 50, after_sequence: Offset = 0) -> list[dict]:
-    require_demo_operator(organization_id, "ADMIN", auth)
+    require_operator(organization_id, "ADMIN", auth)
     records = db.scalars(select(AuditRecord).filter(
         AuditRecord.organization_id == organization_id, AuditRecord.sequence > after_sequence,
     ).order_by(AuditRecord.sequence).limit(limit))
