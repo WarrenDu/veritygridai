@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { OperatorHeader } from "./operator";
 
 const pageSize = 20;
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -112,11 +113,7 @@ export default function ApprovalQueue() {
 
   return (
     <>
-      <header className="top"><div className="shell top-inner">
-        <div className="brand"><span className="brand-mark" aria-hidden="true">V</span>VerityGrid</div>
-        <div className="top-actions">{session ? <><span className="organization">{session.organization}</span>
-          <button className="quiet" onClick={disconnect} disabled={busy}>Disconnect</button></> : <span>Operator console</span>}</div>
-      </div></header>
+      <OperatorHeader section="approvals" session={session} busy={busy} onDisconnect={disconnect} />
       <main className="shell">
         <div className="intro"><h1>Approval queue</h1><p>Review refund requests that need a human decision.</p></div>
         {!session ? (

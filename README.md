@@ -103,6 +103,8 @@ Open the approval queue and connect with your organization ID and reviewer token
 
 To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting or building the dashboard. Its default is `http://127.0.0.1:8000`.
 
+Open **Agents & policies** and connect with an organization admin token to register agents, rotate credentials, or disable agents. Select an agent to inspect its policy versions, preview a refund against draft rules, or publish a new version. The credential returned after rotation is shown until you hide it, switch agents, or leave the page.
+
 ## Developer operations
 
 The [interactive API docs](http://localhost:8000/docs) expose these endpoints under **Developer infrastructure**. For the local demo, send `organization_id=demo-org` and authorize with the role's bearer token.
