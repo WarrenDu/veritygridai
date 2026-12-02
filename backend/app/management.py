@@ -302,16 +302,18 @@ def approval_details(approval: ApprovalRequest) -> dict:
         "tool_name": approval.tool_name, "parameters": approval.action_parameters,
         "policy_version": approval.policy_version, "status": status,
         "comment": approval.decision_comment, "expires_at": approval.expires_at.replace(tzinfo=timezone.utc),
-        "consumed_at": approval.consumed_at, "created_at": approval.created_at,
+        "consumed_at": approval.consumed_at, "created_at": approval.created_at.replace(tzinfo=timezone.utc),
     }
 
 
 @router.get("/approvals")
 def list_approvals(organization_id: str, auth: Auth, db: ReadDB,
-                   limit: Limit = 50, offset: Offset = 0) -> list[dict]:
+                   limit: Limit = 50, offset: Offset = 0, pending_only: bool = False) -> list[dict]:
     require_operator(organization_id, "REVIEWER", auth)
-    approvals = db.scalars(select(ApprovalRequest).filter_by(organization_id=organization_id)
-                           .order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id)
+    query = select(ApprovalRequest).filter_by(organization_id=organization_id)
+    if pending_only:
+        query = query.where(ApprovalRequest.status == "PENDING", ApprovalRequest.expires_at > utcnow())
+    approvals = db.scalars(query.order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id)
                            .limit(limit).offset(offset))
     return [approval_details(approval) for approval in approvals]
 

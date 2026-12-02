@@ -45,7 +45,8 @@
 
 ## Phase 6 — Operator Dashboard
 
-- [ ] Build a Next.js dashboard for agent and policy management, emergency controls, approvals, audit exploration, budget monitoring, and evaluation results.
+- [x] Build the Next.js approval queue for listing, inspecting, approving, and rejecting refund requests.
+- [ ] Add agent and policy management, emergency controls, audit exploration, budget monitoring, and evaluation results to the dashboard.
 
 ## Phase 7 — Execution and Audit Reliability
 
