@@ -220,6 +220,12 @@ From the `backend` directory, run `python -m app.evaluation`. The runner uses an
 
 The JSON report includes the dataset identifier (`synthetic-refund-expanded-v1`), the contract version, pass and fail counts, and each scenario's expected and actual status and reason code. The command exits with status 1 if either field differs. Scenarios cover amount and order ID boundaries, outcome mismatches, tenant and agent scoping, execution status, and malformed ledger evidence.
 
+### Benchmark refund policy decisions
+
+From the `backend` directory, run `python -m app.benchmark`. It runs 22 synthetic policy scenarios with one warm-up call and 100 timed calls per scenario. Latency measures the policy engine call, including policy validation. Gateway authentication, database access, accumulated spending, and the approval lifecycle are outside this benchmark.
+
+The JSON report counts an `ALLOW` on any other expected decision as a false allow, and a `BLOCK` on any other expected decision as a false block. Approval accuracy is the share of calls that correctly required approval or correctly did not require it. The report also counts missed and unnecessary approvals, shows expected versus observed decision counts, and gives median, p95, and maximum latency in milliseconds. The command exits with status 1 if any decision differs from the expected result.
+
 ## Architecture
 
 - `app/policies.py`: deterministic policy evaluation
