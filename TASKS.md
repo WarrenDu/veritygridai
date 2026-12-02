@@ -40,7 +40,7 @@
 - [x] Add deterministic synthetic refund task verification and tenant-scoped evidence validation.
 - [x] Build the synthetic refund evaluation runner with an 11-scenario starter dataset.
 - [x] Expand the evaluation dataset to 50 synthetic scenarios.
-- [ ] Benchmark false allows, false blocks, approval accuracy, and latency.
+- [x] Benchmark false allows, false blocks, approval accuracy, and policy engine latency across 22 synthetic policy scenarios.
 - [ ] Extend the Python SDK with shadow mode, task verification, and evaluation calls.
 
 ## Phase 6 — Operator Dashboard
