@@ -21,7 +21,7 @@ from .operators import bearer, require_operator
 from .policies import PolicyEngine, RefundPolicy
 from .task_contracts import (
     RefundTaskVerificationV1, TaskContractDescription, TaskVerificationResult,
-    check_refund_evidence, get_task_contract,
+    get_task_contract, verify_refund_task,
 )
 
 
@@ -55,11 +55,7 @@ def verify_task_contract(
 ) -> TaskVerificationResult:
     require_operator(organization_id, "ADMIN", auth)
     contract = require_task_contract(contract_id, version)
-    reason = check_refund_evidence(db, organization_id, task, contract)
-    return TaskVerificationResult(
-        contract_id=contract_id, version=version,
-        status="VERIFIED" if reason == "EVIDENCE_MATCHED" else "NOT_VERIFIED", reason_code=reason,
-    )
+    return verify_refund_task(db, organization_id, task, contract)
 
 
 class PolicyPublication(BaseModel):
