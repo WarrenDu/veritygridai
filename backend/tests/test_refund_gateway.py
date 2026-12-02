@@ -523,6 +523,8 @@ def test_admin_audit_pagination_returns_redacted_events():
         assert first[0]["payload"]["event"] == "verification"
         assert second[0]["payload"]["event"] == "tool_executed"
         assert action["credential"] not in second_response.text
+        assert api.get(f"{url}&event=tool_executed", headers=ADMIN).json() == second
+        assert api.get(f"{url}&event=tool_executed&after_sequence={second[0]['sequence']}", headers=ADMIN).json() == []
 
 
 def test_credential_scope_and_expiration_gate_both_routes(monkeypatch):
