@@ -89,6 +89,20 @@ Run `python -m pytest -q sdk/python/tests` from the repository root after instal
 
 The Phase 2 management and SDK milestone passed 27 backend and SDK tests on Windows with Python 3.12. Run both suites from the repository root with `python -m pytest -q backend/tests sdk/python/tests`. Starlette emitted one test transport deprecation warning.
 
+## Operator dashboard
+
+Start the backend on port 8000 with a configured reviewer token. From the repository root, run the following with Node.js 20.9 or newer.
+
+```powershell
+cd dashboard
+npm ci
+npm run dev
+```
+
+Open the approval queue and connect with your organization ID and reviewer token. For the demo, use `demo-org` and the value of `VERITYGRID_DEMO_REVIEWER_TOKEN` configured for the backend. In the Phase 1 example, run the function definition and `$pending = Invoke-DemoRefund approval "150.00"`, then switch to the dashboard to review the request. Select it to see the order, amount, agent, and policy, then approve or reject it with an optional comment. The agent still submits its own execution retry after approval. [Open the local operator dashboard](http://localhost:3000)
+
+To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting or building the dashboard. Its default is `http://127.0.0.1:8000`.
+
 ## Developer operations
 
 The [interactive API docs](http://localhost:8000/docs) expose these endpoints under **Developer infrastructure**. For the local demo, send `organization_id=demo-org` and authorize with the role's bearer token.

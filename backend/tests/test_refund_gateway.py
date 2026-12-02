@@ -471,9 +471,13 @@ def test_reviewer_can_reject_with_comment_and_cannot_overwrite_decision(monkeypa
         approval_id = api.post("/api/v1/execute", json=action).json()["approval_id"]
         url = f"/api/v1/approvals/{approval_id}"
         assert api.get("/api/v1/approvals", params=tenant, headers=ADMIN).status_code == 401
+        pending = {**tenant, "pending_only": True}
+        queue = api.get("/api/v1/approvals", params=pending, headers=REVIEWER)
+        assert [request["id"] for request in queue.json()] == [approval_id]
         rejected = api.post(f"{url}/reject", params=tenant, headers=REVIEWER, json={"comment": "Needs documentation"})
         assert rejected.status_code == 200
         assert api.post(f"{url}/approve", params=tenant, headers=REVIEWER).status_code == 404
+        assert api.get("/api/v1/approvals", params=pending, headers=REVIEWER).json() == []
         history = api.get("/api/v1/approvals", params=tenant, headers=REVIEWER).json()
         assert history[0]["status"] == "REJECTED"
         assert history[0]["comment"] == "Needs documentation"

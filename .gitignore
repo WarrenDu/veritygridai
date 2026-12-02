@@ -3,5 +3,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 node_modules/
+dashboard/.next/
+dashboard/AGENTS.md
 .env
 backend/veritygrid.db
