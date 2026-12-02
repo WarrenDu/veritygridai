@@ -190,7 +190,10 @@ class Gateway:
         if existing:
             if existing.agent_id != agent_id or existing.result.get("action_hash") != action_hash:
                 return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["IDEMPOTENCY_CONFLICT"]}
-            return {"execution_status": existing.status, "decision": "ALLOW", "execution": existing.result["tool_result"]}
+            return {
+                "execution_status": existing.status, "decision": "ALLOW",
+                "execution_id": existing.id, "execution": existing.result["tool_result"],
+            }
 
         decision, expected_approval = self._verify(
             organization_id, agent_id, session_id, tool_name, parameters, create_approval=approval_id is None
@@ -299,7 +302,7 @@ class Gateway:
             "status": status,
             "decision_id": decision["decision_id"],
         })
-        return {"execution_status": status, "decision": "ALLOW", "execution": result}
+        return {"execution_status": status, "decision": "ALLOW", "execution_id": record.id, "execution": result}
 
     def _fingerprint(
         self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict, policy_version: list | None

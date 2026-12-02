@@ -37,7 +37,7 @@
 ## Phase 5 — Task Verification and Evaluation
 
 - [x] Publish the versioned synthetic refund task contract and its evidence reference schema.
-- [ ] Add deterministic task verification and tenant-scoped evidence validation.
+- [x] Add deterministic synthetic refund task verification and tenant-scoped evidence validation.
 - [ ] Build an evaluation runner and at least 50 synthetic scenarios.
 - [ ] Benchmark false allows, false blocks, approval accuracy, and latency.
 - [ ] Extend the Python SDK with shadow mode, task verification, and evaluation calls.

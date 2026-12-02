@@ -202,7 +202,17 @@ Use an organization admin token to read the first task contract through `GET /ap
 
 Version 1 describes a successful synthetic refund. The expected outcome contains an `order_id` and a positive decimal-string `amount`. The evidence reference contains the UUID of a gateway execution record. The contract requires a successful `issue_refund` record for the same organization, agent, order, and decimal amount. A caller-supplied success flag is insufficient evidence.
 
-This endpoint publishes the contract definition. The task-verification endpoint and the workflow for submitting execution evidence are later Phase 5 work.
+To verify a completed refund, copy the `execution_id` returned by `POST /api/v1/execute`. An exactly matching execution retry returns the same ID. In Swagger, use the organization admin token and call `POST /api/v1/task-contracts/synthetic-refund/versions/1/verify?organization_id=demo-org` with the agent and expected outcome.
+
+```json
+{
+  "agent_id": "agent-permitted",
+  "expected_outcome": {"order_id": "ORDER-1024", "amount": "50.00"},
+  "evidence_reference": {"execution_id": "00000000-0000-0000-0000-000000000000"}
+}
+```
+
+Replace the example UUID with the returned ID. A match returns `VERIFIED` with `EVIDENCE_MATCHED`. Valid requests with missing, unsuccessful, malformed, or conflicting evidence return `NOT_VERIFIED` with a reason code. Evidence for a different organization or agent is treated as missing. Verification reads the ledger without dispatching a tool or changing spending or approvals. A match establishes that the referenced record satisfies the expected outcome. Version 1 allows the same record to be checked again.
 
 ## Architecture
 

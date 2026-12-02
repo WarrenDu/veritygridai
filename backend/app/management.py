@@ -19,7 +19,10 @@ from .models import (
 )
 from .operators import bearer, require_operator
 from .policies import PolicyEngine, RefundPolicy
-from .task_contracts import TaskContractDescription, get_task_contract
+from .task_contracts import (
+    RefundTaskVerificationV1, TaskContractDescription, TaskVerificationResult,
+    check_refund_evidence, get_task_contract,
+)
 
 
 router = APIRouter(prefix="/api/v1", tags=["Developer infrastructure"])
@@ -35,10 +38,28 @@ def read_task_contract(
     contract_id: str, version: int, organization_id: str, auth: Auth,
 ) -> TaskContractDescription:
     require_operator(organization_id, "ADMIN", auth)
+    return require_task_contract(contract_id, version)
+
+
+def require_task_contract(contract_id: str, version: int) -> TaskContractDescription:
     contract = get_task_contract(contract_id, version)
     if contract is None:
         raise HTTPException(404, "Task contract version not found")
     return contract
+
+
+@router.post("/task-contracts/{contract_id}/versions/{version}/verify", response_model=TaskVerificationResult)
+def verify_task_contract(
+    contract_id: str, version: int, organization_id: str, task: RefundTaskVerificationV1,
+    auth: Auth, db: ReadDB,
+) -> TaskVerificationResult:
+    require_operator(organization_id, "ADMIN", auth)
+    contract = require_task_contract(contract_id, version)
+    reason = check_refund_evidence(db, organization_id, task, contract)
+    return TaskVerificationResult(
+        contract_id=contract_id, version=version,
+        status="VERIFIED" if reason == "EVIDENCE_MATCHED" else "NOT_VERIFIED", reason_code=reason,
+    )
 
 
 class PolicyPublication(BaseModel):

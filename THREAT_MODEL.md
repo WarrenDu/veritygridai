@@ -42,7 +42,7 @@ For new refunds, the gateway checks emergency controls before evaluating tool an
 
 ## Task contract evidence
 
-The synthetic refund task contract defines a reference to a gateway execution record as the evidence input. A future verifier must resolve that reference within the authenticated organization and match the task's agent, tool, outcome, order, and decimal amount. Reading the contract definition performs no evidence lookup.
+The synthetic refund task verifier requires an organization admin token. It resolves the execution ID within that organization and the expected agent, then checks the stored tool, success status, order, and decimal amount. Out-of-scope records and unknown IDs return the same result, and the response exposes no raw record. The verifier trusts the existing gateway ledger. It does not prove that a matching historical refund was initiated by a particular task, or that a privileged database administrator left the ledger intact.
 
 ## Protected security properties
 
