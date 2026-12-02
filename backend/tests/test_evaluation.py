@@ -1,6 +1,9 @@
 import json
 
+from fastapi.testclient import TestClient
+
 from app import evaluation
+from app.main import app
 
 
 def test_expanded_evaluation_matches_expected_results():
@@ -37,3 +40,19 @@ def test_evaluation_cli_fails_on_reason_mismatch(monkeypatch, capsys):
         "legacy-outcome-mismatch",
     ]
     assert all(scenario["actual"]["status"] == "NOT_VERIFIED" for scenario in failed)
+
+
+def test_refund_evaluation_endpoint_requires_tenant_admin(monkeypatch):
+    token = "synthetic-evaluation-admin-123456"
+    monkeypatch.delenv("VERITYGRID_OPERATOR_IDENTITIES", raising=False)
+    monkeypatch.setenv("VERITYGRID_DEMO_ADMIN_TOKEN", token)
+    headers = {"Authorization": f"Bearer {token}"}
+    path = "/api/v1/evaluations/synthetic-refund"
+    tenant = {"organization_id": "demo-org"}
+    api = TestClient(app)
+
+    assert api.post(path, params=tenant).status_code == 401
+    assert api.post(path, params={"organization_id": "other-org"}, headers=headers).status_code == 401
+    response = api.post(path, params=tenant, headers=headers)
+    assert response.status_code == 200
+    assert response.json() == evaluation.run_evaluation()

@@ -65,6 +65,24 @@ with VerityGrid(
 
 `verify()` is advisory. Enforcement requires routing protected actions through `execute()`. If the gateway returns `REQUIRE_APPROVAL`, have an authorized reviewer approve the request, then retry with the returned `approval_id` and the original session, parameters, and idempotency key.
 
+Use `client.shadow(tool="issue_refund", parameters={"order_id": "ORDER-1024", "amount": "50.00"})` to record what the policy would decide without issuing a refund or creating an approval request. Shadow mode uses the same advisory endpoint as `verify()`.
+
+In an operator process with an open SDK client, use an admin token scoped to the client's organization. After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
+
+```python
+admin_token = os.environ["VERITYGRID_DEMO_ADMIN_TOKEN"]
+contract = {"admin_token": admin_token, "contract_id": "synthetic-refund", "version": 1}
+schema = client.get_task_contract(**contract)
+verification = client.verify_task(
+    **contract,
+    expected_outcome={"order_id": "ORDER-1024", "amount": "50.00"},
+    execution_id=result.data["execution_id"],
+)
+report = client.run_evaluation(admin_token=admin_token)
+```
+
+The evaluation call runs the same 50 synthetic scenarios as the CLI. It uses a temporary ledger and returns expected and actual results for each case.
+
 The SDK raises `VerityGridError` for transport errors, HTTP errors, and invalid responses. The timeout is configurable in seconds. After an ambiguous transport failure, retry the same action with its original idempotency key. [HTTPX timeouts](https://www.python-httpx.org/advanced/timeouts/)
 
 Run `python -m pytest -q sdk/python/tests` from the repository root after installing the SDK and backend test dependencies.

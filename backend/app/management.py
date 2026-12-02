@@ -13,6 +13,7 @@ from .audit import append_audit
 from .controls import read_organization_control
 from .credentials import CredentialOptions, issue_grant
 from .db import get_db, get_write_db
+from .evaluation import run_evaluation
 from .models import (
     Agent, ApprovalRequest, AuditRecord, ExecutionRecord, Organization, OrganizationControl, Policy, RegisteredTool,
     VerificationDecision, utcnow,
@@ -56,6 +57,12 @@ def verify_task_contract(
     require_operator(organization_id, "ADMIN", auth)
     contract = require_task_contract(contract_id, version)
     return verify_refund_task(db, organization_id, task, contract)
+
+
+@router.post("/evaluations/synthetic-refund")
+def evaluate_synthetic_refunds(organization_id: str, auth: Auth) -> dict:
+    require_operator(organization_id, "ADMIN", auth)
+    return run_evaluation()
 
 
 class PolicyPublication(BaseModel):
