@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
+from uuid import UUID
 
 import httpx
 
@@ -55,6 +57,54 @@ class VerityGrid:
             "verify", tool, parameters,
             headers={"Authorization": f"Bearer {self._api_key}"},
         )
+
+    def shadow(self, *, tool: str, parameters: dict[str, Any]) -> Result:
+        """Record an advisory decision without executing or opening an approval."""
+        return self.verify(tool=tool, parameters=parameters)
+
+    def get_task_contract(self, *, admin_token: str, contract_id: str, version: int) -> dict[str, Any]:
+        """Read the schema and checks for a pinned task contract."""
+        return self._operator_request(
+            "GET", f"/api/v1/task-contracts/{quote(contract_id, safe='')}/versions/{version}", admin_token,
+        )
+
+    def verify_task(
+        self,
+        *,
+        admin_token: str,
+        contract_id: str,
+        version: int,
+        expected_outcome: dict[str, Any],
+        execution_id: str | UUID,
+    ) -> dict[str, Any]:
+        """Check recorded execution evidence for this client's agent."""
+        data = self._operator_request(
+            "POST", f"/api/v1/task-contracts/{quote(contract_id, safe='')}/versions/{version}/verify",
+            admin_token,
+            json={
+                "agent_id": self._identity["agent_id"],
+                "expected_outcome": expected_outcome,
+                "evidence_reference": {"execution_id": str(execution_id)},
+            },
+        )
+        if data.get("status") not in ("VERIFIED", "NOT_VERIFIED") or not isinstance(data.get("reason_code"), str):
+            raise VerityGridError("Invalid gateway response")
+        return data
+
+    def run_evaluation(self, *, admin_token: str) -> dict[str, Any]:
+        """Run the built-in synthetic refund dataset in an isolated ledger."""
+        return self._operator_request("POST", "/api/v1/evaluations/synthetic-refund", admin_token)
+
+    def _operator_request(self, method: str, path: str, admin_token: str, **options: Any) -> dict[str, Any]:
+        data = self._request(
+            method, path,
+            headers={"Authorization": f"Bearer {admin_token}"},
+            params={"organization_id": self._identity["organization_id"]},
+            **options,
+        )
+        if not isinstance(data, dict):
+            raise VerityGridError("Invalid gateway response")
+        return data
 
     def audit_records(
         self, *, admin_token: str, after_sequence: int = 0, limit: int = 50,

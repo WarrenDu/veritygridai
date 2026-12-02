@@ -1,4 +1,5 @@
 import json
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -44,7 +45,8 @@ def test_approval_retry_preserves_action_and_idempotency_key():
     assert requests[0]["agent_id"] == "agent-approval"
 
 
-def test_verify_calls_advisory_route_with_bearer_credential():
+@pytest.mark.parametrize("method", ["verify", "shadow"])
+def test_verify_calls_advisory_route_with_bearer_credential(method):
     def gateway(request):
         assert request.url.path == "/api/v1/verify"
         assert request.headers["Authorization"] == "Bearer demo-approval-key-123456"
@@ -52,9 +54,40 @@ def test_verify_calls_advisory_route_with_bearer_credential():
         return httpx.Response(200, json={"decision": "BLOCK"})
 
     with client(gateway) as sdk:
-        result = sdk.verify(tool="issue_refund", parameters={})
+        result = getattr(sdk, method)(tool="issue_refund", parameters={})
         assert result.decision == "BLOCK"
         assert result.execution_status is None
+
+
+def test_task_verification_and_evaluation_use_operator_credentials():
+    execution_id = uuid4()
+    expected = {"order_id": "ORDER-1024", "amount": "50.00"}
+    contract_path = "/api/v1/task-contracts/synthetic-refund/versions/1"
+
+    def gateway(request):
+        assert request.headers["Authorization"] == "Bearer operator-test"
+        assert dict(request.url.params) == {"organization_id": "demo-org"}
+        if request.url.path == contract_path:
+            assert request.method == "GET"
+            return httpx.Response(200, json={"contract_id": "synthetic-refund", "version": 1})
+        assert request.method == "POST"
+        if request.url.path == f"{contract_path}/verify":
+            assert json.loads(request.content) == {
+                "agent_id": "agent-approval",
+                "expected_outcome": expected,
+                "evidence_reference": {"execution_id": str(execution_id)},
+            }
+            return httpx.Response(200, json={"status": "NOT_VERIFIED", "reason_code": "OUTCOME_MISMATCH"})
+        assert request.url.path == "/api/v1/evaluations/synthetic-refund"
+        assert request.content == b""
+        return httpx.Response(200, json={"total": 50, "passed": 50, "failed": 0})
+
+    with client(gateway) as sdk:
+        contract = {"admin_token": "operator-test", "contract_id": "synthetic-refund", "version": 1}
+        assert sdk.get_task_contract(**contract)["version"] == 1
+        result = sdk.verify_task(**contract, expected_outcome=expected, execution_id=execution_id)
+        assert result == {"status": "NOT_VERIFIED", "reason_code": "OUTCOME_MISMATCH"}
+        assert sdk.run_evaluation(admin_token="operator-test")["passed"] == 50
 
 
 def test_timeout_is_explicit_and_no_automatic_retry_occurs():
