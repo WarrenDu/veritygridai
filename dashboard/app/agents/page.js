@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { gatewayRequest, OperatorHeader } from "../operator";
+import { gatewayRequest } from "../gateway.mjs";
+import { OperatorHeader } from "../operator";
 import PolicyEditor from "./policy-editor";
 
 const pageSize = 20;

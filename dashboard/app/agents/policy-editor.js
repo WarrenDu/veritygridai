@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { gatewayRequest } from "../operator";
+import { gatewayRequest } from "../gateway.mjs";
 
 const pageSize = 20;
 const starterRules = JSON.stringify({

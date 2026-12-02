@@ -107,6 +107,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: .8rem; }
 legend { font-weight: 600; }
 .form-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-bottom: .8rem; }
+.control-card { display: grid; gap: 1rem; }
+.control-card > button { justify-self: start; }
 
 @media (max-width: 760px) {
   .shell { width: calc(100% - 1.5rem); }
