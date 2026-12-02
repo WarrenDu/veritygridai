@@ -214,11 +214,11 @@ To verify a completed refund, copy the `execution_id` returned by `POST /api/v1/
 
 Replace the example UUID with the returned ID. A match returns `VERIFIED` with `EVIDENCE_MATCHED`. Valid requests with missing, unsuccessful, malformed, or conflicting evidence return `NOT_VERIFIED` with a reason code. Evidence for a different organization or agent is treated as missing. Verification reads the ledger without dispatching a tool or changing spending or approvals. A match establishes that the referenced record satisfies the expected outcome. Version 1 allows the same record to be checked again.
 
-### Run the starter refund evaluation
+### Run the refund evaluation
 
-From the `backend` directory, run `python -m app.evaluation`. The runner uses an isolated, in-memory SQLite ledger with 11 synthetic scenarios. It calls the same verifier as the API without starting Uvicorn or connecting to your application database.
+From the `backend` directory, run `python -m app.evaluation`. The runner uses an isolated, in-memory SQLite ledger with 50 synthetic scenarios. It calls the same verifier as the API without starting Uvicorn or connecting to your application database.
 
-The JSON report includes the dataset and contract versions, pass and fail counts, and each scenario's expected and actual status and reason code. The command exits with status 1 if either field differs. This starter suite exercises evidence matching and rejection. Expanding the dataset to at least 50 scenarios and benchmarking accuracy and latency are separate roadmap items.
+The JSON report includes the dataset identifier (`synthetic-refund-expanded-v1`), the contract version, pass and fail counts, and each scenario's expected and actual status and reason code. The command exits with status 1 if either field differs. Scenarios cover amount and order ID boundaries, outcome mismatches, tenant and agent scoping, execution status, and malformed ledger evidence.
 
 ## Architecture
 
