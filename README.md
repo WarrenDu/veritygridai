@@ -196,6 +196,14 @@ For a new action, emergency controls are checked before tool and order policy. E
 
 The policy also checks the refund amount against the daily ceiling and then the monthly ceiling before deciding if human approval is required. For protected execution, after any required approval is validated, the gateway checks cumulative daily spending before cumulative monthly spending. A budget block leaves the approval unconsumed and prevents tool dispatch.
 
+## Versioned task contracts
+
+Use an organization admin token to read the first task contract through `GET /api/v1/task-contracts/synthetic-refund/versions/1?organization_id=demo-org`. The response includes the expected outcome schema, evidence reference schema, and checks defined for that version. Unknown versions return HTTP 404.
+
+Version 1 describes a successful synthetic refund. The expected outcome contains an `order_id` and a positive decimal-string `amount`. The evidence reference contains the UUID of a gateway execution record. The contract requires a successful `issue_refund` record for the same organization, agent, order, and decimal amount. A caller-supplied success flag is insufficient evidence.
+
+This endpoint publishes the contract definition. The task-verification endpoint and the workflow for submitting execution evidence are later Phase 5 work.
+
 ## Architecture
 
 - `app/policies.py`: deterministic policy evaluation

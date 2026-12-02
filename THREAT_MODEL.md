@@ -40,6 +40,10 @@ Missing, invalid, or unreadable control state prevents new dispatch. The service
 
 For new refunds, the gateway checks emergency controls before evaluating tool and order policy. A valid approval cannot override a policy deny or a cumulative spending limit. Within the write transaction, cumulative daily spending takes precedence over monthly spending, and a budget block occurs before the approval can be consumed.
 
+## Task contract evidence
+
+The synthetic refund task contract defines a reference to a gateway execution record as the evidence input. A future verifier must resolve that reference within the authenticated organization and match the task's agent, tool, outcome, order, and decimal amount. Reading the contract definition performs no evidence lookup.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.

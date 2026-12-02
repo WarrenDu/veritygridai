@@ -19,6 +19,7 @@ from .models import (
 )
 from .operators import bearer, require_operator
 from .policies import PolicyEngine, RefundPolicy
+from .task_contracts import TaskContractDescription, get_task_contract
 
 
 router = APIRouter(prefix="/api/v1", tags=["Developer infrastructure"])
@@ -27,6 +28,17 @@ ReadDB = Annotated[Session, Depends(get_db)]
 WriteDB = Annotated[Session, Depends(get_write_db, scope="function")]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
+
+
+@router.get("/task-contracts/{contract_id}/versions/{version}", response_model=TaskContractDescription)
+def read_task_contract(
+    contract_id: str, version: int, organization_id: str, auth: Auth,
+) -> TaskContractDescription:
+    require_operator(organization_id, "ADMIN", auth)
+    contract = get_task_contract(contract_id, version)
+    if contract is None:
+        raise HTTPException(404, "Task contract version not found")
+    return contract
 
 
 class PolicyPublication(BaseModel):
