@@ -589,6 +589,70 @@ def test_admin_can_page_agent_activity_without_exposing_credentials_or_other_age
 DEMO_CONTROLS = "/api/v1/organizations/demo-org"
 
 
+def test_task_verification_uses_scoped_execution_evidence():
+    from app.models import ExecutionRecord
+
+    url = "/api/v1/task-contracts/synthetic-refund/versions/1/verify"
+    tenant = {"organization_id": "demo-org"}
+    with client() as api:
+        action = refund_payload()
+        execution = api.post("/api/v1/execute", json=action).json()
+        assert execution["execution_status"] == "SUCCEEDED"
+        assert api.post("/api/v1/execute", json=action).json() == execution
+        execution_id = execution["execution_id"]
+        task = {
+            "agent_id": action["agent_id"],
+            "expected_outcome": {"order_id": "ORDER-1024", "amount": "50.0"},
+            "evidence_reference": {"execution_id": execution_id},
+        }
+
+        def verify(payload):
+            response = api.post(url, params=tenant, headers=ADMIN, json=payload)
+            assert response.status_code == 200
+            return response.json()
+
+        audit_url = "/api/v1/audit/records"
+        audit_before = api.get(audit_url, params=tenant, headers=ADMIN).json()
+        assert verify(task) == {
+            "contract_id": "synthetic-refund", "version": 1,
+            "status": "VERIFIED", "reason_code": "EVIDENCE_MATCHED",
+        }
+        for outcome in ({"order_id": "ORDER-2000", "amount": "50"}, {"order_id": "ORDER-1024", "amount": "50.01"}):
+            assert verify({**task, "expected_outcome": outcome})["reason_code"] == "OUTCOME_MISMATCH"
+        assert verify({**task, "agent_id": "agent-approval"})["reason_code"] == "EVIDENCE_NOT_FOUND"
+        assert verify({**task, "evidence_reference": {"execution_id": str(uuid4())}})["reason_code"] == "EVIDENCE_NOT_FOUND"
+        assert api.post(url, params=tenant, headers=REVIEWER, json=task).status_code == 401
+        assert api.post(url, params={"organization_id": "other"}, headers=ADMIN, json=task).status_code == 401
+        assert api.post(url.replace("/1/", "/2/"), params=tenant, headers=ADMIN, json=task).status_code == 404
+        assert api.post(url, params=tenant, headers=ADMIN, json={
+            **task, "evidence_reference": {"execution_id": execution_id, "status": "SUCCEEDED"},
+        }).status_code == 422
+        assert api.post(url, params=tenant, headers=ADMIN, json={**task, "agent_id": "agent\x00"}).status_code == 422
+        assert api.get(audit_url, params=tenant, headers=ADMIN).json() == audit_before
+
+        failed = api.post("/api/v1/execute", json=refund_payload(
+            amount="50.00", idempotency_key="failed",
+            parameters={"order_id": "ORDER-2000", "amount": "50.00"},
+        )).json()
+        assert failed["execution_status"] == "FAILED"
+        assert verify({**task, "evidence_reference": {
+            "execution_id": failed["execution_id"],
+        }})["reason_code"] == "EXECUTION_NOT_SUCCESSFUL"
+
+        with db.SessionLocal.begin() as session:
+            record = session.get(ExecutionRecord, execution_id)
+            record.result = record.result["tool_result"]
+        assert verify(task)["status"] == "VERIFIED"
+        with db.SessionLocal.begin() as session:
+            record = session.get(ExecutionRecord, execution_id)
+            record.result = {"tool_result": {"status": "SUCCEEDED", "order_id": "ORDER-1024", "amount": "NaN"}}
+        assert verify(task)["reason_code"] == "INVALID_EVIDENCE"
+        with db.SessionLocal.begin() as session:
+            record = session.get(ExecutionRecord, execution_id)
+            record.organization_id = "other"
+        assert verify(task)["reason_code"] == "EVIDENCE_NOT_FOUND"
+
+
 def test_published_order_permissions_apply_to_preview_verification_and_dispatch(monkeypatch):
     from unittest.mock import Mock
 

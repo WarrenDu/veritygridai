@@ -30,7 +30,10 @@ Track milestone completion in [TASKS.md](TASKS.md).
 
 ## Phase 5 — Task Verification and Evaluation
 
-Add versioned task contracts, deterministic verification, evidence validation, and an evaluation runner. Build at least 50 synthetic evaluation scenarios and benchmark false allows, false blocks, approval accuracy, and latency. Extend the Python SDK with shadow mode, task verification, and evaluation calls as their backend capabilities land.
+- Publish a versioned synthetic refund task contract with a validated expected outcome and a gateway execution record reference. Consumers pin the contract ID and version. Changes to the contract requirements get a new version.
+- Add deterministic task verification and resolve evidence from tenant-scoped gateway records. Define results for missing, unsuccessful, or conflicting evidence.
+- Build an evaluation runner and at least 50 synthetic scenarios. Benchmark false allows, false blocks, approval accuracy, and latency.
+- Extend the Python SDK with shadow mode, task verification, and evaluation calls as their backend capabilities land.
 
 ## Phase 6 — Operator Dashboard
 

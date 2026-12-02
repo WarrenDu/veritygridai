@@ -40,6 +40,10 @@ Missing, invalid, or unreadable control state prevents new dispatch. The service
 
 For new refunds, the gateway checks emergency controls before evaluating tool and order policy. A valid approval cannot override a policy deny or a cumulative spending limit. Within the write transaction, cumulative daily spending takes precedence over monthly spending, and a budget block occurs before the approval can be consumed.
 
+## Task contract evidence
+
+The synthetic refund task verifier requires an organization admin token. It resolves the execution ID within that organization and the expected agent, then checks the stored tool, success status, order, and decimal amount. Out-of-scope records and unknown IDs return the same result, and the response exposes no raw record. The verifier trusts the existing gateway ledger. It does not prove that a matching historical refund was initiated by a particular task, or that a privileged database administrator left the ledger intact.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.
