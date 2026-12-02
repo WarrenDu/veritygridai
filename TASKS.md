@@ -25,9 +25,32 @@
 - [x] Add Redis-backed rate limiting for authenticated verification and execution requests.
 - [x] Add deployment-configured operator identities with tenant and role scoping, expiration, and audit attribution.
 
-## Remaining work
+## Phase 4 — Advanced Policy Enforcement
 
-- [ ] Expand the Python SDK with shadow mode, task verification, and evaluation calls as those backend capabilities land.
-- [ ] Expand policies for monthly budgets, resource permissions, and organization-wide emergency controls.
-- [ ] Add task verification, evaluation datasets and benchmarks, dashboard, and MCP and model adapters.
-- [ ] Add external audit checkpoints and reconciliation for downstream side effects.
+- [x] 4.0 Baseline verification at `0457129` with backend and SDK tests and startup smoke checks.
+- [x] 4.1 Organization emergency controls with admin authorization, serialized enforcement, version-bound approvals, and atomic audit logging.
+- [x] 4.2 Resource-level permissions using validated order identifiers.
+- [x] 4.3 Per-agent monthly spending limits by UTC calendar month.
+- [ ] Add organization-wide shared budgets as a later extension.
+- [x] 4.4 Combined policy precedence, regression testing, and documentation. Full backend and SDK runs passed on SQLite (72 passed, 2 skipped) and PostgreSQL 17 (71 passed, 3 skipped). Both runs skipped the Redis integration tests, and PostgreSQL also skipped the SQLite-only startup test.
+
+## Phase 5 — Task Verification and Evaluation
+
+- [ ] Add versioned task contracts, deterministic task verification, and evidence validation.
+- [ ] Build an evaluation runner and at least 50 synthetic scenarios.
+- [ ] Benchmark false allows, false blocks, approval accuracy, and latency.
+- [ ] Extend the Python SDK with shadow mode, task verification, and evaluation calls.
+
+## Phase 6 — Operator Dashboard
+
+- [ ] Build a Next.js dashboard for agent and policy management, emergency controls, approvals, audit exploration, budget monitoring, and evaluation results.
+
+## Phase 7 — Execution and Audit Reliability
+
+- [ ] Add independently stored, signed audit checkpoints and checkpoint verification.
+- [ ] Add durable execution intents, downstream idempotency, persistent budget reservations, ambiguous outcome reconciliation, and crash recovery.
+
+## Phase 8 — AI Ecosystem Integrations
+
+- [ ] Build an MCP gateway and OpenAI, Anthropic, and local model adapters.
+- [ ] Build external tool adapters. Gate real side effects on downstream reliability and reconciliation.

@@ -6,6 +6,7 @@
 - Organization and tenant boundaries
 - Protected tool actions
 - Policy versions and approval decisions
+- Organization emergency control state and version
 - Financial records and budget reservations
 - Append-only audit records
 
@@ -29,10 +30,21 @@ Newly issued credentials carry an expiration and operation scopes. The gateway c
 
 Deployment identities bind high-entropy bearer tokens to one organization, one operator role, and an expiry. The deployment configuration stores token hashes and management audit events carry named operator IDs. Deployment mode disables demo operator tokens and refuses startup when the database still contains active public demo agent credentials. Rotation and revocation take effect as replicas restart with the updated configuration.
 
+## Organization emergency controls
+
+Only an authenticated administrator scoped to the organization can read or change its emergency controls. The durable control record is separate from per-agent policy. SQLite's immediate transaction and PostgreSQL's transaction-scoped advisory lock serialize control changes and protected execution. A dispatch that acquired the lock first can finish before the pause commits. New dispatches ordered after that commit block. The control update and attributed audit event commit together.
+
+Each genuine transition increments the control version. Approval fingerprints include that version, so prior approvals cannot authorize new dispatch after a pause and resume. Legacy fingerprints also require a fresh approval. Historical approval status is retained for review. Resume restores deterministic policy checks, including explicit denies. An authenticated, execution-scoped retry of an exactly matching completed action returns the stored result without dispatching a tool.
+
+Missing, invalid, or unreadable control state prevents new dispatch. The service records a block when its audit store is reachable and fails the request if it cannot use the database safely. SQLite startup initializes legacy databases once, and PostgreSQL migration initializes existing organizations. Subsequent startups do not recreate missing control state. All serving replicas must support the control before operators rely on it.
+
+For new refunds, the gateway checks emergency controls before evaluating tool and order policy. A valid approval cannot override a policy deny or a cumulative spending limit. Within the write transaction, cumulative daily spending takes precedence over monthly spending, and a budget block occurs before the approval can be consumed.
+
 ## Protected security properties
 
 - Unknown tools and invalid identities fail closed.
 - Explicit deny rules override allow rules.
+- Refund resource rules match the validated order identifier used for dispatch. An optional request target must match that identifier. Explicit order denies override allow lists, and a human approval cannot authorize an order that current policy blocks.
 - A protected tool cannot execute without an ALLOW decision.
 - Approval is replay-resistant and parameter-bound.
 - Idempotency prevents duplicate refund execution.
@@ -47,10 +59,10 @@ Deployment identities bind high-entropy bearer tokens to one organization, one o
 | Direct tool bypass | Protected demonstration tools are only callable through the gateway |
 | Approval replay | Single-use, expiring approvals bound to action fingerprint |
 | TOCTOU | Revalidate approval and policy context immediately before dispatch |
-| Overspending | Daily spending and remaining order value checked in the same transaction as the synthetic ledger |
+| Overspending | Per-agent daily and optional monthly spending and remaining order value checked in the same transaction as the synthetic ledger. Monthly budgets use successful tenant-scoped refunds and reset at UTC month boundaries. |
 | Audit tampering | SHA-256 chain and independent chain verification |
 | Tenant access | Tenant-scoped agent, tool, policy, and audit lookups |
 
 ## Limitations
 
-Hash chaining detects application-level tampering only; it does not prevent a privileged attacker from rewriting or truncating storage. External checkpointing and independently controlled storage are required for stronger non-repudiation. Prompt-injection and AI-classifier decisions are not claimed to be perfectly reliable. The MVP uses a local SQLite database and synthetic tools; it is not a production security boundary until PostgreSQL, hardened secret storage, network isolation, and independent infrastructure controls are deployed.
+Hash chaining detects application-level tampering. A privileged storage administrator can still rewrite or truncate the chain. Stronger non-repudiation requires external checkpointing and independently controlled storage. The backend supports SQLite and PostgreSQL and dispatches synthetic tools. A production deployment also requires hardened secret storage, network isolation, independent infrastructure controls, and validation of the boundary around external tools. Real external side effects require downstream idempotency and reconciliation.
