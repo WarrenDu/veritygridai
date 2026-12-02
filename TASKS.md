@@ -38,7 +38,8 @@
 
 - [x] Publish the versioned synthetic refund task contract and its evidence reference schema.
 - [x] Add deterministic synthetic refund task verification and tenant-scoped evidence validation.
-- [ ] Build an evaluation runner and at least 50 synthetic scenarios.
+- [x] Build the synthetic refund evaluation runner with an 11-scenario starter dataset.
+- [ ] Expand the evaluation dataset to at least 50 synthetic scenarios.
 - [ ] Benchmark false allows, false blocks, approval accuracy, and latency.
 - [ ] Extend the Python SDK with shadow mode, task verification, and evaluation calls.
 

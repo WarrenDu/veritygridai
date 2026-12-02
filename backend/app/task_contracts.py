@@ -110,3 +110,13 @@ def check_refund_evidence(
             or Decimal(observed.amount) != Decimal(task.expected_outcome.amount)):
         return "OUTCOME_MISMATCH"
     return "EVIDENCE_MATCHED"
+
+
+def verify_refund_task(
+    db: Session, organization_id: str, task: RefundTaskVerificationV1, contract: TaskContractDescription,
+) -> TaskVerificationResult:
+    reason = check_refund_evidence(db, organization_id, task, contract)
+    return TaskVerificationResult(
+        contract_id=contract.contract_id, version=contract.version,
+        status="VERIFIED" if reason == "EVIDENCE_MATCHED" else "NOT_VERIFIED", reason_code=reason,
+    )
