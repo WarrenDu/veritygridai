@@ -105,6 +105,10 @@ To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting
 
 Open **Agents & policies** and connect with an organization admin token to register agents, rotate credentials, or disable agents. Select an agent to inspect its policy versions, preview a refund against draft rules, or publish a new version. The credential returned after rotation is shown until you hide it, switch agents, or leave the page.
 
+Open **Emergency controls** with an organization admin token to see whether protected execution is paused. Enter a reason and confirm to pause or resume execution. The dashboard shows the latest control version, update time, operator, and reason returned by the gateway.
+
+Run `npm test` from `dashboard` to check the emergency-control API requests and error handling.
+
 ## Developer operations
 
 The [interactive API docs](http://localhost:8000/docs) expose these endpoints under **Developer infrastructure**. For the local demo, send `organization_id=demo-org` and authorize with the role's bearer token.
