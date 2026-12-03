@@ -7,7 +7,7 @@ import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
-from sqlalchemy import literal, select, union_all, update
+from sqlalchemy import func, literal, select, union_all, update
 from sqlalchemy.orm import Session
 
 from .audit import append_audit
@@ -16,12 +16,12 @@ from .credentials import CredentialOptions, issue_grant
 from .db import get_db, get_write_db
 from .evaluation import run_evaluation
 from .models import (
-    Agent, ApprovalRequest, AuditRecord, ExecutionRecord, Organization, OrganizationControl, Policy, RegisteredTool,
+    Agent, ApprovalRequest, AuditRecord, DownstreamRefund, ExecutionRecord, Organization, OrganizationControl, Policy, RegisteredTool,
     VerificationDecision, utcnow,
 )
 from .operators import bearer, require_operator
 from .policies import PolicyEngine, RefundPolicy, active_refund_policies
-from .refund_spending import RefundSpending, recorded_refund, utc_midnight
+from .refund_spending import RefundSpending, utc_midnight
 from .task_contracts import (
     RefundTaskVerificationV1, TaskContractDescription, TaskVerificationResult,
     get_task_contract, verify_refund_task,
@@ -192,6 +192,7 @@ def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50,
 
 class RefundBudgetPeriod(BaseModel):
     spent: Decimal
+    reserved: Decimal
     limit: Decimal | None
     remaining: Decimal | None
     resets_at: datetime
@@ -205,9 +206,9 @@ class AgentRefundBudget(BaseModel):
     monthly: RefundBudgetPeriod
 
 
-def budget_period(spent: Decimal, limit: Decimal | None, resets_at: datetime) -> RefundBudgetPeriod:
-    remaining = max(Decimal(0), limit - spent) if limit is not None else None
-    return RefundBudgetPeriod(spent=spent, limit=limit, remaining=remaining, resets_at=resets_at)
+def budget_period(spent: Decimal, reserved: Decimal, limit: Decimal | None, resets_at: datetime) -> RefundBudgetPeriod:
+    remaining = max(Decimal(0), limit - spent - reserved) if limit is not None else None
+    return RefundBudgetPeriod(spent=spent, reserved=reserved, limit=limit, remaining=remaining, resets_at=resets_at)
 
 
 @router.get("/agents/{agent_id}/budget", response_model=AgentRefundBudget)
@@ -215,16 +216,33 @@ def agent_refund_budget(agent_id: str, organization_id: str, auth: Auth, db: Rea
     require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
     spending = RefundSpending(utcnow())
-    executions = db.scalars(select(ExecutionRecord).filter(
+    reserved = RefundSpending(spending.as_of)
+    start = utc_midnight(spending.month_start)
+    end = spending.daily_reset
+    executions = select(
+        func.coalesce(
+            ExecutionRecord.result["tool_result"]["amount"].as_string(),
+            ExecutionRecord.result["amount"].as_string(),
+        ),
+        ExecutionRecord.created_at,
+        literal(False),
+    ).where(
         ExecutionRecord.organization_id == organization_id,
         ExecutionRecord.agent_id == agent_id,
         ExecutionRecord.tool_name == "issue_refund",
         ExecutionRecord.status == "SUCCEEDED",
-        ExecutionRecord.created_at >= utc_midnight(spending.month_start),
-        ExecutionRecord.created_at < spending.daily_reset,
-    ))
-    for execution in executions:
-        spending.add(Decimal(recorded_refund(execution)["amount"]), execution.created_at)
+        ExecutionRecord.created_at >= start,
+        ExecutionRecord.created_at < end,
+    )
+    holds = select(DownstreamRefund.amount, DownstreamRefund.reserved_at, literal(True)).where(
+        DownstreamRefund.organization_id == organization_id,
+        DownstreamRefund.agent_id == agent_id,
+        DownstreamRefund.reserved_at >= start,
+        DownstreamRefund.reserved_at < end,
+    )
+    # Read posted refunds and holds together so reconciliation cannot count one twice.
+    for amount, created_at, is_reserved in db.execute(union_all(executions, holds)):
+        (reserved if is_reserved else spending).add(Decimal(amount), created_at)
 
     policies = active_refund_policies(db, organization_id, agent_id)
     version = None
@@ -240,8 +258,8 @@ def agent_refund_budget(agent_id: str, organization_id: str, auth: Auth, db: Rea
         status = "MULTIPLE_POLICIES" if policies else "NO_POLICY"
     return AgentRefundBudget(
         as_of=spending.as_of, policy_version=version, policy_status=status,
-        daily=budget_period(spending.daily, rules.daily_limit if rules else None, spending.daily_reset),
-        monthly=budget_period(spending.monthly, rules.monthly_limit if rules else None, spending.monthly_reset),
+        daily=budget_period(spending.daily, reserved.daily, rules.daily_limit if rules else None, spending.daily_reset),
+        monthly=budget_period(spending.monthly, reserved.monthly, rules.monthly_limit if rules else None, spending.monthly_reset),
     )
 
 
