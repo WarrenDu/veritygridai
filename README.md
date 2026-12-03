@@ -270,6 +270,23 @@ From the `backend` directory, run `python -m app.benchmark`. It runs 22 syntheti
 
 The JSON report counts an `ALLOW` on any other expected decision as a false allow, and a `BLOCK` on any other expected decision as a false block. Approval accuracy is the share of calls that correctly required approval or correctly did not require it. The report also counts missed and unnecessary approvals, shows expected versus observed decision counts, and gives median, p95, and maximum latency in milliseconds. The command exits with status 1 if any decision differs from the expected result.
 
+## Signed audit checkpoints
+
+An operator can save a signed copy of an organization's audit chain head and later compare the database with that independent record. The checkpoint contains the organization ID, record sequence, record hash, and signing time. It uses an Ed25519 signature and contains no audit payloads.
+
+Run the commands from `backend` on an operator host with read access to the audit database configured by `VERITYGRID_DATABASE_URL`. Generate the keys on that host using OpenSSL, or supply existing Ed25519 PEM keys. The example creates an encrypted signing key. Keep it outside the repository and the gateway host.
+
+```powershell
+openssl genpkey -algorithm ED25519 -aes-256-cbc -out signing.pem
+openssl pkey -in signing.pem -pubout -out verification.pem
+python -m app.audit_checkpoints create demo-org --private-key signing.pem --output X:/audit-checkpoints/demo-org-001.json
+python -m app.audit_checkpoints verify demo-org --public-key verification.pem --checkpoint X:/audit-checkpoints/demo-org-001.json
+```
+
+Replace the example output path with a new file on a separately administered filesystem that supports hard links, or export to a staging path and transfer the completed file to independently controlled immutable storage. Keep the trusted public key and the latest checkpoint for each organization under independent control. The CLI publishes a complete file without overwriting an existing checkpoint and exits with status 1 if creation or verification fails.
+
+Checkpoint verification detects truncation or changes through the signed sequence, including a rewritten chain with internally consistent hashes. Later records can be checked with the existing audit-chain verifier. Protect the latest checkpoint from replacement with an older valid one, and create checkpoints periodically to cover newer records.
+
 ## Architecture
 
 - `app/policies.py`: deterministic policy evaluation
