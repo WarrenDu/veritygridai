@@ -109,6 +109,34 @@ legend { font-weight: 600; }
 .form-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-bottom: .8rem; }
 .control-card { display: grid; gap: 1rem; }
 .control-card > button { justify-self: start; }
+.audit-toolbar { align-items: end; flex-wrap: wrap; }
+.audit-toolbar label { position: relative; }
+.audit-toolbar label::after {
+  content: "";
+  width: .45rem;
+  height: .45rem;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  position: absolute;
+  right: .9rem;
+  bottom: 1rem;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.audit-toolbar select {
+  appearance: none;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid #bfcbd8;
+  border-radius: 7px;
+  font: inherit;
+  padding: .6rem 2rem .6rem .75rem;
+}
+.audit-actions { display: flex; gap: .6rem; flex-wrap: wrap; }
+.audit-detail dl { margin-top: 1rem; }
+.audit-detail h3 { margin: 1.2rem 0 .55rem; }
+.audit-detail pre, .hash { font-family: ui-monospace, Consolas, monospace; font-size: .875rem; }
+.audit-detail pre { overflow-x: auto; background: var(--canvas); padding: .9rem; border-radius: 7px; margin-bottom: 0; }
 
 @media (max-width: 760px) {
   .shell { width: calc(100% - 1.5rem); }

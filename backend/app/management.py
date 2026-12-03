@@ -346,12 +346,17 @@ def review_approval(
 
 @router.get("/audit/records")
 def list_audit_records(organization_id: str, auth: Auth, db: ReadDB,
-                       limit: Limit = 50, after_sequence: Offset = 0) -> list[dict]:
+                       limit: Limit = 50, after_sequence: Offset = 0,
+                       event: Annotated[str | None, Query(min_length=1, max_length=100)] = None) -> list[dict]:
     require_operator(organization_id, "ADMIN", auth)
-    records = db.scalars(select(AuditRecord).filter(
+    query = select(AuditRecord).filter(
         AuditRecord.organization_id == organization_id, AuditRecord.sequence > after_sequence,
-    ).order_by(AuditRecord.sequence).limit(limit))
+    )
+    if event is not None:
+        query = query.where(AuditRecord.payload["event"].as_string() == event)
+    records = db.scalars(query.order_by(AuditRecord.sequence).limit(limit))
     return [{
         "id": record.id, "sequence": record.sequence, "payload": record.payload,
-        "previous_hash": record.previous_hash, "record_hash": record.record_hash, "created_at": record.created_at,
+        "previous_hash": record.previous_hash, "record_hash": record.record_hash,
+        "created_at": record.created_at if record.created_at.tzinfo else record.created_at.replace(tzinfo=timezone.utc),
     } for record in records]

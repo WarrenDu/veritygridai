@@ -48,7 +48,8 @@
 - [x] Build the Next.js approval queue for listing, inspecting, approving, and rejecting refund requests.
 - [x] Add agent registration, credential rotation, disable controls, and policy history, preview, and publication to the dashboard.
 - [x] Add organization-wide emergency pause and resume to the dashboard.
-- [ ] Add audit exploration, budget monitoring, and evaluation results to the dashboard.
+- [x] Add paginated audit history, event filtering, record details, and stored-chain verification to the dashboard.
+- [ ] Add budget monitoring and evaluation results to the dashboard.
 
 ## Phase 7 — Execution and Audit Reliability
 

@@ -107,7 +107,9 @@ Open **Agents & policies** and connect with an organization admin token to regis
 
 Open **Emergency controls** with an organization admin token to see whether protected execution is paused. Enter a reason and confirm to pause or resume execution. The dashboard shows the latest control version, update time, operator, and reason returned by the gateway.
 
-Run `npm test` from `dashboard` to check the emergency-control API requests and error handling.
+Open **Audit history** with an organization admin token to browse records in sequence order, filter by event type, and inspect stored payloads and hashes. **Verify audit chain** checks the full stored chain for the organization, regardless of the active filter.
+
+Run `npm test` from `dashboard` to test the emergency-control and audit API calls.
 
 ## Developer operations
 

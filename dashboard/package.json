@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test tests/controls.test.mjs"
+    "test": "node --test tests/audit.test.mjs tests/controls.test.mjs"
   },
   "engines": { "node": ">=20.9.0" },
   "dependencies": {
