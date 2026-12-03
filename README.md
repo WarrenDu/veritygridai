@@ -111,7 +111,9 @@ Open **Emergency controls** with an organization admin token to see whether prot
 
 Open **Audit history** with an organization admin token to browse records in sequence order, filter by event type, and inspect stored payloads and hashes. **Verify audit chain** checks the full stored chain for the organization, regardless of the active filter.
 
-Run `npm test` from `dashboard` to test the budget, emergency-control, and audit API calls.
+Open **Evaluations** with an organization admin token to run the 50-scenario synthetic refund suite. The report shows the dataset and contract, pass and fail counts, and expected and actual outcomes for each scenario. **Failed only** shows mismatches in status or reason code. The suite uses a temporary ledger, and the dashboard keeps the result for the current session.
+
+Run `npm test` from `dashboard` to test the budget, emergency-control, audit, and evaluation features.
 
 ## Developer operations
 

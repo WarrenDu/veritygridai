@@ -8,6 +8,7 @@ export function OperatorHeader({ section, session, busy, onDisconnect }) {
       <Link href="/agents" aria-current={section === "agents" ? "page" : undefined}>Agents &amp; policies</Link>
       <Link href="/controls" aria-current={section === "controls" ? "page" : undefined}>Emergency controls</Link>
       <Link href="/audit" aria-current={section === "audit" ? "page" : undefined}>Audit history</Link>
+      <Link href="/evaluations" aria-current={section === "evaluations" ? "page" : undefined}>Evaluations</Link>
     </nav>
     {session && <div className="top-actions"><span className="organization">{session.organization}</span>
       <button className="quiet" onClick={onDisconnect} disabled={busy}>Disconnect</button>

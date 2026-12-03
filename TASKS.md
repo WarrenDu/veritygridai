@@ -50,7 +50,7 @@
 - [x] Add organization-wide emergency pause and resume to the dashboard.
 - [x] Add paginated audit history, event filtering, record details, and stored-chain verification to the dashboard.
 - [x] Show per-agent daily and monthly refund spending, policy limits, and UTC reset times in the dashboard.
-- [ ] Add evaluation results to the dashboard.
+- [x] Run the synthetic refund evaluation and inspect scenario results in the dashboard.
 
 ## Phase 7 — Execution and Audit Reliability
 
