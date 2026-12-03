@@ -21,7 +21,7 @@
 
 ## Phase 1 enforcement design
 
-The local demonstration serializes SQLite writes with an immediate transaction. Policy evaluation, approval consumption, the synthetic financial ledger, and the audit record commit together. The synthetic tool computes a result from ledger state and has no external side effects. Future external adapters need downstream idempotency and reconciliation for ambiguous outcomes.
+The local demonstration serializes SQLite writes with an immediate transaction. The gateway commits an authenticated execution intent, then reacquires the write lock and checks the credential and current policy before dispatch. Approval consumption, the synthetic financial ledger, the completed intent link, and the audit record commit together. A failed transaction leaves the intent available for an exact retry. The synthetic tool computes a result from ledger state and has no external side effects. Future external adapters need downstream idempotency and reconciliation for ambiguous outcomes.
 
 A deployment-configured bearer token authorizes a reviewer for the synthetic tenant. Reviewer access defaults to disabled. The seeded agent credentials are public demonstration fixtures, so the service must bind to loopback.
 

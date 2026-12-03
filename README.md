@@ -270,6 +270,14 @@ From the `backend` directory, run `python -m app.benchmark`. It runs 22 syntheti
 
 The JSON report counts an `ALLOW` on any other expected decision as a false allow, and a `BLOCK` on any other expected decision as a false block. Approval accuracy is the share of calls that correctly required approval or correctly did not require it. The report also counts missed and unnecessary approvals, shows expected versus observed decision counts, and gives median, p95, and maximum latency in milliseconds. The command exits with status 1 if any decision differs from the expected result.
 
+## Durable execution intents
+
+The gateway commits a tenant-scoped intent for an authenticated request before attempting a synthetic refund. The intent binds the idempotency key to the agent and a fingerprint of the action. After reacquiring the write lock, the gateway rechecks the credential, current policy, emergency controls, approval, and budget. It links the intent to the execution result in the same transaction that commits the refund ledger and audit record.
+
+If that second transaction fails, retry with the same idempotency key, session, tool, and parameters. An identical completed retry returns the original result. A different action cannot reuse a key with a pending intent or stored result. A normally blocked request releases its intent. If concurrent requests race with that release, the gateway can return `EXECUTION_INTENT_UNAVAILABLE` and the caller can retry the original request.
+
+Revision `0003` creates the intent table. Apply the migration on PostgreSQL before starting the updated gateway. SQLite applies the upgrade at startup and preserves existing audit data, execution results, and emergency state. Upgrade all gateway replicas before relying on intent tracking. This flow applies to the synthetic refund tool, whose result is committed in the local ledger.
+
 ## Signed audit checkpoints
 
 An operator can save a signed copy of an organization's audit chain head and later compare the database with that independent record. The checkpoint contains the organization ID, record sequence, record hash, and signing time. It uses an Ed25519 signature and contains no audit payloads.

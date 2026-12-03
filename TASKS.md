@@ -55,7 +55,8 @@
 ## Phase 7 — Execution and Audit Reliability
 
 - [x] Add independently stored, signed audit checkpoints and checkpoint verification.
-- [ ] Add durable execution intents, downstream idempotency, persistent budget reservations, ambiguous outcome reconciliation, and crash recovery.
+- [x] Commit durable execution intents before synthetic dispatch and preserve exact retries across rollback or restart.
+- [ ] Add downstream idempotency, persistent budget reservations, ambiguous outcome reconciliation, and crash recovery for external tools.
 
 ## Phase 8 — AI Ecosystem Integrations
 

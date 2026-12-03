@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -30,10 +32,16 @@ def lock_writes(db):
         db.execute(text("BEGIN IMMEDIATE"))
 
 
+@contextmanager
+def write_transaction(db):
+    with db.begin():
+        lock_writes(db)
+        yield
+
+
 def get_write_db():
     with SessionLocal() as db:
-        with db.begin():
-            lock_writes(db)
+        with write_transaction(db):
             yield db
 
 
