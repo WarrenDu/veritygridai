@@ -6,17 +6,20 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import bcrypt
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .audit import append_audit
 from .controls import read_organization_control
 from .credentials import Scope, grant_allows
 from .db import write_transaction
+from .downstream import DownstreamAttempt, DownstreamOutcome, DownstreamUnavailable, RefundAdapter
 from .environment import SyntheticRefundEnvironment
 from .models import (
     Agent,
     ApprovalRequest,
     CredentialGrant,
+    DownstreamRefund,
     ExecutionIntent,
     ExecutionRecord,
     Policy,
@@ -32,11 +35,13 @@ class Gateway:
     def __init__(
         self, db: Session, environment: SyntheticRefundEnvironment,
         *, check_rate_limit: Callable[[str, str, Scope], None] | None = None,
+        downstream: RefundAdapter | None = None,
     ) -> None:
         self.db = db
         self.environment = environment
         self.policy_engine = PolicyEngine()
         self.check_rate_limit = check_rate_limit
+        self.downstream = downstream
 
     def _eligible_agent(self, organization_id: str, agent_id: str, scope: Scope) -> Agent | None:
         agent = (
@@ -212,10 +217,18 @@ class Gateway:
                 return self._execution_blocked("EXECUTION_INTENT_UNAVAILABLE")
             if intent.agent_id != agent_id or intent.action_hash != action_hash:
                 return self._execution_blocked("IDEMPOTENCY_CONFLICT")
-            result = self._execute_intent(intent, session_id, tool_name, parameters, approval_id)
-            if "execution_id" not in result:
-                self.db.delete(intent)
-            return result
+            pending = self.db.scalar(select(DownstreamRefund).filter_by(
+                organization_id=organization_id, idempotency_key=idempotency_key,
+            ))
+            result = self._downstream_attempt(intent, pending, submit=False) if pending else self._execute_intent(
+                intent, session_id, tool_name, parameters, approval_id,
+            )
+            if isinstance(result, dict):
+                if "execution_id" not in result:
+                    self.db.delete(intent)
+                return result
+
+        return self._resolve_downstream(result)
 
     @staticmethod
     def _execution_blocked(reason: str) -> dict:
@@ -241,7 +254,7 @@ class Gateway:
 
     def _execute_intent(
         self, intent: ExecutionIntent, session_id: str, tool_name: str, parameters: dict, approval_id: str | None,
-    ) -> dict:
+    ) -> dict | DownstreamAttempt:
         organization_id = intent.organization_id
         agent_id = intent.agent_id
         decision, expected_approval = self._verify(
@@ -303,6 +316,14 @@ class Gateway:
                     duplicate |= previous_amount == refund_amount
                 if execution.agent_id == agent_id:
                     spending.add(previous_amount, execution.created_at)
+            reservations = self.db.scalars(select(DownstreamRefund).filter_by(organization_id=organization_id))
+            for reservation in reservations:
+                reserved_amount = Decimal(reservation.amount)
+                if reservation.order_id == order_id:
+                    order_total += reserved_amount
+                    duplicate |= reserved_amount == refund_amount
+                if reservation.agent_id == agent_id:
+                    spending.add(reserved_amount, reservation.reserved_at)
             budget_block = None
             if spending.daily + refund_amount > Decimal(policy.rules["daily_limit"]):
                 budget_block = "DAILY_LIMIT_EXCEEDED"
@@ -320,13 +341,86 @@ class Gateway:
                 result = {"status": "FAILED", "reason": "DUPLICATE_REFUND"}
             else:
                 result = self.environment.execute_refund(order_id, amount, order_total)
+                if self.downstream is not None and result["status"] == "SUCCEEDED":
+                    reservation = DownstreamRefund(
+                        organization_id=organization_id, idempotency_key=intent.idempotency_key, agent_id=agent_id,
+                        adapter_id=self.downstream.adapter_id, order_id=order_id, amount=amount,
+                        decision_id=decision["decision_id"], reserved_at=executed_at,
+                    )
+                    self.db.add(reservation)
+                    self.db.flush()
+                    append_audit(self.db, organization_id, {
+                        "event": "downstream_refund_reserved", "operation_id": reservation.id,
+                        "decision_id": decision["decision_id"],
+                    })
+                    return self._downstream_attempt(intent, reservation, submit=True)
         else:
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["UNSUPPORTED_TOOL"]}
 
+        return self._record_execution(intent, tool_name, result, executed_at, decision["decision_id"])
+
+    @staticmethod
+    def _downstream_attempt(
+        intent: ExecutionIntent, reservation: DownstreamRefund, *, submit: bool,
+    ) -> DownstreamAttempt:
+        return DownstreamAttempt(
+            operation_id=reservation.id, organization_id=intent.organization_id, idempotency_key=intent.idempotency_key,
+            agent_id=intent.agent_id, action_hash=intent.action_hash, adapter_id=reservation.adapter_id,
+            order_id=reservation.order_id, amount=Decimal(reservation.amount), submit=submit,
+        )
+
+    def _resolve_downstream(self, attempt: DownstreamAttempt) -> dict:
+        pending = {
+            "execution_status": "PENDING", "decision": "ALLOW", "reason_codes": ["DOWNSTREAM_OUTCOME_UNKNOWN"],
+        }
+        if self.downstream is None or self.downstream.adapter_id != attempt.adapter_id:
+            return pending
+        try:
+            if attempt.submit:
+                outcome = self.downstream.submit(
+                    attempt.operation_id, attempt.organization_id, attempt.order_id, attempt.amount,
+                )
+            else:
+                outcome = self.downstream.lookup(attempt.operation_id, attempt.organization_id)
+        except (DownstreamUnavailable, TimeoutError):
+            return pending
+        if not self._matches_downstream_outcome(attempt, outcome):
+            return pending
+
+        self.db.expire_all()
+        with write_transaction(self.db):
+            cached = self._cached_execution(
+                attempt.organization_id, attempt.idempotency_key, attempt.agent_id, attempt.action_hash,
+            )
+            if cached is not None:
+                return cached
+            reservation = self.db.get(DownstreamRefund, attempt.operation_id)
+            intent = self.db.get(ExecutionIntent, (attempt.organization_id, attempt.idempotency_key))
+            if reservation is None or intent is None or intent.execution_id is not None:
+                return self._execution_blocked("EXECUTION_INTENT_UNAVAILABLE")
+            result = {"status": outcome.status, "order_id": reservation.order_id, "amount": reservation.amount}
+            if outcome.status == "FAILED":
+                result["reason"] = outcome.reason or "DOWNSTREAM_FAILED"
+            posted = self._record_execution(
+                intent, "issue_refund", result, reservation.reserved_at, reservation.decision_id,
+                operation_id=reservation.id,
+            )
+            self.db.delete(reservation)
+            return posted
+
+    @staticmethod
+    def _matches_downstream_outcome(attempt: DownstreamAttempt, outcome: DownstreamOutcome | None) -> bool:
+        return (outcome is not None and outcome.status in ("SUCCEEDED", "FAILED")
+                and outcome.order_id == attempt.order_id and outcome.amount == attempt.amount)
+
+    def _record_execution(
+        self, intent: ExecutionIntent, tool_name: str, result: dict, executed_at: datetime,
+        decision_id: str, *, operation_id: str | None = None,
+    ) -> dict:
         status = "SUCCEEDED" if result["status"] == "SUCCEEDED" else "FAILED"
         record = ExecutionRecord(
-            organization_id=organization_id,
-            agent_id=agent_id,
+            organization_id=intent.organization_id,
+            agent_id=intent.agent_id,
             tool_name=tool_name,
             idempotency_key=intent.idempotency_key,
             status=status,
@@ -336,11 +430,12 @@ class Gateway:
         self.db.add(record)
         self.db.flush()
         intent.execution_id = record.id
-        append_audit(self.db, organization_id, {
+        append_audit(self.db, intent.organization_id, {
             "event": "tool_executed",
             "tool_name": tool_name,
             "status": status,
-            "decision_id": decision["decision_id"],
+            "decision_id": decision_id,
+            **({"operation_id": operation_id} if operation_id else {}),
         })
         return {"execution_status": status, "decision": "ALLOW", "execution_id": record.id, "execution": result}
 

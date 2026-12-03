@@ -16,6 +16,7 @@ test("loads the selected agent's budget with organization admin authentication",
 
 test("shows bounded utilization only when a limit is configured", () => {
   assert.equal(budgetUtilization({ spent: "25.50", limit: "102.00" }), 25);
+  assert.equal(budgetUtilization({ spent: "10.00", reserved: "40.00", limit: "100.00" }), 50);
   assert.equal(budgetUtilization({ spent: "0.00", limit: "100.00" }), 0);
   assert.equal(budgetUtilization({ spent: "125.00", limit: "100.00" }), 100);
   assert.equal(budgetUtilization({ spent: "25.50", limit: null }), null);

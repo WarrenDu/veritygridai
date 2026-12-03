@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -126,6 +126,26 @@ class ExecutionIntent(Base):
     action_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     execution_id: Mapped[str | None] = mapped_column(ForeignKey("execution_records.id"), nullable=True)
+
+
+class DownstreamRefund(Base):
+    __tablename__ = "downstream_refunds"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_text)
+    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    adapter_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    order_id: Mapped[str] = mapped_column(String(18), nullable=False)
+    amount: Mapped[str] = mapped_column(String(12), nullable=False)
+    decision_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    reserved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("organization_id", "idempotency_key"),
+            ("execution_intents.organization_id", "execution_intents.idempotency_key"),
+        ),
+        UniqueConstraint("organization_id", "idempotency_key", name="uq_downstream_refund_intent"),
+    )
 
 
 class AuditRecord(Base):

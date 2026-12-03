@@ -278,6 +278,16 @@ If that second transaction fails, retry with the same idempotency key, session, 
 
 Revision `0003` creates the intent table. Apply the migration on PostgreSQL before starting the updated gateway. SQLite applies the upgrade at startup and preserves existing audit data, execution results, and emergency state. Upgrade all gateway replicas before relying on intent tracking. This flow applies to the synthetic refund tool, whose result is committed in the local ledger.
 
+### Downstream refund reconciliation
+
+The gateway's `RefundAdapter` interface lets a test supply a simulated downstream service through `app.state.downstream_refunds`. The default application continues to use its local synthetic refund tool. Apply revision `0004` before using the new gateway with PostgreSQL. SQLite creates the reservation table on startup.
+
+Before contacting an adapter, the gateway commits a reservation and a stable operation ID. The adapter must use that ID as its downstream idempotency key and support looking up the outcome. It must return a terminal failure only if it can confirm no refund occurred. Use a distinct adapter ID per downstream account and preserve that ID across restarts.
+
+An ambiguous result returns `PENDING`. Retry the exact request with the original idempotency key to look up the outcome. A lookup that returns no terminal result leaves the reservation open. It never triggers another submission. A confirmed success converts the reservation to ledger spending, and a confirmed failure releases the hold. The budget panel includes unresolved holds in remaining budget and shows them separately from posted spending.
+
+A pause blocks new reservations. Requests admitted before the pause may already be in flight, and the gateway can still reconcile them while paused. A crash after reserving but before submitting can leave a hold without a downstream result. That case requires a recovery workflow that can establish whether sending is safe. Run the simulated adapter tests with `python -m pytest -q tests/test_refund_gateway.py -k downstream` from `backend`.
+
 ## Signed audit checkpoints
 
 An operator can save a signed copy of an organization's audit chain head and later compare the database with that independent record. The checkpoint contains the organization ID, record sequence, record hash, and signing time. It uses an Ed25519 signature and contains no audit payloads.

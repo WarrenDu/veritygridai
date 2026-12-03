@@ -1,5 +1,7 @@
+from contextlib import contextmanager
 from os import getenv
 from pathlib import Path
+from sqlite3 import connect
 from uuid import uuid4
 
 from alembic import command
@@ -410,8 +412,6 @@ def test_failed_audit_write_rolls_back_refund(monkeypatch):
 
 
 def test_execution_intent_rechecks_credentials_after_reservation(monkeypatch):
-    from contextlib import contextmanager
-
     import app.gateway as gateway_module
     from app.models import Agent, ExecutionIntent
 
@@ -474,6 +474,179 @@ def test_concurrent_exact_retries_complete_one_intent(monkeypatch):
         with db.SessionLocal() as observer:
             assert observer.query(ExecutionRecord).count() == 1
             assert observer.query(ExecutionIntent).one().execution_id == first["execution_id"]
+
+
+class SimulatedDownstreamRefunds:
+    adapter_id = "simulated-downstream"
+
+    def __init__(self, path, *, lose_response=False, defer=False):
+        self.path = path
+        self.lose_response = lose_response
+        self.defer = defer
+        self.submissions = []
+        self.lookups = []
+        with self.connection() as database:
+            database.execute(
+                "CREATE TABLE IF NOT EXISTS outcomes ("
+                "operation_id TEXT PRIMARY KEY, organization_id TEXT, order_id TEXT, amount TEXT, status TEXT)"
+            )
+
+    @contextmanager
+    def connection(self):
+        database = connect(self.path)
+        try:
+            with database:
+                yield database
+        finally:
+            database.close()
+
+    def record(self, operation_id, organization_id, order_id, amount, status):
+        with self.connection() as database:
+            database.execute("INSERT OR IGNORE INTO outcomes VALUES (?, ?, ?, ?, ?)",
+                             (operation_id, organization_id, order_id, str(amount), status))
+
+    def lookup(self, operation_id, organization_id):
+        from decimal import Decimal
+
+        from app.downstream import DownstreamOutcome
+
+        self.lookups.append(operation_id)
+        with self.connection() as database:
+            row = database.execute(
+                "SELECT order_id, amount, status FROM outcomes WHERE operation_id = ? AND organization_id = ?",
+                (operation_id, organization_id),
+            ).fetchone()
+        return DownstreamOutcome(row[2], row[0], Decimal(row[1])) if row else None
+
+    def submit(self, operation_id, organization_id, order_id, amount):
+        self.submissions.append(operation_id)
+        if self.defer:
+            return None
+        self.record(operation_id, organization_id, order_id, amount, "SUCCEEDED")
+        if self.lose_response:
+            raise TimeoutError("Synthetic response lost after downstream commit")
+        return self.lookup(operation_id, organization_id)
+
+
+def test_downstream_timeout_reconciles_on_exact_retry_after_restart(monkeypatch, tmp_path):
+    from decimal import Decimal
+
+    from app.models import DownstreamRefund, ExecutionRecord
+
+    path = tmp_path / "downstream.db"
+    adapter = SimulatedDownstreamRefunds(path, lose_response=True)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    budget_url = "/api/v1/agents/agent-permitted/budget?organization_id=demo-org"
+    with client() as api:
+        result = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert result["execution_status"] == "PENDING"
+        assert result["reason_codes"] == ["DOWNSTREAM_OUTCOME_UNKNOWN"]
+        assert len(adapter.submissions) == 1
+        with db.SessionLocal() as observer:
+            assert observer.query(DownstreamRefund).one().id == adapter.submissions[0]
+            assert observer.query(ExecutionRecord).count() == 0
+        budget = api.get(budget_url, headers=ADMIN).json()["daily"]
+        assert Decimal(budget["spent"]) == 0
+        assert Decimal(budget["reserved"]) == Decimal("50.00")
+        assert Decimal(budget["remaining"]) == Decimal("450.00")
+        change_pause(api, "pause")
+
+    recovered = SimulatedDownstreamRefunds(path)
+    main_module.app.state.downstream_refunds = recovered
+    with client() as api:
+        changed = api.post("/api/v1/execute", json=refund_payload(amount="25.00")).json()
+        assert changed["reason_codes"] == ["IDEMPOTENCY_CONFLICT"]
+        posted = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert posted["execution_status"] == "SUCCEEDED"
+        assert recovered.lookups == adapter.submissions
+        assert recovered.submissions == []
+        assert api.post("/api/v1/execute", json=refund_payload()).json() == posted
+        budget = api.get(budget_url, headers=ADMIN).json()["daily"]
+        assert Decimal(budget["spent"]) == Decimal("50.00")
+        assert Decimal(budget["reserved"]) == 0
+        assert Decimal(budget["remaining"]) == Decimal("450.00")
+        with db.SessionLocal() as observer:
+            assert observer.query(DownstreamRefund).count() == 0
+            assert observer.query(ExecutionRecord).count() == 1
+        audit = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()
+        events = [record["payload"]["event"] for record in audit
+                  if record["payload"].get("operation_id") == adapter.submissions[0]]
+        assert events == ["downstream_refund_reserved", "tool_executed"]
+
+
+def test_unresolved_downstream_reserves_budget_until_confirmed_failure(monkeypatch, tmp_path):
+    from decimal import Decimal
+
+    from app.downstream import DownstreamOutcome
+    from app.models import Policy
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db", defer=True)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        with db.SessionLocal.begin() as session:
+            policy = session.query(Policy).filter_by(agent_id="agent-permitted").one()
+            policy.rules = {**policy.rules, "daily_limit": "75.00"}
+
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        alternate = refund_payload(amount="30.00", idempotency_key="another-refund")
+        assert api.post("/api/v1/execute", json=alternate).json()["reason_codes"] == ["DAILY_LIMIT_EXCEEDED"]
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        assert len(adapter.submissions) == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(adapter, "lookup", lambda *_: DownstreamOutcome("SUCCEEDED", "ORDER-2000", Decimal("50.00")))
+            assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        adapter.record(adapter.submissions[0], "demo-org", "ORDER-1024", "50.00", "FAILED")
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "FAILED"
+        adapter.defer = False
+        assert api.post("/api/v1/execute", json=alternate).json()["execution_status"] == "SUCCEEDED"
+        assert len(adapter.submissions) == 2
+
+
+def test_downstream_reconciliation_survives_local_audit_rollback(monkeypatch, tmp_path):
+    import app.gateway as gateway_module
+    from app.models import DownstreamRefund, ExecutionRecord
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db")
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    append = gateway_module.append_audit
+
+    def fail_ledger_audit(session, organization, payload):
+        if payload["event"] == "tool_executed":
+            raise RuntimeError("audit unavailable")
+        return append(session, organization, payload)
+
+    with client() as api:
+        with monkeypatch.context() as patch:
+            patch.setattr(gateway_module, "append_audit", fail_ledger_audit)
+            with pytest.raises(RuntimeError, match="audit unavailable"):
+                api.post("/api/v1/execute", json=refund_payload())
+        with db.SessionLocal() as observer:
+            assert observer.query(DownstreamRefund).count() == 1
+            assert observer.query(ExecutionRecord).count() == 0
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "SUCCEEDED"
+        assert len(adapter.submissions) == 1
+
+
+def test_downstream_crash_before_submission_remains_unresolved_on_retry(monkeypatch, tmp_path):
+    from app.gateway import Gateway
+    from app.models import DownstreamRefund
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db")
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+
+    def interrupt_before_submission(*_):
+        raise RuntimeError("Simulated process interruption")
+
+    with client() as api:
+        with monkeypatch.context() as patch:
+            patch.setattr(Gateway, "_resolve_downstream", interrupt_before_submission)
+            with pytest.raises(RuntimeError, match="Simulated process interruption"):
+                api.post("/api/v1/execute", json=refund_payload())
+        with db.SessionLocal() as observer:
+            operation_id = observer.query(DownstreamRefund).one().id
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        assert adapter.lookups == [operation_id]
+        assert adapter.submissions == []
 
 
 def test_idempotency_key_cannot_return_another_action():
@@ -1140,11 +1313,11 @@ def test_additive_control_migration_backfills_existing_organizations(gateway_dat
 
 @pytest.mark.skipif(bool(getenv("VERITYGRID_TEST_POSTGRES_URL")), reason="Legacy SQLite startup path")
 def test_legacy_sqlite_startup_initializes_controls_without_replacing_existing_data(gateway_database):
-    from app.models import Base, ExecutionIntent, Organization, OrganizationControl
+    from app.models import Base, DownstreamRefund, ExecutionIntent, Organization, OrganizationControl
 
     tables = [
         table for table in Base.metadata.sorted_tables
-        if table not in (OrganizationControl.__table__, ExecutionIntent.__table__)
+        if table not in (OrganizationControl.__table__, ExecutionIntent.__table__, DownstreamRefund.__table__)
     ]
     with gateway_database.begin() as connection:
         Base.metadata.create_all(connection, tables=tables)
@@ -1161,13 +1334,14 @@ def test_legacy_sqlite_startup_initializes_controls_without_replacing_existing_d
 def test_sqlite_upgrade_keeps_existing_execution_results_and_pause(gateway_database):
     from sqlalchemy import text
 
-    from app.models import ExecutionIntent
+    from app.models import DownstreamRefund, ExecutionIntent
 
     with client() as api:
         completed = api.post("/api/v1/execute", json=refund_payload()).json()
         assert completed["execution_status"] == "SUCCEEDED"
         paused = change_pause(api, "pause")
     with gateway_database.begin() as connection:
+        DownstreamRefund.__table__.drop(connection)
         ExecutionIntent.__table__.drop(connection)
         connection.execute(text("PRAGMA user_version = 1"))
 

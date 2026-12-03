@@ -21,6 +21,7 @@ from .gateway import Gateway
 from .models import (
     Agent,
     ApprovalRequest,
+    DownstreamRefund,
     ExecutionIntent,
     Organization,
     OrganizationControl,
@@ -55,7 +56,10 @@ async def lifespan(application: FastAPI):
 
 def agent_gateway(request: Request, db: Session) -> Gateway:
     limiter = request.app.state.rate_limiter
-    return Gateway(db, _environment, check_rate_limit=limiter.check if limiter is not None else None)
+    return Gateway(
+        db, _environment, check_rate_limit=limiter.check if limiter is not None else None,
+        downstream=getattr(request.app.state, "downstream_refunds", None),
+    )
 
 
 def reject_public_demo_credentials(db: Session) -> None:
@@ -70,11 +74,13 @@ def reject_public_demo_credentials(db: Session) -> None:
 
 def initialize_sqlite_schema(db: Session) -> None:
     version = db.scalar(text("PRAGMA user_version"))
-    if version >= 2:
+    if version >= 3:
         return
-    if version == 1:
-        ExecutionIntent.__table__.create(bind=db.connection(), checkfirst=True)
-        db.execute(text("PRAGMA user_version = 2"))
+    if version in (1, 2):
+        if version == 1:
+            ExecutionIntent.__table__.create(bind=db.connection(), checkfirst=True)
+        DownstreamRefund.__table__.create(bind=db.connection(), checkfirst=True)
+        db.execute(text("PRAGMA user_version = 3"))
         return
     # Initialize legacy SQLite files once. A missing control after this upgrade
     # must remain missing so it cannot silently reset a paused organization.
@@ -86,7 +92,7 @@ def initialize_sqlite_schema(db: Session) -> None:
         ["organization_id", "execution_paused", "version", "updated_at"],
         select(Organization.id, literal(False), literal(1), literal(utcnow())).where(~existing_control),
     ))
-    db.execute(text("PRAGMA user_version = 2"))
+    db.execute(text("PRAGMA user_version = 3"))
 
 
 def create_organization(db: Session, organization_id: str, name: str) -> Organization:

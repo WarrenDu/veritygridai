@@ -21,7 +21,8 @@ function BudgetPeriod({ name, period, policyActive }) {
       <strong>{money.format(period.spent)}</strong>
       {period.limit !== null && <span> of {money.format(period.limit)}</span>}
     </div>
-    {utilization !== null && Number.isFinite(utilization) && <progress aria-label={`${name} budget used`}
+    {Number(period.reserved) > 0 && <p>{money.format(period.reserved)} reserved</p>}
+    {utilization !== null && Number.isFinite(utilization) && <progress aria-label={`${name} budget used or reserved`}
       value={utilization} max={100} />}
     <p>{period.remaining !== null ? `${money.format(period.remaining)} remaining`
       : policyActive ? "No limit configured" : "Limit unavailable"}</p>
