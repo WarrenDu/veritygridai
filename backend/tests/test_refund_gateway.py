@@ -377,12 +377,15 @@ def test_rate_limit_applies_after_authentication_and_before_gateway_writes(monke
 
 def test_failed_audit_write_rolls_back_refund(monkeypatch):
     import app.gateway as gateway_module
-    from app.models import ExecutionRecord, VerificationDecision
+    from app.models import ExecutionIntent, ExecutionRecord, VerificationDecision
 
     append = gateway_module.append_audit
 
     def failing_append(session, organization, payload):
         if payload["event"] == "tool_executed":
+            with db.SessionLocal() as observer:
+                intent = observer.get(ExecutionIntent, ("demo-org", "refund-key"))
+                assert intent is not None and intent.execution_id is None
             raise RuntimeError("audit unavailable")
         return append(session, organization, payload)
 
@@ -393,8 +396,84 @@ def test_failed_audit_write_rolls_back_refund(monkeypatch):
         with db.SessionLocal() as session:
             assert session.query(ExecutionRecord).count() == 0
             assert session.query(VerificationDecision).count() == 0
-        monkeypatch.setattr(gateway_module, "append_audit", append)
-        assert test_client.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "SUCCEEDED"
+            assert session.get(ExecutionIntent, ("demo-org", "refund-key")).execution_id is None
+
+    monkeypatch.setattr(gateway_module, "append_audit", append)
+    with client() as restarted:
+        different = restarted.post("/api/v1/execute", json=refund_payload(amount="25.00")).json()
+        assert different["reason_codes"] == ["IDEMPOTENCY_CONFLICT"]
+        original = restarted.post("/api/v1/execute", json=refund_payload()).json()
+        assert original["execution_status"] == "SUCCEEDED"
+        assert restarted.post("/api/v1/execute", json=refund_payload()).json() == original
+        with db.SessionLocal() as session:
+            assert session.get(ExecutionIntent, ("demo-org", "refund-key")).execution_id == original["execution_id"]
+
+
+def test_execution_intent_rechecks_credentials_after_reservation(monkeypatch):
+    from contextlib import contextmanager
+
+    import app.gateway as gateway_module
+    from app.models import Agent, ExecutionIntent
+
+    transaction = db.write_transaction
+    transactions = 0
+
+    @contextmanager
+    def disable_between_transactions(session):
+        nonlocal transactions
+        with transaction(session):
+            yield
+        transactions += 1
+        if transactions == 1:
+            with db.SessionLocal() as operator, transaction(operator):
+                agent = operator.get(Agent, "agent-permitted")
+                agent.active = False
+                agent.disabled_at = main_module.utcnow()
+
+    monkeypatch.setattr(gateway_module, "write_transaction", disable_between_transactions)
+    monkeypatch.setattr(main_module._environment, "execute_refund",
+                        lambda *_: pytest.fail("Disabled agent dispatched"))
+    with client() as api:
+        result = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert result["reason_codes"] == ["INVALID_CREDENTIAL"]
+        with db.SessionLocal() as observer:
+            assert observer.get(ExecutionIntent, ("demo-org", "refund-key")).execution_id is None
+
+
+def test_nonexecuted_action_releases_intent_for_normal_retry():
+    from app.models import ExecutionIntent
+
+    with client() as api:
+        blocked = api.post("/api/v1/execute", json=refund_payload(amount="999.00")).json()
+        assert blocked["reason_codes"] == ["DAILY_LIMIT_EXCEEDED"]
+        with db.SessionLocal() as observer:
+            assert observer.get(ExecutionIntent, ("demo-org", "refund-key")) is None
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "SUCCEEDED"
+
+
+def test_concurrent_exact_retries_complete_one_intent(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import Mock
+
+    from app.models import ExecutionIntent, ExecutionRecord
+
+    start = Barrier(2)
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+
+    with client() as api, ThreadPoolExecutor(max_workers=2) as pool:
+        def submit():
+            start.wait(timeout=10)
+            return api.post("/api/v1/execute", json=refund_payload()).json()
+
+        first, second = [future.result(timeout=10) for future in (pool.submit(submit), pool.submit(submit))]
+        assert first == second
+        assert first["execution_status"] == "SUCCEEDED"
+        dispatch.assert_called_once()
+        with db.SessionLocal() as observer:
+            assert observer.query(ExecutionRecord).count() == 1
+            assert observer.query(ExecutionIntent).one().execution_id == first["execution_id"]
 
 
 def test_idempotency_key_cannot_return_another_action():
@@ -1061,9 +1140,12 @@ def test_additive_control_migration_backfills_existing_organizations(gateway_dat
 
 @pytest.mark.skipif(bool(getenv("VERITYGRID_TEST_POSTGRES_URL")), reason="Legacy SQLite startup path")
 def test_legacy_sqlite_startup_initializes_controls_without_replacing_existing_data(gateway_database):
-    from app.models import Base, Organization, OrganizationControl
+    from app.models import Base, ExecutionIntent, Organization, OrganizationControl
 
-    tables = [table for table in Base.metadata.sorted_tables if table is not OrganizationControl.__table__]
+    tables = [
+        table for table in Base.metadata.sorted_tables
+        if table not in (OrganizationControl.__table__, ExecutionIntent.__table__)
+    ]
     with gateway_database.begin() as connection:
         Base.metadata.create_all(connection, tables=tables)
         connection.execute(Organization.__table__.insert().values(id="demo-org", name="Legacy name"))
@@ -1073,3 +1155,28 @@ def test_legacy_sqlite_startup_initializes_controls_without_replacing_existing_d
         assert response.json()["version"] == 1 and response.json()["execution_paused"] is False
         with db.SessionLocal() as session:
             assert session.get(Organization, "demo-org").name == "Legacy name"
+
+
+@pytest.mark.skipif(bool(getenv("VERITYGRID_TEST_POSTGRES_URL")), reason="Version 1 SQLite startup path")
+def test_sqlite_upgrade_keeps_existing_execution_results_and_pause(gateway_database):
+    from sqlalchemy import text
+
+    from app.models import ExecutionIntent
+
+    with client() as api:
+        completed = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert completed["execution_status"] == "SUCCEEDED"
+        paused = change_pause(api, "pause")
+    with gateway_database.begin() as connection:
+        ExecutionIntent.__table__.drop(connection)
+        connection.execute(text("PRAGMA user_version = 1"))
+
+    with client() as api:
+        assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
+        assert api.post("/api/v1/execute", json=refund_payload()).json() == completed
+        change_pause(api, "resume")
+        new_action = refund_payload(amount="25.00", idempotency_key="after-upgrade")
+        result = api.post("/api/v1/execute", json=new_action).json()
+        assert result["execution_status"] == "SUCCEEDED"
+        with db.SessionLocal() as observer:
+            assert observer.get(ExecutionIntent, ("demo-org", "after-upgrade")).execution_id == result["execution_id"]

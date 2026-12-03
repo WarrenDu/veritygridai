@@ -11,11 +11,13 @@ from sqlalchemy.orm import Session
 from .audit import append_audit
 from .controls import read_organization_control
 from .credentials import Scope, grant_allows
+from .db import write_transaction
 from .environment import SyntheticRefundEnvironment
 from .models import (
     Agent,
     ApprovalRequest,
     CredentialGrant,
+    ExecutionIntent,
     ExecutionRecord,
     Policy,
     RegisteredTool,
@@ -36,7 +38,7 @@ class Gateway:
         self.policy_engine = PolicyEngine()
         self.check_rate_limit = check_rate_limit
 
-    def authenticate(self, organization_id: str, agent_id: str, credential: str, scope: Scope) -> Agent | None:
+    def _eligible_agent(self, organization_id: str, agent_id: str, scope: Scope) -> Agent | None:
         agent = (
             self.db.query(Agent)
             .filter(
@@ -51,6 +53,12 @@ class Gateway:
             return None
         grant = self.db.get(CredentialGrant, agent.id)
         if grant is not None and not grant_allows(grant, scope, utcnow()):
+            return None
+        return agent
+
+    def authenticate(self, organization_id: str, agent_id: str, credential: str, scope: Scope) -> Agent | None:
+        agent = self._eligible_agent(organization_id, agent_id, scope)
+        if agent is None:
             return None
         try:
             valid = bcrypt.checkpw(credential.encode("utf-8"), agent.credential_hash.encode("utf-8"))
@@ -170,11 +178,50 @@ class Gateway:
         idempotency_key: str,
         approval_id: str | None = None,
     ) -> dict:
-        agent = self.authenticate(organization_id, agent_id, credential, "execute")
-        if agent is None:
-            return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["INVALID_CREDENTIAL"]}
-
         action_hash = self._fingerprint(organization_id, agent_id, session_id, tool_name, parameters, None)
+        key = (organization_id, idempotency_key)
+        with write_transaction(self.db):
+            agent = self.authenticate(organization_id, agent_id, credential, "execute")
+            if agent is None:
+                return self._execution_blocked("INVALID_CREDENTIAL")
+            credential_hash = agent.credential_hash
+            cached = self._cached_execution(organization_id, idempotency_key, agent_id, action_hash)
+            if cached is not None:
+                return cached
+            intent = self.db.get(ExecutionIntent, key)
+            if intent is None:
+                self.db.add(ExecutionIntent(
+                    organization_id=organization_id, idempotency_key=idempotency_key,
+                    agent_id=agent_id, action_hash=action_hash,
+                ))
+            elif intent.agent_id != agent_id or intent.action_hash != action_hash:
+                return self._execution_blocked("IDEMPOTENCY_CONFLICT")
+
+        # The intent is committed before deciding whether to dispatch. Recheck
+        # authorization under the new write lock without charging another rate-limit slot.
+        self.db.expire_all()
+        with write_transaction(self.db):
+            agent = self._eligible_agent(organization_id, agent_id, "execute")
+            if agent is None or agent.credential_hash != credential_hash:
+                return self._execution_blocked("INVALID_CREDENTIAL")
+            cached = self._cached_execution(organization_id, idempotency_key, agent_id, action_hash)
+            if cached is not None:
+                return cached
+            intent = self.db.get(ExecutionIntent, key)
+            if intent is None or intent.execution_id is not None:
+                return self._execution_blocked("EXECUTION_INTENT_UNAVAILABLE")
+            if intent.agent_id != agent_id or intent.action_hash != action_hash:
+                return self._execution_blocked("IDEMPOTENCY_CONFLICT")
+            result = self._execute_intent(intent, session_id, tool_name, parameters, approval_id)
+            if "execution_id" not in result:
+                self.db.delete(intent)
+            return result
+
+    @staticmethod
+    def _execution_blocked(reason: str) -> dict:
+        return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": [reason]}
+
+    def _cached_execution(self, organization_id: str, idempotency_key: str, agent_id: str, action_hash: str) -> dict | None:
         existing = (
             self.db.query(ExecutionRecord)
             .filter(
@@ -185,12 +232,18 @@ class Gateway:
         )
         if existing:
             if existing.agent_id != agent_id or existing.result.get("action_hash") != action_hash:
-                return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["IDEMPOTENCY_CONFLICT"]}
+                return self._execution_blocked("IDEMPOTENCY_CONFLICT")
             return {
                 "execution_status": existing.status, "decision": "ALLOW",
                 "execution_id": existing.id, "execution": existing.result["tool_result"],
             }
+        return None
 
+    def _execute_intent(
+        self, intent: ExecutionIntent, session_id: str, tool_name: str, parameters: dict, approval_id: str | None,
+    ) -> dict:
+        organization_id = intent.organization_id
+        agent_id = intent.agent_id
         decision, expected_approval = self._verify(
             organization_id, agent_id, session_id, tool_name, parameters, create_approval=approval_id is None
         )
@@ -275,13 +328,14 @@ class Gateway:
             organization_id=organization_id,
             agent_id=agent_id,
             tool_name=tool_name,
-            idempotency_key=idempotency_key,
+            idempotency_key=intent.idempotency_key,
             status=status,
-            result={"action_hash": action_hash, "tool_result": result},
+            result={"action_hash": intent.action_hash, "tool_result": result},
             created_at=executed_at,
         )
         self.db.add(record)
         self.db.flush()
+        intent.execution_id = record.id
         append_audit(self.db, organization_id, {
             "event": "tool_executed",
             "tool_name": tool_name,

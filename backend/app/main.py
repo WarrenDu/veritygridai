@@ -21,6 +21,7 @@ from .gateway import Gateway
 from .models import (
     Agent,
     ApprovalRequest,
+    ExecutionIntent,
     Organization,
     OrganizationControl,
     Policy,
@@ -68,7 +69,12 @@ def reject_public_demo_credentials(db: Session) -> None:
 
 
 def initialize_sqlite_schema(db: Session) -> None:
-    if db.scalar(text("PRAGMA user_version")) != 0:
+    version = db.scalar(text("PRAGMA user_version"))
+    if version >= 2:
+        return
+    if version == 1:
+        ExecutionIntent.__table__.create(bind=db.connection(), checkfirst=True)
+        db.execute(text("PRAGMA user_version = 2"))
         return
     # Initialize legacy SQLite files once. A missing control after this upgrade
     # must remain missing so it cannot silently reset a paused organization.
@@ -80,7 +86,7 @@ def initialize_sqlite_schema(db: Session) -> None:
         ["organization_id", "execution_paused", "version", "updated_at"],
         select(Organization.id, literal(False), literal(1), literal(utcnow())).where(~existing_control),
     ))
-    db.execute(text("PRAGMA user_version = 1"))
+    db.execute(text("PRAGMA user_version = 2"))
 
 
 def create_organization(db: Session, organization_id: str, name: str) -> Organization:
@@ -233,7 +239,7 @@ def verify(
 
 @app.post("/api/v1/execute")
 def execute(
-    payload: ExecutionRequest, request: Request, db: Session = Depends(get_write_db, scope="function"),
+    payload: ExecutionRequest, request: Request, db: Session = Depends(get_db, scope="function"),
 ) -> dict:
     return agent_gateway(request, db).execute(
         payload.organization_id,

@@ -118,6 +118,16 @@ class ExecutionRecord(Base):
     __table_args__ = (UniqueConstraint("organization_id", "idempotency_key", name="uq_org_idempotency"),)
 
 
+class ExecutionIntent(Base):
+    __tablename__ = "execution_intents"
+    organization_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    action_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    execution_id: Mapped[str | None] = mapped_column(ForeignKey("execution_records.id"), nullable=True)
+
+
 class AuditRecord(Base):
     __tablename__ = "audit_records"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_text)
