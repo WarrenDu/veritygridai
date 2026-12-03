@@ -287,14 +287,17 @@ def test_concurrent_refunds_cannot_exceed_spending_limit(limit, reason):
 
 def test_monthly_spending_spans_utc_days_and_resets_at_month_boundary(monkeypatch):
     from datetime import datetime, timezone
+    from decimal import Decimal
     from unittest.mock import Mock
 
-    from app.models import Policy
+    from app.models import ExecutionRecord, Policy
 
     dispatch = Mock(wraps=main_module._environment.execute_refund)
     monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
     current = datetime(2030, 12, 30, 23, 59, tzinfo=timezone.utc)
     monkeypatch.setattr("app.gateway.utcnow", lambda: current)
+    monkeypatch.setattr("app.management.utcnow", lambda: current)
+    budget_url = "/api/v1/agents/agent-permitted/budget?organization_id=demo-org"
 
     def refund(api, key, amount, agent="permitted"):
         payload = refund_payload(agent=agent, amount=amount, idempotency_key=key)
@@ -313,7 +316,22 @@ def test_monthly_spending_spans_utc_days_and_resets_at_month_boundary(monkeypatc
         assert refund(api, "first", "40.00") == first
         assert dispatch.call_count == 2
         assert refund(api, "another-agent", "15.00", agent="approval")["execution_status"] == "SUCCEEDED"
+        with db.SessionLocal.begin() as session:
+            record = session.get(ExecutionRecord, first["execution_id"])
+            record.result = record.result["tool_result"]
+
+        assert api.get(budget_url, headers=REVIEWER).status_code == 401
+        budget = api.get(budget_url, headers=ADMIN).json()
+        assert budget["policy_status"] == "ACTIVE"
+        assert Decimal(budget["daily"]["spent"]) == Decimal("35.00")
+        assert Decimal(budget["monthly"]["spent"]) == Decimal("75.00")
+        assert Decimal(budget["monthly"]["remaining"]) == 0
+        assert datetime.fromisoformat(budget["monthly"]["resets_at"]) == datetime(2031, 1, 1, tzinfo=timezone.utc)
+
         current = datetime(2031, 1, 1, tzinfo=timezone.utc)
+        budget = api.get(budget_url, headers=ADMIN).json()
+        assert Decimal(budget["daily"]["spent"]) == Decimal(budget["monthly"]["spent"]) == 0
+        assert Decimal(budget["monthly"]["remaining"]) == Decimal("75.00")
         assert refund(api, "third", "10.00")["execution_status"] == "SUCCEEDED"
         assert dispatch.call_count == 4
         records = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()

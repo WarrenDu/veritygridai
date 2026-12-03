@@ -3,6 +3,8 @@ from decimal import Decimal
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from .models import Policy
 
@@ -22,6 +24,14 @@ class RefundPolicy(BaseModel):
     daily_limit: Decimal = Field(gt=0, decimal_places=2)
     monthly_limit: Decimal | None = Field(default=None, gt=0, decimal_places=2)
     approval_threshold: Decimal = Field(ge=0, decimal_places=2)
+
+
+def active_refund_policies(db: Session, organization_id: str, agent_id: str) -> list[Policy]:
+    return list(db.scalars(select(Policy).filter(
+        Policy.organization_id == organization_id,
+        Policy.active.is_(True),
+        (Policy.agent_id == agent_id) | Policy.agent_id.is_(None),
+    ).limit(2)))
 
 
 class PolicyEngine:

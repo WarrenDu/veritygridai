@@ -105,11 +105,13 @@ To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting
 
 Open **Agents & policies** and connect with an organization admin token to register agents, rotate credentials, or disable agents. Select an agent to inspect its policy versions, preview a refund against draft rules, or publish a new version. The credential returned after rotation is shown until you hide it, switch agents, or leave the page.
 
+The selected agent's **Refund budgets** panel shows successful refund spending, the active daily and monthly policy limits, and how much remains until each UTC reset. It includes successful refunds recorded earlier in the same period, including before a policy change. Use **Refresh budget** to read the latest figures. Organization admins can also read the same summary through `GET /api/v1/agents/{agent_id}/budget?organization_id=demo-org`.
+
 Open **Emergency controls** with an organization admin token to see whether protected execution is paused. Enter a reason and confirm to pause or resume execution. The dashboard shows the latest control version, update time, operator, and reason returned by the gateway.
 
 Open **Audit history** with an organization admin token to browse records in sequence order, filter by event type, and inspect stored payloads and hashes. **Verify audit chain** checks the full stored chain for the organization, regardless of the active filter.
 
-Run `npm test` from `dashboard` to test the emergency-control and audit API calls.
+Run `npm test` from `dashboard` to test the budget, emergency-control, and audit API calls.
 
 ## Developer operations
 

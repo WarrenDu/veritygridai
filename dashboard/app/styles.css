@@ -137,6 +137,14 @@ legend { font-weight: 600; }
 .audit-detail h3 { margin: 1.2rem 0 .55rem; }
 .audit-detail pre, .hash { font-family: ui-monospace, Consolas, monospace; font-size: .875rem; }
 .audit-detail pre { overflow-x: auto; background: var(--canvas); padding: .9rem; border-radius: 7px; margin-bottom: 0; }
+.budget-summary { margin-top: 1rem; padding-block: 1rem; border-top: 1px solid var(--line); }
+.budget-summary h3, .budget-period h4 { margin: 0; }
+.budget-periods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-block: .65rem; }
+.budget-period { border: 1px solid var(--line); border-radius: 8px; padding: .75rem; overflow-wrap: anywhere; }
+.budget-period small, .budget-period p { color: var(--muted); }
+.budget-spent { margin-block: .25rem; }
+.budget-spent strong { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+.budget-period progress { display: block; width: 100%; height: .6rem; margin-block: .5rem; accent-color: var(--brand); }
 
 @media (max-width: 760px) {
   .shell { width: calc(100% - 1.5rem); }
@@ -145,4 +153,7 @@ legend { font-weight: 600; }
   th, td { padding-inline: .65rem; }
   .top-inner { flex-wrap: wrap; padding-block: .6rem; }
   .operator-nav { order: 1; width: 100%; }
+}
+@media (max-width: 420px) {
+  .budget-periods { grid-template-columns: 1fr; }
 }

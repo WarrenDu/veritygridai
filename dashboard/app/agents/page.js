@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { gatewayRequest } from "../gateway.mjs";
 import { OperatorHeader } from "../operator";
+import BudgetSummary from "./budget-summary";
 import PolicyEditor from "./policy-editor";
 
 const pageSize = 20;
@@ -17,6 +18,7 @@ export default function AgentsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [budgetRevision, setBudgetRevision] = useState(0);
 
   async function run(task) {
     setBusy(true);
@@ -146,7 +148,9 @@ export default function AgentsPage() {
                 <p>Save this credential before leaving this agent.</p>
                 <button onClick={() => setCredential("")}>Hide credential</button>
               </div>}
-              <PolicyEditor key={selected.id} session={session} agent={selected} agentBusy={busy} />
+              <BudgetSummary key={`budget-${selected.id}`} session={session} agentId={selected.id} policyRevision={budgetRevision} />
+              <PolicyEditor key={`policy-${selected.id}`} session={session} agent={selected} agentBusy={busy}
+                onPublished={() => setBudgetRevision((revision) => revision + 1)} />
             </> : <div className="detail-empty"><h2>Agent details</h2><p>Select an agent to manage credentials and policy versions.</p></div>}
           </section>
         </div>

@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from secrets import token_urlsafe
 from typing import Annotated, Any, Literal
 
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 from sqlalchemy import literal, select, union_all, update
 from sqlalchemy.orm import Session
 
@@ -19,7 +20,8 @@ from .models import (
     VerificationDecision, utcnow,
 )
 from .operators import bearer, require_operator
-from .policies import PolicyEngine, RefundPolicy
+from .policies import PolicyEngine, RefundPolicy, active_refund_policies
+from .refund_spending import RefundSpending, recorded_refund, utc_midnight
 from .task_contracts import (
     RefundTaskVerificationV1, TaskContractDescription, TaskVerificationResult,
     get_task_contract, verify_refund_task,
@@ -186,6 +188,61 @@ def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50,
     agents = db.scalars(select(Agent).filter_by(organization_id=organization_id).order_by(Agent.id)
                         .limit(limit).offset(offset))
     return [agent_details(agent) for agent in agents]
+
+
+class RefundBudgetPeriod(BaseModel):
+    spent: Decimal
+    limit: Decimal | None
+    remaining: Decimal | None
+    resets_at: datetime
+
+
+class AgentRefundBudget(BaseModel):
+    as_of: datetime
+    policy_version: str | None
+    policy_status: Literal["ACTIVE", "NO_POLICY", "MULTIPLE_POLICIES", "INVALID_POLICY"]
+    daily: RefundBudgetPeriod
+    monthly: RefundBudgetPeriod
+
+
+def budget_period(spent: Decimal, limit: Decimal | None, resets_at: datetime) -> RefundBudgetPeriod:
+    remaining = max(Decimal(0), limit - spent) if limit is not None else None
+    return RefundBudgetPeriod(spent=spent, limit=limit, remaining=remaining, resets_at=resets_at)
+
+
+@router.get("/agents/{agent_id}/budget", response_model=AgentRefundBudget)
+def agent_refund_budget(agent_id: str, organization_id: str, auth: Auth, db: ReadDB) -> AgentRefundBudget:
+    require_operator(organization_id, "ADMIN", auth)
+    find_agent(db, organization_id, agent_id)
+    spending = RefundSpending(utcnow())
+    executions = db.scalars(select(ExecutionRecord).filter(
+        ExecutionRecord.organization_id == organization_id,
+        ExecutionRecord.agent_id == agent_id,
+        ExecutionRecord.tool_name == "issue_refund",
+        ExecutionRecord.status == "SUCCEEDED",
+        ExecutionRecord.created_at >= utc_midnight(spending.month_start),
+        ExecutionRecord.created_at < spending.daily_reset,
+    ))
+    for execution in executions:
+        spending.add(Decimal(recorded_refund(execution)["amount"]), execution.created_at)
+
+    policies = active_refund_policies(db, organization_id, agent_id)
+    version = None
+    rules = None
+    if len(policies) == 1:
+        version = policies[0].version
+        try:
+            rules = RefundPolicy.model_validate(policies[0].rules)
+            status = "ACTIVE"
+        except ValidationError:
+            status = "INVALID_POLICY"
+    else:
+        status = "MULTIPLE_POLICIES" if policies else "NO_POLICY"
+    return AgentRefundBudget(
+        as_of=spending.as_of, policy_version=version, policy_status=status,
+        daily=budget_period(spending.daily, rules.daily_limit if rules else None, spending.daily_reset),
+        monthly=budget_period(spending.monthly, rules.monthly_limit if rules else None, spending.monthly_reset),
+    )
 
 
 @router.get("/agents/{agent_id}/activity")
