@@ -8,7 +8,7 @@ const starterRules = JSON.stringify({
   allow_tools: [], deny_tools: [], daily_limit: "500.00", approval_threshold: "100.00",
 }, null, 2);
 
-export default function PolicyEditor({ session, agent, agentBusy }) {
+export default function PolicyEditor({ session, agent, agentBusy, onPublished }) {
   const [policies, setPolicies] = useState([]);
   const [rules, setRules] = useState(starterRules);
   const [version, setVersion] = useState("");
@@ -77,6 +77,7 @@ export default function PolicyEditor({ session, agent, agentBusy }) {
         setRules(JSON.stringify(published.rules, null, 2));
         setVersion("");
         setNotice(`Policy ${published.version} published.`);
+        onPublished();
         const page = await gatewayRequest(session, path, { query: { limit: pageSize + 1 } });
         setPolicies(page.slice(0, pageSize));
         setHasMore(page.length > pageSize);
