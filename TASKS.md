@@ -54,7 +54,7 @@
 
 ## Phase 7 — Execution and Audit Reliability
 
-- [ ] Add independently stored, signed audit checkpoints and checkpoint verification.
+- [x] Add independently stored, signed audit checkpoints and checkpoint verification.
 - [ ] Add durable execution intents, downstream idempotency, persistent budget reservations, ambiguous outcome reconciliation, and crash recovery.
 
 ## Phase 8 — AI Ecosystem Integrations

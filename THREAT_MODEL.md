@@ -17,6 +17,7 @@
 3. **Gateway to downstream tools**: Credentials and side-effecting implementations are isolated behind the gateway.
 4. **Reviewers to approvals**: Approval is bound to exact identity, action, parameters, resource, policy version, and expiration.
 5. **Application to audit storage**: Records are append-oriented and chained with SHA-256 hashes.
+6. **Audit database to checkpoint storage**: An operator signs a verified chain head with a separately held Ed25519 key and retains the signed checkpoint outside the audit database.
 
 ## Phase 1 enforcement design
 
@@ -64,9 +65,11 @@ The synthetic refund task verifier requires an organization admin token. It reso
 | Approval replay | Single-use, expiring approvals bound to action fingerprint |
 | TOCTOU | Revalidate approval and policy context immediately before dispatch |
 | Overspending | Per-agent daily and optional monthly spending and remaining order value checked in the same transaction as the synthetic ledger. Monthly budgets use successful tenant-scoped refunds and reset at UTC month boundaries. |
-| Audit tampering | SHA-256 chain and independent chain verification |
+| Audit tampering | SHA-256 chain and independently stored signed checkpoints |
 | Tenant access | Tenant-scoped agent, tool, policy, and audit lookups |
 
 ## Limitations
 
-Hash chaining detects application-level tampering. A privileged storage administrator can still rewrite or truncate the chain. Stronger non-repudiation requires external checkpointing and independently controlled storage. The backend supports SQLite and PostgreSQL and dispatches synthetic tools. A production deployment also requires hardened secret storage, network isolation, independent infrastructure controls, and validation of the boundary around external tools. Real external side effects require downstream idempotency and reconciliation.
+Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.
+
+The backend supports SQLite and PostgreSQL and dispatches synthetic tools. A production deployment also requires hardened secret storage, network isolation, independent infrastructure controls, and validation of the boundary around external tools. Real external side effects require downstream idempotency and reconciliation.

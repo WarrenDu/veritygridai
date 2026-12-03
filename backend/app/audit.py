@@ -1,9 +1,23 @@
 import hashlib
 import json
+from contextlib import closing
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import AuditRecord
+
+
+GENESIS_HASH = "0" * 64
+
+
+def _record_digest(organization_id: str, sequence: int, payload: dict, previous_hash: str) -> str:
+    canonical = json.dumps(
+        {"sequence": sequence, "organization_id": organization_id, "payload": payload, "previous_hash": previous_hash},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def append_audit(
@@ -18,13 +32,8 @@ def append_audit(
         .first()
     )
     sequence = 1 if last is None else last.sequence + 1
-    previous_hash = "0" * 64 if last is None else last.record_hash
-    canonical = json.dumps(
-        {"sequence": sequence, "organization_id": organization_id, "payload": payload, "previous_hash": previous_hash},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-    record_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    previous_hash = GENESIS_HASH if last is None else last.record_hash
+    record_hash = _record_digest(organization_id, sequence, payload, previous_hash)
     record = AuditRecord(
         organization_id=organization_id,
         sequence=sequence,
@@ -38,28 +47,24 @@ def append_audit(
 
 
 def verify_audit_chain(db: Session, organization_id: str) -> bool:
-    records = (
-        db.query(AuditRecord)
-        .filter(AuditRecord.organization_id == organization_id)
-        .order_by(AuditRecord.sequence.asc())
-        .all()
+    return verified_audit_head(db, organization_id) is not None
+
+
+def verified_audit_head(
+    db: Session, organization_id: str, *, through_sequence: int | None = None,
+) -> tuple[int, str] | None:
+    """Return the verified sequence and hash, or None for an invalid chain."""
+    query = select(AuditRecord.sequence, AuditRecord.payload, AuditRecord.previous_hash, AuditRecord.record_hash).where(
+        AuditRecord.organization_id == organization_id,
     )
-    previous = "0" * 64
-    for sequence, record in enumerate(records, start=1):
-        if record.sequence != sequence:
-            return False
-        canonical = json.dumps(
-            {
-                "sequence": record.sequence,
-                "organization_id": record.organization_id,
-                "payload": record.payload,
-                "previous_hash": previous,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        if record.previous_hash != previous or record.record_hash != expected:
-            return False
-        previous = record.record_hash
-    return True
+    if through_sequence is not None:
+        query = query.where(AuditRecord.sequence <= through_sequence)
+    sequence, previous = 0, GENESIS_HASH
+    with closing(db.execute(query.order_by(AuditRecord.sequence).execution_options(yield_per=500))) as records:
+        for record in records:
+            sequence += 1
+            expected = _record_digest(organization_id, sequence, record.payload, previous)
+            if record.sequence != sequence or record.previous_hash != previous or record.record_hash != expected:
+                return None
+            previous = record.record_hash
+    return sequence, previous
