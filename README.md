@@ -286,7 +286,16 @@ Before contacting an adapter, the gateway commits a reservation and a stable ope
 
 An ambiguous result returns `PENDING`. Retry the exact request with the original idempotency key to look up the outcome. A lookup that returns no terminal result leaves the reservation open. It never triggers another submission. A confirmed success converts the reservation to ledger spending, and a confirmed failure releases the hold. The budget panel includes unresolved holds in remaining budget and shows them separately from posted spending.
 
-A pause blocks new reservations. Requests admitted before the pause may already be in flight, and the gateway can still reconcile them while paused. A crash after reserving but before submitting can leave a hold without a downstream result. That case requires a recovery workflow that can establish whether sending is safe. Run the simulated adapter tests with `python -m pytest -q tests/test_refund_gateway.py -k downstream` from `backend`.
+A pause blocks new reservations. Requests admitted before the pause may already be in flight, and the gateway can still reconcile them while paused.
+
+### Recover an unresolved refund hold
+
+Use an organization admin bearer token and pass `?organization_id=<organization>` on each request. List open holds with `GET /api/v1/refund-holds`. The list supports `limit` and `offset`.
+
+1. Send `POST /api/v1/refund-holds/{operation_id}/reconcile` with a JSON body such as `{"reason":"Check outcome after adapter timeout"}`. This only looks up the existing operation and works while execution is paused. If the adapter confirms a matching terminal outcome, the gateway posts the execution and removes the hold. An unknown outcome returns `PENDING` and keeps the reservation.
+2. For a hold that may have been interrupted before submission, send `POST /api/v1/refund-holds/{operation_id}/replay` with an operator reason. Replay sends the original order and amount under the original operation ID. It requires execution to be active and the original adapter to explicitly set `supports_recovery_replay = True`. Enable that capability only if the adapter deduplicates concurrent and repeated submissions for the entire lifetime of a hold, including across restarts. An adapter whose idempotency keys may expire while a hold is open must leave replay disabled.
+
+The audit records the operator, operation ID, action, and reason for each admitted recovery request. Once a hold is resolved, recovery requests for that ID return `404`, and the original agent's exact retry returns the recorded execution. Run the simulated adapter tests with `python -m pytest -q tests/test_refund_gateway.py -k downstream` from `backend`.
 
 ## Signed audit checkpoints
 

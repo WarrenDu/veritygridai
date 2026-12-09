@@ -18,6 +18,10 @@ class DownstreamOutcome:
 
 
 class RefundAdapter(Protocol):
+    """Adapters may set supports_recovery_replay = True if submit deduplicates
+    concurrent and repeated operation IDs for the full lifetime of any hold.
+    """
+
     # Keep this ID stable across restarts and distinct for each downstream account.
     adapter_id: str
 

@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Literal
 
 import bcrypt
 from sqlalchemy import select
@@ -230,6 +231,41 @@ class Gateway:
 
         return self._resolve_downstream(result)
 
+    def recover_downstream_refund(
+        self, organization_id: str, operation_id: str, action: Literal["reconcile", "replay"],
+        operator_id: str, reason: str,
+    ) -> dict | None:
+        with write_transaction(self.db):
+            reservation = self.db.scalar(select(DownstreamRefund).filter_by(
+                organization_id=organization_id, id=operation_id,
+            ))
+            if reservation is None:
+                return None
+            intent = self.db.get(ExecutionIntent, (organization_id, reservation.idempotency_key))
+            if intent is None or intent.execution_id is not None or intent.agent_id != reservation.agent_id:
+                return self._execution_blocked("EXECUTION_INTENT_UNAVAILABLE")
+            if action == "replay":
+                control = read_organization_control(self.db, organization_id)
+                if control is None:
+                    return self._execution_blocked("ORGANIZATION_CONTROL_UNAVAILABLE")
+                if control.execution_paused:
+                    return self._execution_blocked("ORGANIZATION_PAUSED")
+                if (
+                    self.downstream is None
+                    or self.downstream.adapter_id != reservation.adapter_id
+                    or getattr(self.downstream, "supports_recovery_replay", False) is not True
+                ):
+                    return self._execution_blocked("DOWNSTREAM_REPLAY_UNAVAILABLE")
+            attempt = self._downstream_attempt(intent, reservation, submit=action == "replay")
+            append_audit(self.db, organization_id, {
+                "event": "downstream_refund_recovery_requested",
+                "operation_id": operation_id,
+                "action": action,
+                "reason": reason,
+            }, operator_id=operator_id)
+
+        return self._resolve_downstream(attempt, operator_id=operator_id)
+
     @staticmethod
     def _execution_blocked(reason: str) -> dict:
         return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": [reason]}
@@ -369,7 +405,7 @@ class Gateway:
             order_id=reservation.order_id, amount=Decimal(reservation.amount), submit=submit,
         )
 
-    def _resolve_downstream(self, attempt: DownstreamAttempt) -> dict:
+    def _resolve_downstream(self, attempt: DownstreamAttempt, *, operator_id: str | None = None) -> dict:
         pending = {
             "execution_status": "PENDING", "decision": "ALLOW", "reason_codes": ["DOWNSTREAM_OUTCOME_UNKNOWN"],
         }
@@ -403,7 +439,7 @@ class Gateway:
                 result["reason"] = outcome.reason or "DOWNSTREAM_FAILED"
             posted = self._record_execution(
                 intent, "issue_refund", result, reservation.reserved_at, reservation.decision_id,
-                operation_id=reservation.id,
+                operation_id=reservation.id, operator_id=operator_id,
             )
             self.db.delete(reservation)
             return posted
@@ -415,7 +451,7 @@ class Gateway:
 
     def _record_execution(
         self, intent: ExecutionIntent, tool_name: str, result: dict, executed_at: datetime,
-        decision_id: str, *, operation_id: str | None = None,
+        decision_id: str, *, operation_id: str | None = None, operator_id: str | None = None,
     ) -> dict:
         status = "SUCCEEDED" if result["status"] == "SUCCEEDED" else "FAILED"
         record = ExecutionRecord(
@@ -436,6 +472,7 @@ class Gateway:
             "status": status,
             "decision_id": decision_id,
             **({"operation_id": operation_id} if operation_id else {}),
+            **({"operator_id": operator_id} if operator_id else {}),
         })
         return {"execution_status": status, "decision": "ALLOW", "execution_id": record.id, "execution": result}
 

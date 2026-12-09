@@ -57,7 +57,7 @@
 - [x] Add independently stored, signed audit checkpoints and checkpoint verification.
 - [x] Commit durable execution intents before synthetic dispatch and preserve exact retries across rollback or restart.
 - [x] Reserve budget before downstream submission and reconcile ambiguous refund outcomes by stable operation ID on exact retries.
-- [ ] Add operator recovery for unresolved downstream holds, including crashes before initial submission.
+- [x] Add operator recovery for unresolved downstream holds, including crashes before initial submission.
 
 ## Phase 8 — AI Ecosystem Integrations
 
