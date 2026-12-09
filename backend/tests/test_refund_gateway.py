@@ -478,6 +478,7 @@ def test_concurrent_exact_retries_complete_one_intent(monkeypatch):
 
 class SimulatedDownstreamRefunds:
     adapter_id = "simulated-downstream"
+    supports_recovery_replay = True
 
     def __init__(self, path, *, lose_response=False, defer=False):
         self.path = path
@@ -627,7 +628,7 @@ def test_downstream_reconciliation_survives_local_audit_rollback(monkeypatch, tm
         assert len(adapter.submissions) == 1
 
 
-def test_downstream_crash_before_submission_remains_unresolved_on_retry(monkeypatch, tmp_path):
+def test_operator_recovers_downstream_crash_before_submission(monkeypatch, tmp_path):
     from app.gateway import Gateway
     from app.models import DownstreamRefund
 
@@ -647,6 +648,62 @@ def test_downstream_crash_before_submission_remains_unresolved_on_retry(monkeypa
         assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
         assert adapter.lookups == [operation_id]
         assert adapter.submissions == []
+
+        holds = "/api/v1/refund-holds"
+        org_query = "?organization_id=demo-org"
+        action_url = f"{holds}/{operation_id}"
+        reason = {"reason": "Recover interrupted dispatch"}
+        assert api.get(holds + org_query, headers=REVIEWER).status_code == 401
+        assert api.post(f"{action_url}/replay{org_query}", headers=REVIEWER, json=reason).status_code == 401
+        assert api.post(f"{action_url}/replay?organization_id=other-org", headers=ADMIN, json=reason).status_code == 401
+        assert api.get(holds + org_query, headers=ADMIN).json()[0]["operation_id"] == operation_id
+        response = api.post(f"{action_url}/reconcile{org_query}", headers=ADMIN, json=reason)
+        assert response.json()["execution_status"] == "PENDING"
+        assert adapter.submissions == []
+
+        change_pause(api, "pause")
+        response = api.post(f"{action_url}/replay{org_query}", headers=ADMIN, json=reason)
+        assert response.status_code == 409
+        assert response.json()["detail"] == "ORGANIZATION_PAUSED"
+        change_pause(api, "resume")
+        with monkeypatch.context() as patch:
+            patch.setattr(adapter, "supports_recovery_replay", False)
+            response = api.post(f"{action_url}/replay{org_query}", headers=ADMIN, json=reason)
+            assert response.status_code == 409
+            assert response.json()["detail"] == "DOWNSTREAM_REPLAY_UNAVAILABLE"
+        assert adapter.submissions == []
+
+        posted = api.post(f"{action_url}/replay{org_query}", headers=ADMIN, json=reason).json()
+        assert posted["execution_status"] == "SUCCEEDED"
+        assert api.get(holds + org_query, headers=ADMIN).json() == []
+        assert api.post("/api/v1/execute", json=refund_payload()).json() == posted
+        assert api.post(f"{action_url}/replay{org_query}", headers=ADMIN, json=reason).status_code == 404
+        assert adapter.submissions == [operation_id]
+        audit = api.get(f"/api/v1/audit/records{org_query}", headers=ADMIN).json()
+        events = [record["payload"] for record in audit if record["payload"].get("operation_id") == operation_id]
+        assert [event["event"] for event in events] == [
+            "downstream_refund_reserved", "downstream_refund_recovery_requested",
+            "downstream_refund_recovery_requested", "tool_executed",
+        ]
+        assert [event["action"] for event in events[1:3]] == ["reconcile", "replay"]
+        assert all(event["reason"] == reason["reason"] for event in events[1:3])
+        assert all(event["operator_id"] == "demo-admin" for event in events[1:])
+
+
+def test_operator_reconciles_downstream_refund_while_paused(monkeypatch, tmp_path):
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db", lose_response=True)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        operation_id, = adapter.submissions
+        change_pause(api, "pause")
+        posted = api.post(
+            f"/api/v1/refund-holds/{operation_id}/reconcile?organization_id=demo-org",
+            headers=ADMIN, json={"reason": "Check the provider after a timeout"},
+        ).json()
+        assert posted["execution_status"] == "SUCCEEDED"
+        assert adapter.submissions == [operation_id]
+        assert api.post("/api/v1/execute", json=refund_payload()).json() == posted
 
 
 def test_idempotency_key_cannot_return_another_action():

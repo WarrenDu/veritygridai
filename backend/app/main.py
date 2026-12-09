@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 import bcrypt
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -32,7 +33,7 @@ from .models import (
 )
 from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
 from .operators import bearer, deployment_operators, require_operator
-from .management import router as management_router
+from .management import Auth, OperatorReason, ReadDB, router as management_router
 from .rate_limit import RateLimiter
 
 _environment = SyntheticRefundEnvironment()
@@ -200,6 +201,22 @@ def verification_playground() -> FileResponse:
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok", "service": "veritygrid-backend"}
+
+
+@app.post("/api/v1/refund-holds/{operation_id}/{action}")
+def recover_refund_hold(
+    operation_id: str, action: Literal["reconcile", "replay"], organization_id: str,
+    payload: OperatorReason, request: Request, auth: Auth, db: ReadDB,
+) -> dict:
+    operator_id = require_operator(organization_id, "ADMIN", auth) or "demo-admin"
+    result = agent_gateway(request, db).recover_downstream_refund(
+        organization_id, operation_id, action, operator_id, payload.reason,
+    )
+    if result is None:
+        raise HTTPException(404, "Refund hold not found")
+    if result["execution_status"] == "BLOCKED":
+        raise HTTPException(409, result["reason_codes"][0])
+    return result
 
 
 @app.post("/api/v1/agents")

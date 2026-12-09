@@ -85,7 +85,7 @@ class ReviewComment(BaseModel):
     comment: str | None = Field(default=None, max_length=1000)
 
 
-class EmergencyControlChange(BaseModel):
+class OperatorReason(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=1000)]
 
@@ -95,6 +95,10 @@ class EmergencyControlChange(BaseModel):
         if "\x00" in value:
             raise ValueError("Reason cannot contain a null character")
         return value
+
+
+class EmergencyControlChange(OperatorReason):
+    pass
 
 
 class OrganizationControlResponse(BaseModel):
@@ -110,6 +114,26 @@ class OrganizationControlResponse(BaseModel):
     @classmethod
     def normalize_timestamp(cls, value: datetime) -> datetime:
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+@router.get("/refund-holds")
+def list_refund_holds(
+    organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0,
+) -> list[dict]:
+    require_operator(organization_id, "ADMIN", auth)
+    holds = db.scalars(
+        select(DownstreamRefund).filter_by(organization_id=organization_id)
+        .order_by(DownstreamRefund.reserved_at, DownstreamRefund.id).offset(offset).limit(limit)
+    )
+    return [{
+        "operation_id": hold.id,
+        "agent_id": hold.agent_id,
+        "adapter_id": hold.adapter_id,
+        "order_id": hold.order_id,
+        "amount": hold.amount,
+        "decision_id": hold.decision_id,
+        "reserved_at": hold.reserved_at.replace(tzinfo=timezone.utc),
+    } for hold in holds]
 
 
 def require_control(db: Session, organization_id: str) -> OrganizationControl:
