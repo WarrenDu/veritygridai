@@ -61,5 +61,6 @@
 
 ## Phase 8 — AI Ecosystem Integrations
 
-- [ ] Build an MCP gateway and OpenAI, Anthropic, and local model adapters.
+- [x] Build a local MCP gateway for synthetic refund verification and protected execution.
+- [ ] Build OpenAI, Anthropic, and local model adapters.
 - [ ] Build external tool adapters. Gate real side effects on downstream reliability and reconciliation.

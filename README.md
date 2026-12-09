@@ -297,6 +297,20 @@ Use an organization admin bearer token and pass `?organization_id=<organization>
 
 The audit records the operator, operation ID, action, and reason for each admitted recovery request. Once a hold is resolved, recovery requests for that ID return `404`, and the original agent's exact retry returns the recorded execution. Run the simulated adapter tests with `python -m pytest -q tests/test_refund_gateway.py -k downstream` from `backend`.
 
+## Local MCP gateway
+
+From the repository root, install the Python SDK with `python -m pip install "./sdk/python[mcp]"`. Start the VerityGrid backend, then configure a local MCP client to launch `python -m veritygrid.mcp_gateway` over stdio. Set these environment variables for the MCP process.
+
+| Variable | Value |
+| --- | --- |
+| `VERITYGRID_BASE_URL` | Backend URL, defaults to `http://localhost:8000` |
+| `VERITYGRID_ORGANIZATION_ID` | Organization that owns the agent |
+| `VERITYGRID_AGENT_ID` | Registered agent ID |
+| `VERITYGRID_AGENT_KEY` | Agent credential, supplied through the MCP client's secret environment |
+| `VERITYGRID_SESSION_ID` | Stable session ID for the operation, including approval and retries |
+
+`verify_refund` evaluates policy without opening an approval. `execute_refund` submits through the backend's normal policy, approval, and idempotency checks. Pass the amount as a decimal string. For an exact retry, reuse the order, amount, and idempotency key. When execution requests approval, have an operator review the request through the existing approval workflow, then retry with the approved ID. The MCP process uses its configured agent identity for both tools.
+
 ## Signed audit checkpoints
 
 An operator can save a signed copy of an organization's audit chain head and later compare the database with that independent record. The checkpoint contains the organization ID, record sequence, record hash, and signing time. It uses an Ed25519 signature and contains no audit payloads.
