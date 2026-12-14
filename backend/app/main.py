@@ -221,6 +221,22 @@ def recover_refund_hold(
     return result
 
 
+@app.post("/api/v1/refund-executions/{execution_id}/reconcile")
+def reconcile_posted_refund(
+    execution_id: str, organization_id: str, payload: OperatorReason,
+    request: Request, auth: Auth, db: ReadDB,
+) -> dict:
+    operator_id = require_operator(organization_id, "ADMIN", auth) or "demo-admin"
+    result = agent_gateway(request, db).reconcile_posted_refund(
+        organization_id, execution_id, operator_id, payload.reason,
+    )
+    if result is None:
+        raise HTTPException(404, "Refund receipt not found")
+    if result["execution_status"] == "BLOCKED":
+        raise HTTPException(409, result["reason_codes"][0])
+    return result
+
+
 @app.post("/api/v1/agents")
 def register_agent(
     payload: AgentCreate, auth: HTTPAuthorizationCredentials | None = Depends(bearer),

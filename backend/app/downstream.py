@@ -15,6 +15,7 @@ class DownstreamOutcome:
     order_id: str
     amount: Decimal
     reason: str | None = None
+    receipt_id: str | None = None
 
 
 class RefundAdapter(Protocol):

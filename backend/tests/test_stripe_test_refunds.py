@@ -125,6 +125,66 @@ def test_ambiguous_or_incomplete_scan_cannot_settle(stripe):
         assert adapter.lookup("operation", "demo-org") is None
 
 
+def test_receipt_lookup_rejects_cross_binding_and_uses_only_get(stripe):
+    adapter, requests, replies = stripe
+    assert adapter.lookup_receipt("operation", "other", "re_fixture") is None
+    assert not requests
+    for changes in ({"id": "re_other"}, {"charge": "ch_other"}, {"metadata": {}}, {"status": "pending"}):
+        replies.extend([CHARGE, {**REFUND, **changes}])
+        assert adapter.lookup_receipt("operation", "demo-org", "re_fixture") is None
+    replies.extend([CHARGE, {**REFUND, "status": "failed"}])
+    outcome = adapter.lookup_receipt("operation", "demo-org", "re_fixture")
+    assert outcome.receipt_id == "re_fixture" and outcome.status == "FAILED"
+    assert all(method == "GET" and path in ("charges/ch_fixture", "refunds/re_fixture")
+               for method, path, *_ in requests)
+
+
+def test_delayed_failure_probe_requires_original_one_cent_receipt(stripe):
+    adapter, requests, replies = stripe
+    fixture = {**CHARGE, "payment_method_details": {"type": "card", "card": {"brand": "visa", "last4": "5126"}}}
+    original = {}
+
+    def create(headers, options):
+        assert options["data"]["amount"] == "1"
+        original.update({**REFUND, "amount": 1, "metadata": {"veritygrid_operation": headers["Idempotency-Key"]}})
+        return original
+
+    replies.extend([CHARGE])
+    with pytest.raises(DownstreamUnavailable, match="5126"):
+        adapter.submit_failure_probe()
+    replies.extend([fixture, page(), create])
+    receipt = adapter.submit_failure_probe()
+    assert receipt == "re_fixture"
+    for changes in ({}, {"status": "failed", "amount": 2}, {"status": "failed", "id": "re_other"}):
+        replies.extend([fixture, {**original, **changes}])
+        with pytest.raises(DownstreamUnavailable, match="No matching"):
+            adapter.check_failure_probe(receipt)
+    replies.extend([fixture, {**original, "status": "failed"}])
+    adapter.check_failure_probe(receipt)
+    assert sum(method == "POST" for method, *_ in requests) == 1
+
+
+def test_aged_refund_check_requires_provider_timestamp_and_never_posts(stripe, monkeypatch):
+    from uuid import NAMESPACE_URL, uuid5
+    import app.stripe_test_refunds as stripe_module
+
+    adapter, requests, replies = stripe
+    operation = str(uuid5(NAMESPACE_URL, "veritygrid/stripe-probe/ch_fixture"))
+    charged = {**CHARGE, "amount_refunded": 1}
+    refund = {**REFUND, "amount": 1, "metadata": {"veritygrid_operation": operation}}
+    now = 1800000000
+    monkeypatch.setattr(stripe_module.time, "time", lambda: now)
+    with pytest.raises(ValueError, match="read-only"):
+        adapter.check_contract(submit=True, require_aged=True)
+    for timestamp in (None, now - 86399, now + 1):
+        replies.extend([charged, page({**refund, "created": timestamp}), charged])
+        with pytest.raises(DownstreamUnavailable, match="24 hours"):
+            adapter.check_contract(submit=False, require_aged=True)
+    replies.extend([charged, page({**refund, "created": now - 86400}), charged])
+    adapter.check_contract(submit=False, require_aged=True)
+    assert all(method == "GET" for method, *_ in requests)
+
+
 def test_contract_probe_checks_one_cent_and_can_reconcile_without_post(stripe):
     adapter, requests, replies = stripe
     created = []

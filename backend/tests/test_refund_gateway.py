@@ -532,7 +532,10 @@ class SimulatedDownstreamRefunds:
 
 
 def test_stripe_test_refund_only_reconciles_by_lookup_after_timeout(monkeypatch):
+    from datetime import timedelta
+
     import httpx
+    from app.models import DownstreamRefund, utcnow
     from app.stripe_test_refunds import StripeTestRefundAdapter
 
     submissions = []
@@ -563,6 +566,9 @@ def test_stripe_test_refund_only_reconciles_by_lookup_after_timeout(monkeypatch)
             return api.post("/api/v1/execute", json=refund_payload()).json()
 
         assert execute()["execution_status"] == "PENDING"
+        # Simulate a hold older than Stripe's guaranteed key retention.
+        with db.SessionLocal.begin() as session:
+            session.query(DownstreamRefund).one().reserved_at = utcnow() - timedelta(hours=48)
         hold, = api.get(holds + org, headers=ADMIN).json()
         operation = hold["operation_id"]
         replay = api.post(f"{holds}/{operation}/replay{org}", headers=ADMIN, json={"reason": "Check replay"})
@@ -584,6 +590,133 @@ def test_stripe_test_refund_only_reconciles_by_lookup_after_timeout(monkeypatch)
         assert submissions == [operation]
         assert api.get(holds + org, headers=ADMIN).json() == []
         assert api.get("/api/v1/audit/verify" + org, headers=ADMIN).json()["valid"]
+
+
+def test_posted_stripe_refund_late_failure_is_atomic_and_never_replayed(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+    from threading import Event
+
+    import httpx
+    import app.gateway as gateway_module
+    from app.models import ExecutionRecord
+    from app.stripe_test_refunds import StripeTestRefundAdapter
+
+    requests = []
+    receipt = {
+        "id": "re_original", "object": "refund", "charge": "ch_fixture", "amount": 5000,
+        "currency": "usd", "status": "succeeded",
+    }
+
+    def stripe(method, url, *, headers, **options):
+        requests.append((method, url))
+        if url.endswith("/charges/ch_fixture"):
+            assert method == "GET"
+            return httpx.Response(200, json={
+                "id": "ch_fixture", "object": "charge", "currency": "usd", "livemode": False,
+                "paid": True, "captured": True, "status": "succeeded", "amount_refunded": 0,
+                "payment_method_details": {"type": "card", "card": {"brand": "visa", "last4": "4242"}},
+            })
+        if method == "POST":
+            assert url.endswith("/refunds")
+            receipt["metadata"] = {"veritygrid_operation": headers["Idempotency-Key"]}
+        else:
+            assert method == "GET" and url.endswith("/refunds/re_original")
+            assert "Idempotency-Key" not in headers
+        return httpx.Response(200, json=receipt)
+
+    monkeypatch.setattr(httpx, "request", stripe)
+    adapter = StripeTestRefundAdapter("sk_test_fixture", "ch_fixture")
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    tenant = "?organization_id=demo-org"
+    with client() as api:
+        action = refund_payload()
+        posted = api.post("/api/v1/execute", json=action).json()
+        assert posted["execution_status"] == "SUCCEEDED" and "re_original" not in str(posted)
+        execution_id = posted["execution_id"]
+
+    # Re-open the application to prove the binding survives a new session.
+    with client() as api:
+        path = f"/api/v1/refund-executions/{execution_id}/reconcile"
+        reason = {"reason": "Check delayed refund failure"}
+
+        def reconcile():
+            response = api.post(path + tenant, headers=ADMIN, json=reason)
+            assert response.status_code == 200
+            return response.json()["reconciliation_status"]
+
+        def spending():
+            budget = api.get("/api/v1/agents/agent-permitted/budget" + tenant, headers=ADMIN).json()
+            return [Decimal(budget[period]["spent"]) for period in ("daily", "monthly")]
+
+        def verify():
+            return api.post("/api/v1/task-contracts/synthetic-refund/versions/1/verify" + tenant, headers=ADMIN, json={
+                "agent_id": action["agent_id"], "expected_outcome": action["parameters"],
+                "evidence_reference": {"execution_id": execution_id},
+            }).json()["reason_code"]
+
+        assert api.post(path + tenant, headers=REVIEWER, json=reason).status_code == 401
+        assert api.post(path + "?organization_id=other", headers=ADMIN, json=reason).status_code == 401
+        assert api.post(path + tenant, headers=ADMIN, json={**reason, "receipt_id": "other"}).status_code == 422
+        with monkeypatch.context() as patch:
+            patch.setattr(adapter, "adapter_id", "different-account")
+            assert api.post(path + tenant, headers=ADMIN, json=reason).status_code == 409
+        assert len(requests) == 2
+        assert reconcile() == "CONFIRMED"
+        assert verify() == "EVIDENCE_MATCHED"
+        change_pause(api, "pause")
+        receipt.update(status="failed", amount=4999)
+        assert reconcile() == "UNCONFIRMED"
+        receipt.update(amount=5000)
+
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("audit unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(gateway_module, "append_audit", fail_audit)
+            with pytest.raises(RuntimeError, match="audit unavailable"):
+                reconcile()
+        assert spending() == [50, 50]
+        assert api.post("/api/v1/execute", json=action).json() == posted
+        # Pause a successful lookup while a second operator posts the failure.
+        ready, release = Event(), Event()
+        lookup = adapter.lookup_receipt
+
+        def delayed_lookup(*args):
+            result = lookup(*args)
+            if result.status == "SUCCEEDED":
+                ready.set()
+                assert release.wait(timeout=10)
+            return result
+
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+            patch.setattr(adapter, "lookup_receipt", delayed_lookup)
+            receipt.update(status="succeeded")
+            stale = pool.submit(reconcile)
+            try:
+                assert ready.wait(timeout=10)
+                receipt.update(status="failed")
+                assert reconcile() == "CORRECTED"
+            finally:
+                release.set()
+            assert stale.result(timeout=10) == "ALREADY_FAILED"
+        assert spending() == [0, 0]
+        assert verify() == "EXECUTION_NOT_SUCCESSFUL"
+        count = len(requests)
+        assert reconcile() == "ALREADY_FAILED"
+        cached = api.post("/api/v1/execute", json=action).json()
+        assert cached["execution_id"] == execution_id and cached["execution_status"] == "FAILED"
+        assert cached["execution"]["reason"] == "STRIPE_FAILED"
+        assert len(requests) == count and sum(method == "POST" for method, _ in requests) == 1
+        with db.SessionLocal() as observer:
+            record = observer.query(ExecutionRecord).one()
+            assert record.result["original_tool_result"] == posted["execution"]
+            assert record.result["receipt"]["receipt_id"] == "re_original"
+        audit = api.get("/api/v1/audit/records" + tenant, headers=ADMIN).json()
+        checks = [row["payload"] for row in audit if row["payload"]["event"] == "refund_receipt_checked"]
+        assert [event["reconciliation_status"] for event in checks] == ["CONFIRMED", "UNCONFIRMED", "CORRECTED"]
+        assert checks[-1]["operator_id"] == "demo-admin" and checks[-1]["reason"] == reason["reason"]
+        assert api.get("/api/v1/audit/verify" + tenant, headers=ADMIN).json()["valid"]
 
 
 def test_sandbox_lost_response_reconciles_after_restart(monkeypatch, tmp_path):
@@ -627,6 +760,12 @@ def test_sandbox_lost_response_reconciles_after_restart(monkeypatch, tmp_path):
         assert posted["execution_status"] == "SUCCEEDED"
         assert api.post("/api/v1/execute", json=refund_payload()).json() == posted
         assert calls == [("PUT", calls[0][1]), ("GET", calls[0][1])]
+        check = api.post(
+            f"/api/v1/refund-executions/{posted['execution_id']}/reconcile?organization_id=demo-org",
+            headers=ADMIN, json={"reason": "Confirm the original sandbox receipt"},
+        )
+        assert check.json()["reconciliation_status"] == "CONFIRMED"
+        assert calls[2:] == [("GET", calls[0][1])]
         declined = refund_payload(idempotency_key="decline", parameters={"order_id": "ORDER-2000", "amount": "5.00"})
         failure = api.post("/api/v1/execute", json=declined).json()
         assert failure["execution_status"] == "FAILED"

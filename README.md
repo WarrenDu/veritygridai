@@ -274,7 +274,7 @@ The JSON report counts an `ALLOW` on any other expected decision as a false allo
 
 The gateway commits a tenant-scoped intent for an authenticated request before attempting a synthetic refund. The intent binds the idempotency key to the agent and a fingerprint of the action. After reacquiring the write lock, the gateway rechecks the credential, current policy, emergency controls, approval, and budget. It links the intent to the execution result in the same transaction that commits the refund ledger and audit record.
 
-If that second transaction fails, retry with the same idempotency key, session, tool, and parameters. An identical completed retry returns the original result. A different action cannot reuse a key with a pending intent or stored result. A normally blocked request releases its intent. If concurrent requests race with that release, the gateway can return `EXECUTION_INTENT_UNAVAILABLE` and the caller can retry the original request.
+If that second transaction fails, retry with the same idempotency key, session, tool, and parameters. An identical completed retry returns the stored execution ID and current result, including any confirmed late failure. A different action cannot reuse a key with a pending intent or stored result. A normally blocked request releases its intent. If concurrent requests race with that release, the gateway can return `EXECUTION_INTENT_UNAVAILABLE` and the caller can retry the original request.
 
 Revision `0003` creates the intent table. Apply the migration on PostgreSQL before starting the updated gateway. SQLite applies the upgrade at startup and preserves existing audit data, execution results, and emergency state. Upgrade all gateway replicas before relying on intent tracking. This flow applies to the synthetic refund tool, whose result is committed in the local ledger.
 
@@ -335,6 +335,32 @@ python -m app.stripe_test_refunds
 ```
 
 The adapter keeps operator replay disabled because [Stripe v1 idempotency keys can expire after 24 hours](https://docs.stripe.com/api/idempotent_requests). Missing, incomplete, ambiguous, or pending results leave the gateway hold open. A passing sandbox check covers immediate retries on this fixture only. [Stripe documents asynchronous failures](https://docs.stripe.com/testing#refunds) that can follow initial success. Live payments remain disabled.
+
+#### Check an older refund or a delayed failure
+
+Once the 4242 refund is at least 24 hours old, run `python -m app.stripe_test_refunds --check-aged` with the same charge configured. This uses only GET requests and checks the provider's creation timestamp against the local clock. A pass demonstrates lookup after 24 hours. It cannot establish whether Stripe has deleted a particular idempotency key.
+
+For a delayed failure, set `VERITYGRID_STRIPE_TEST_CHARGE` to a separate, fresh, captured USD charge made with Stripe's [asynchronous failure fixture](https://docs.stripe.com/testing#refunds) ending in 5126. **The first command creates one test refund.** Keep the printed refund ID. After a few minutes, use the second command with that ID.
+
+```powershell
+python -m app.stripe_test_refunds --submit-failure-cent
+python -m app.stripe_test_refunds --check-failure re_REPLACE_WITH_PRINTED_ID
+```
+
+The read-only check requires the same charge, refund ID, operation metadata, and one-cent amount with status `failed`. If the transition has not occurred, repeat only the check. If the submission response was lost, inspect the test charge in Stripe before taking further action. These commands run independently of the gateway ledger.
+
+### Recheck a posted refund
+
+An organization admin can recheck a completed refund when its execution has a stored provider receipt. Send `POST /api/v1/refund-executions/{execution_id}/reconcile?organization_id=<organization>` with an admin bearer token and a body such as `{"reason":"Investigate a delayed decline"}`. The gateway takes the receipt ID from the original execution. It never submits funds during this check and can check while execution is paused.
+
+| `reconciliation_status` | Effect |
+| --- | --- |
+| `CONFIRMED` | The provider still reports success. |
+| `UNCONFIRMED` | The receipt is unavailable, ambiguous, or mismatched. Existing spending stays posted. |
+| `CORRECTED` | A matching failure changes the existing execution to `FAILED`. Spending, remaining order value, and task verification reflect that change. The gateway preserves the original result and appends an audit event in the same transaction. |
+| `ALREADY_FAILED` | The execution already failed. A stale success cannot reverse that failure. |
+
+The route returns 404 for missing or out-of-scope receipts, including older executions without stored receipt IDs, and 409 if the original adapter is unavailable. The local HTTP sandbox supports rechecks. Stripe remains confined to standalone checks and injected tests. Use the hold workflow below for a pending operation without a posted execution.
 
 ### Recover an unresolved refund hold
 
