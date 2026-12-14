@@ -63,4 +63,5 @@
 
 - [x] Build a local MCP gateway for synthetic refund verification and protected execution.
 - [x] Build tool adapters for OpenAI Responses, Anthropic Messages, and local Ollama Chat models.
-- [ ] Build external tool adapters. Gate real side effects on downstream reliability and reconciliation.
+- [x] Add an external HTTP refund sandbox with a durable ledger, idempotent submission, and outcome lookup.
+- [ ] Validate a real provider's idempotency and reconciliation guarantees before enabling external side effects.

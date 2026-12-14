@@ -288,6 +288,29 @@ An ambiguous result returns `PENDING`. Retry the exact request with the original
 
 A pause blocks new reservations. Requests admitted before the pause may already be in flight, and the gateway can still reconcile them while paused.
 
+### Run the external refund sandbox locally
+
+The optional adapter sends authorized synthetic refunds to a separate process on `127.0.0.1:8765`. It uses a dedicated SQLite ledger and never contacts a payment provider. With both sandbox variables unset, the gateway continues to use its built-in simulator. Partial configuration or sandbox settings alongside deployment operator identities stop startup.
+
+Use two PowerShell windows on a trusted development machine. In each, start in `backend` with the backend installed and the same fresh 64-character hexadecimal token in `VERITYGRID_SANDBOX_TOKEN`. Generate the token once with a password manager or Python's `secrets.token_hex(32)`. Keep it out of agent environments. Use separate files for the gateway and sandbox databases.
+
+In the first window, start the service and note the printed ledger UUID.
+
+```powershell
+python -m app.refund_sandbox --database refund-sandbox.db
+```
+
+In the second window, configure the gateway with that UUID. Use a fresh demo gateway database for the first run. Set your demo admin token before startup if you want to test operator recovery.
+
+```powershell
+$env:VERITYGRID_SANDBOX_LEDGER_ID = Read-Host "Sandbox ledger UUID"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Use the Python SDK example above with `agent-permitted`. The first `50.00` refund for `ORDER-1024` should succeed. Try `5.00` for `ORDER-2000` with a new key to exercise a terminal `SANDBOX_DECLINED` failure. An exact retry of either completed action returns the original execution.
+
+To exercise recovery, stop the sandbox and submit a new eligible refund. The gateway returns `PENDING` and reserves the amount. Restart the sandbox with its original file and token. An exact agent retry only looks up the operation. If the sandbox never received it, an admin can replay it using the hold workflow below. Preserve both databases across restarts. A new sandbox file gets a different ledger ID and cannot resolve the old holds.
+
 ### Recover an unresolved refund hold
 
 Use an organization admin bearer token and pass `?organization_id=<organization>` on each request. List open holds with `GET /api/v1/refund-holds`. The list supports `limit` and `offset`.

@@ -35,12 +35,14 @@ from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
 from .operators import bearer, deployment_operators, require_operator
 from .management import Auth, OperatorReason, ReadDB, router as management_router
 from .rate_limit import RateLimiter
+from .sandbox_adapter import configured_sandbox
 
 _environment = SyntheticRefundEnvironment()
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    application.state.sandbox_refunds = configured_sandbox()
     startup()
     application.state.rate_limiter = None
     if not settings.redis_url:
@@ -59,7 +61,7 @@ def agent_gateway(request: Request, db: Session) -> Gateway:
     limiter = request.app.state.rate_limiter
     return Gateway(
         db, _environment, check_rate_limit=limiter.check if limiter is not None else None,
-        downstream=getattr(request.app.state, "downstream_refunds", None),
+        downstream=request.app.state.sandbox_refunds or getattr(request.app.state, "downstream_refunds", None),
     )
 
 
