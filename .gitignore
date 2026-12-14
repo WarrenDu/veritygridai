@@ -7,3 +7,4 @@ dashboard/.next/
 dashboard/AGENTS.md
 .env
 backend/veritygrid.db
+refund-sandbox.db*

@@ -66,6 +66,8 @@ def reset_demo_state(gateway_database, monkeypatch):
     monkeypatch.setattr(db, "SessionLocal", main_module.SessionLocal)
     monkeypatch.setattr(main_module, "_environment", SyntheticRefundEnvironment())
     monkeypatch.delenv("VERITYGRID_OPERATOR_IDENTITIES", raising=False)
+    monkeypatch.delenv("VERITYGRID_SANDBOX_TOKEN", raising=False)
+    monkeypatch.delenv("VERITYGRID_SANDBOX_LEDGER_ID", raising=False)
     monkeypatch.setenv("VERITYGRID_DEMO_REVIEWER_TOKEN", REVIEWER["Authorization"].split()[1])
     monkeypatch.setenv("VERITYGRID_DEMO_ADMIN_TOKEN", ADMIN["Authorization"].split()[1])
 
@@ -527,6 +529,57 @@ class SimulatedDownstreamRefunds:
         if self.lose_response:
             raise TimeoutError("Synthetic response lost after downstream commit")
         return self.lookup(operation_id, organization_id)
+
+
+def test_sandbox_lost_response_reconciles_after_restart(monkeypatch, tmp_path):
+    import httpx
+    from app.refund_sandbox import create_sandbox
+    from app.models import DownstreamRefund, ExecutionRecord
+
+    path = tmp_path / "sandbox.db"
+    token = "ad" * 32
+    sandbox = create_sandbox(path, token)
+    monkeypatch.setenv("VERITYGRID_SANDBOX_TOKEN", token)
+    monkeypatch.setenv("VERITYGRID_SANDBOX_LEDGER_ID", sandbox.state.ledger_id)
+    calls = []
+
+    def transport(method, url, *, headers, trust_env, follow_redirects, timeout, **options):
+        assert not trust_env and not follow_redirects and timeout > 0
+        assert url.startswith("http://127.0.0.1:8765/ledgers/")
+        assert headers == {"Authorization": f"Bearer {token}"}
+        if method == "PUT":
+            assert set(options["json"]) == {"organization_id", "order_id", "amount"}
+        calls.append((method, url))
+        response = service.request(method, url, headers=headers, **options)
+        assert response.status_code == 200
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("Receipt lost after commit")
+        return response
+
+    monkeypatch.setattr(httpx, "request", transport)
+    with TestClient(sandbox) as service, client() as api:
+        assert api.post("/api/v1/execute", json=refund_payload("unauthorized")).json()["decision"] == "BLOCK"
+        assert not calls
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        with db.SessionLocal() as observer:
+            hold = observer.query(DownstreamRefund).one()
+            assert hold.adapter_id == f"local-sandbox:{sandbox.state.ledger_id}"
+            assert calls[0][1].endswith(hold.id)
+            assert observer.query(ExecutionRecord).count() == 0
+
+    with TestClient(create_sandbox(path, token)) as service, client() as api:
+        posted = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert posted["execution_status"] == "SUCCEEDED"
+        assert api.post("/api/v1/execute", json=refund_payload()).json() == posted
+        assert calls == [("PUT", calls[0][1]), ("GET", calls[0][1])]
+        declined = refund_payload(idempotency_key="decline", parameters={"order_id": "ORDER-2000", "amount": "5.00"})
+        failure = api.post("/api/v1/execute", json=declined).json()
+        assert failure["execution_status"] == "FAILED"
+        assert failure["execution"]["reason"] == "SANDBOX_DECLINED"
+        with db.SessionLocal() as observer:
+            assert observer.query(DownstreamRefund).count() == 0
+            assert observer.query(ExecutionRecord).count() == 2
+        assert api.get("/api/v1/audit/verify?organization_id=demo-org", headers=ADMIN).json()["valid"]
 
 
 def test_downstream_timeout_reconciles_on_exact_retry_after_restart(monkeypatch, tmp_path):
