@@ -49,6 +49,14 @@ The opt-in HTTP refund sandbox is restricted to demo mode on a trusted host. The
 
 Loopback HTTP assumes the local listener and host are trusted. A process that takes over the port could capture the token or fabricate responses. Protect the token and ledger from agent access. Restoring a stale copy of the same ledger can discard deduplication records while preserving the ledger identity. This sandbox models synthetic outcomes only. Real payments require a separately authenticated provider and verified recovery guarantees.
 
+### Stripe test-mode boundary
+
+The Stripe adapter is confined to the standalone check and test injection. The public demo credentials cannot trigger a Stripe submission through the running application. Only server-side test keys and one configured test charge are accepted. The adapter requires a captured USD test Visa ending in 4242, sends the operation ID as the idempotency key and refund metadata, and disables redirects and environment proxies. Keep the test key out of agent and model environments.
+
+An exact gateway retry scans the configured charge's refunds by operation ID, without another submission. Incomplete scans, multiple matches, and nonterminal outcomes cannot settle a hold. The operator replay path is disabled because Stripe's idempotency window is shorter than the possible lifetime of a hold. If a submission never reached Stripe, lookup alone cannot resolve the hold.
+
+This demonstration assumes a dedicated sandbox with trusted operators. Stripe metadata can change, and an initially successful refund can fail later. Production use would require durable provider receipt IDs, authenticated event handling, reconciliation of late changes to spending and audit records, and a recovery policy for unresolved operations after key expiration.
+
 ## Task contract evidence
 
 The synthetic refund task verifier requires an organization admin token. It resolves the execution ID within that organization and the expected agent, then checks the stored tool, success status, order, and decimal amount. Out-of-scope records and unknown IDs return the same result, and the response exposes no raw record. The verifier trusts the existing gateway ledger. It does not prove that a matching historical refund was initiated by a particular task, or that a privileged database administrator left the ledger intact.
