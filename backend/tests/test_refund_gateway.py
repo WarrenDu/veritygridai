@@ -531,6 +531,61 @@ class SimulatedDownstreamRefunds:
         return self.lookup(operation_id, organization_id)
 
 
+def test_stripe_test_refund_only_reconciles_by_lookup_after_timeout(monkeypatch):
+    import httpx
+    from app.stripe_test_refunds import StripeTestRefundAdapter
+
+    submissions = []
+    receipts = []
+
+    def stripe(method, url, *, headers, **options):
+        if url.endswith("/charges/ch_fixture"):
+            assert method == "GET"
+            return httpx.Response(200, json={
+                "id": "ch_fixture", "object": "charge", "currency": "usd", "livemode": False,
+                "paid": True, "captured": True, "status": "succeeded", "amount_refunded": 0,
+                "payment_method_details": {"type": "card", "card": {"brand": "visa", "last4": "4242"}},
+            })
+        assert url == "https://api.stripe.com/v1/refunds"
+        if method == "POST":
+            submissions.append(headers["Idempotency-Key"])
+            raise httpx.ReadTimeout("Test refund response lost")
+        assert method == "GET" and "Idempotency-Key" not in headers
+        return httpx.Response(200, json={"object": "list", "has_more": False, "data": receipts})
+
+    monkeypatch.setattr(httpx, "request", stripe)
+    adapter = StripeTestRefundAdapter("sk_test_fixture", "ch_fixture")
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    holds = "/api/v1/refund-holds"
+    org = "?organization_id=demo-org"
+    with client() as api:
+        def execute():
+            return api.post("/api/v1/execute", json=refund_payload()).json()
+
+        assert execute()["execution_status"] == "PENDING"
+        hold, = api.get(holds + org, headers=ADMIN).json()
+        operation = hold["operation_id"]
+        replay = api.post(f"{holds}/{operation}/replay{org}", headers=ADMIN, json={"reason": "Check replay"})
+        assert replay.status_code == 409 and replay.json()["detail"] == "DOWNSTREAM_REPLAY_UNAVAILABLE"
+        assert execute()["execution_status"] == "PENDING"
+        receipt = {
+            "id": "re_fixture", "object": "refund", "amount": 5000, "charge": "ch_fixture",
+            "currency": "usd", "metadata": {"veritygrid_operation": operation}, "status": "succeeded",
+        }
+        for ambiguous in ([{**receipt, "status": "pending"}], [{**receipt, "amount": 4999}],
+                          [receipt, {**receipt, "id": "re_duplicate"}]):
+            receipts[:] = ambiguous
+            assert execute()["execution_status"] == "PENDING"
+            assert api.get(holds + org, headers=ADMIN).json() == [hold]
+        receipts[:] = [receipt]
+        posted = execute()
+        assert posted["execution_status"] == "SUCCEEDED"
+        assert execute() == posted
+        assert submissions == [operation]
+        assert api.get(holds + org, headers=ADMIN).json() == []
+        assert api.get("/api/v1/audit/verify" + org, headers=ADMIN).json()["valid"]
+
+
 def test_sandbox_lost_response_reconciles_after_restart(monkeypatch, tmp_path):
     import httpx
     from app.refund_sandbox import create_sandbox

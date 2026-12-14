@@ -311,6 +311,31 @@ Use the Python SDK example above with `agent-permitted`. The first `50.00` refun
 
 To exercise recovery, stop the sandbox and submit a new eligible refund. The gateway returns `PENDING` and reserves the amount. Restart the sandbox with its original file and token. An exact agent retry only looks up the operation. If the sandbox never received it, an admin can replay it using the hold workflow below. Preserve both databases across restarts. A new sandbox file gets a different ledger ID and cannot resolve the old holds.
 
+### Check Stripe test-mode refund behavior
+
+The Stripe check runs separately from the server. The HTTP gateway never enables Stripe from environment variables. Offline tests inject `StripeTestRefundAdapter` for the single fixture `demo-org` / `ORDER-1024`. From `backend`, run `python -m pytest -q tests/test_stripe_test_refunds.py tests/test_refund_gateway.py -k stripe`. These tests simulate Stripe responses and need no keys.
+
+To check the provider itself, use a dedicated [Stripe sandbox](https://docs.stripe.com/keys) and a fresh, captured USD payment made with Stripe's standard [Visa test card ending in 4242](https://docs.stripe.com/testing). Use a separate shell with the backend installed and supply these variables through your local secret manager.
+
+| Variable | Value |
+| --- | --- |
+| `VERITYGRID_STRIPE_TEST_KEY` | A test key with charge read and refund read/write access. Only `sk_test_` and `rk_test_` keys are accepted. |
+| `VERITYGRID_STRIPE_TEST_CHARGE` | The payment's `ch_` charge ID. Reserve that charge exclusively for this check. |
+
+Run the following once from `backend`. **This creates a test refund in Stripe.** It submits two identical one-cent refund requests with the same operation ID. The check requires the same refund ID from both requests, one matching refund in the [charge's refund list](https://docs.stripe.com/api/refunds/list), and exactly one cent refunded on the charge.
+
+```powershell
+python -m app.stripe_test_refunds --submit-test-cent
+```
+
+After a timeout or for later verification, use the read-only command with the same test charge. It looks up the operation and checks the amount. It cannot prove that Stripe returned the same ID to both submissions if either response was lost. Use a fresh charge for a new submission experiment.
+
+```powershell
+python -m app.stripe_test_refunds
+```
+
+The adapter keeps operator replay disabled because [Stripe v1 idempotency keys can expire after 24 hours](https://docs.stripe.com/api/idempotent_requests). Missing, incomplete, ambiguous, or pending results leave the gateway hold open. A passing sandbox check covers immediate retries on this fixture only. [Stripe documents asynchronous failures](https://docs.stripe.com/testing#refunds) that can follow initial success. Live payments remain disabled.
+
 ### Recover an unresolved refund hold
 
 Use an organization admin bearer token and pass `?organization_id=<organization>` on each request. List open holds with `GET /api/v1/refund-holds`. The list supports `limit` and `offset`.

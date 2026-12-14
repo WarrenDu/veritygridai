@@ -64,4 +64,6 @@
 - [x] Build a local MCP gateway for synthetic refund verification and protected execution.
 - [x] Build tool adapters for OpenAI Responses, Anthropic Messages, and local Ollama Chat models.
 - [x] Add an external HTTP refund sandbox with a durable ledger, idempotent submission, and outcome lookup.
-- [ ] Validate a real provider's idempotency and reconciliation guarantees before enabling external side effects.
+- [x] Add a Stripe test-mode refund adapter, offline gateway recovery tests, and an opt-in one-cent idempotency check.
+- [ ] Run the provider check against a dedicated Stripe sandbox and record the outcome.
+- [ ] Validate delayed refund failures and recovery beyond the provider's idempotency window before enabling real payments.
