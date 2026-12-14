@@ -3,6 +3,7 @@
 import argparse
 import os
 import re
+import time
 from decimal import Decimal
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
@@ -22,6 +23,7 @@ class _Refund(BaseModel):
     amount: int = Field(gt=0)
     status: str
     metadata: dict[str, str]
+    created: int | None = Field(default=None, gt=0)
 
 
 class _Page(BaseModel):
@@ -64,18 +66,18 @@ class StripeTestRefundAdapter:
             raise DownstreamUnavailable("Unexpected Stripe sandbox response")
         return data
 
-    def _check_charge(self) -> int:
+    def _check_charge(self, *, last4: Literal["4242", "5126"] = "4242") -> int:
         charge = self._request("GET", f"charges/{self._charge}")
         details = charge.get("payment_method_details")
         card = details.get("card") if isinstance(details, dict) and details.get("type") == "card" else None
-        # Exclude Stripe's asynchronous refund fixtures, including late failures.
+        # Only the standalone delayed-failure check may select the 5126 fixture.
         if (charge.get("object") != "charge" or charge.get("id") != self._charge
                 or charge.get("livemode") is not False or charge.get("currency") != "usd"
                 or charge.get("paid") is not True or charge.get("captured") is not True
                 or charge.get("status") != "succeeded" or not isinstance(card, dict)
-                or card.get("brand") != "visa" or card.get("last4") != "4242"
+                or card.get("brand") != "visa" or card.get("last4") != last4
                 or type(charge.get("amount_refunded")) is not int):
-            raise DownstreamUnavailable("Expected a captured USD Stripe test Visa charge ending in 4242")
+            raise DownstreamUnavailable(f"Expected a captured USD Stripe test Visa charge ending in {last4}")
         return charge["amount_refunded"]
 
     def _create(self, operation_id: str, cents: int) -> _Refund:
@@ -123,8 +125,8 @@ class StripeTestRefundAdapter:
             return None
         amount = Decimal(refund.amount) / 100
         if refund.status == "succeeded":
-            return DownstreamOutcome("SUCCEEDED", "ORDER-1024", amount)
-        return DownstreamOutcome("FAILED", "ORDER-1024", amount, f"STRIPE_{refund.status.upper()}")
+            return DownstreamOutcome("SUCCEEDED", "ORDER-1024", amount, receipt_id=refund.id)
+        return DownstreamOutcome("FAILED", "ORDER-1024", amount, f"STRIPE_{refund.status.upper()}", refund.id)
 
     def submit(
         self, operation_id: str, organization_id: str, order_id: str, amount: Decimal,
@@ -142,15 +144,54 @@ class StripeTestRefundAdapter:
         self._check_charge()
         return self._outcome(self._find(operation_id))
 
-    def check_contract(self, *, submit: bool) -> None:
+    def lookup_receipt(self, operation_id: str, organization_id: str, receipt_id: str) -> DownstreamOutcome | None:
+        """Recheck the original provider object without relying on the idempotency cache."""
+        if organization_id != "demo-org":
+            return None
+        self._check_charge()
+        return self._outcome(self._retrieve(operation_id, receipt_id))
+
+    def _retrieve(self, operation_id: str, receipt_id: str) -> _Refund | None:
+        if not re.fullmatch(r"re_[a-zA-Z0-9]+", receipt_id):
+            return None
+        try:
+            refund = _Refund.model_validate(self._request("GET", f"refunds/{receipt_id}"))
+        except ValidationError:
+            raise DownstreamUnavailable("Invalid Stripe receipt") from None
+        if (refund.id != receipt_id or refund.charge != self._charge
+                or refund.metadata.get("veritygrid_operation") != operation_id):
+            return None
+        return refund
+
+    def _require_unused_charge(self, refunded: int) -> None:
+        existing = self._page({"charge": self._charge, "limit": "1"})
+        if refunded != 0 or existing.data or existing.has_more:
+            raise DownstreamUnavailable("Use a fresh test charge or run the read-only lookup")
+
+    def submit_failure_probe(self) -> str:
+        self._require_unused_charge(self._check_charge(last4="5126"))
+        operation = str(uuid5(NAMESPACE_URL, f"veritygrid/stripe-failure/{self._charge}"))
+        refund = self._create(operation, 1)
+        if refund.status != "succeeded":
+            raise DownstreamUnavailable("The test refund did not initially succeed")
+        return refund.id
+
+    def check_failure_probe(self, receipt_id: str) -> None:
+        self._check_charge(last4="5126")
+        operation = str(uuid5(NAMESPACE_URL, f"veritygrid/stripe-failure/{self._charge}"))
+        refund = self._retrieve(operation, receipt_id)
+        if refund is None or refund.amount != 1 or refund.status != "failed":
+            raise DownstreamUnavailable("No matching late failure confirmed. Retry the read-only check later")
+
+    def check_contract(self, *, submit: bool, require_aged: bool = False) -> None:
         """Probe one dedicated test charge, or reconcile a prior probe using GET only."""
+        if submit and require_aged:
+            raise ValueError("The aged-refund check is read-only")
         operation = str(uuid5(NAMESPACE_URL, f"veritygrid/stripe-probe/{self._charge}"))
         refunded = self._check_charge()
         first = None
         if submit:
-            existing = self._page({"charge": self._charge, "limit": "1"})
-            if refunded != 0 or existing.data or existing.has_more:
-                raise DownstreamUnavailable("Use a fresh test charge or run the read-only lookup")
+            self._require_unused_charge(refunded)
             first = self._create(operation, 1)
             if first.status != "succeeded":
                 raise DownstreamUnavailable("Unexpected probe status. Use read-only lookup")
@@ -161,17 +202,30 @@ class StripeTestRefundAdapter:
         if (found is None or found.status != "succeeded" or found.amount != 1
                 or (first is not None and found.id != first.id) or self._check_charge() != 1):
             raise DownstreamUnavailable("Could not reconcile exactly one test cent")
+        if require_aged and (found.created is None or time.time() - found.created < 24 * 3600):
+            raise DownstreamUnavailable("The matching refund must be at least 24 hours old")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--submit-test-cent", action="store_true", help="Submit the same one-cent test refund twice")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--submit-test-cent", action="store_true", help="Submit the same one-cent test refund twice")
+    mode.add_argument("--check-aged", action="store_true", help="Look up a test refund at least 24 hours old")
+    mode.add_argument("--submit-failure-cent", action="store_true", help="Start a delayed failure on test Visa 5126")
+    mode.add_argument("--check-failure", metavar="REFUND_ID", help="Read the original delayed-failure receipt")
     args = parser.parse_args()
     try:
         adapter = StripeTestRefundAdapter(
             os.getenv("VERITYGRID_STRIPE_TEST_KEY", ""), os.getenv("VERITYGRID_STRIPE_TEST_CHARGE", ""),
         )
-        adapter.check_contract(submit=args.submit_test_cent)
+        if args.submit_failure_cent:
+            receipt_id = adapter.submit_failure_probe()
+            print(f"Initial test refund succeeded. Run --check-failure {receipt_id} in a few minutes.")
+        elif args.check_failure is not None:
+            adapter.check_failure_probe(args.check_failure)
+            print("The original one-cent test refund now reports failure.")
+        else:
+            adapter.check_contract(submit=args.submit_test_cent, require_aged=args.check_aged)
+            print("Idempotency and reconciliation passed." if args.submit_test_cent else "One test cent reconciled.")
     except (ValueError, DownstreamUnavailable) as error:
         raise SystemExit(str(error)) from None
-    print("One test cent reconciled." if not args.submit_test_cent else "Idempotency and reconciliation passed.")

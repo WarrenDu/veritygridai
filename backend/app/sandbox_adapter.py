@@ -67,6 +67,11 @@ class SandboxRefundAdapter:
     def lookup(self, operation_id: str, organization_id: str) -> DownstreamOutcome | None:
         return self._request("GET", operation_id, organization_id, params={"organization_id": organization_id})
 
+    def lookup_receipt(self, operation_id: str, organization_id: str, receipt_id: str) -> DownstreamOutcome | None:
+        if receipt_id != operation_id:
+            return None
+        return self.lookup(operation_id, organization_id)
+
     def _request(
         self, method: str, operation_id: str, organization_id: str, **options,
     ) -> DownstreamOutcome | None:
@@ -90,4 +95,5 @@ class SandboxRefundAdapter:
         return DownstreamOutcome(
             receipt.status, receipt.order_id, Decimal(receipt.amount),
             "SANDBOX_DECLINED" if receipt.status == "FAILED" else None,
+            receipt_id=receipt.operation_id,
         )

@@ -266,6 +266,61 @@ class Gateway:
 
         return self._resolve_downstream(attempt, operator_id=operator_id)
 
+    def reconcile_posted_refund(
+        self, organization_id: str, execution_id: str, operator_id: str, reason: str,
+    ) -> dict | None:
+        """Check a posted refund without ever submitting or reviving a failed execution."""
+        query = select(ExecutionRecord).filter_by(
+            id=execution_id, organization_id=organization_id, tool_name="issue_refund",
+        )
+        already_failed = {
+            "execution_id": execution_id, "execution_status": "FAILED", "reconciliation_status": "ALREADY_FAILED",
+        }
+        with self.db.begin():
+            record = self.db.scalar(query)
+            if record is None or not record.result.get("receipt"):
+                return None
+            if record.status == "FAILED":
+                return already_failed
+            receipt = record.result["receipt"]
+            original = record.result["tool_result"]
+            lookup = getattr(self.downstream, "lookup_receipt", None)
+            if (self.downstream is None or not callable(lookup) or self.downstream.adapter_id != receipt["adapter_id"]
+                    or record.status != "SUCCEEDED" or original["status"] != "SUCCEEDED"):
+                return self._execution_blocked("RECEIPT_LOOKUP_UNAVAILABLE")
+
+        # Network I/O must not hold the ledger lock. Re-read the binding under
+        # the write lock so a stale success cannot undo another worker's failure.
+        try:
+            outcome = lookup(receipt["operation_id"], organization_id, receipt["receipt_id"])
+        except (DownstreamUnavailable, TimeoutError):
+            outcome = None
+        self.db.expire_all()
+        with write_transaction(self.db):
+            record = self.db.scalar(query)
+            if record is None or record.result.get("receipt") != receipt:
+                return self._execution_blocked("RECEIPT_BINDING_CHANGED")
+            if record.status == "FAILED":
+                return already_failed
+            if record.status != "SUCCEEDED" or record.result.get("tool_result") != original:
+                return self._execution_blocked("RECEIPT_BINDING_CHANGED")
+            status = "UNCONFIRMED"
+            if (outcome is not None and outcome.receipt_id == receipt["receipt_id"]
+                    and outcome.order_id == original["order_id"] and outcome.amount == Decimal(original["amount"])):
+                if outcome.status == "SUCCEEDED":
+                    status = "CONFIRMED"
+                elif outcome.status == "FAILED":
+                    status = "CORRECTED"
+                    failed = {**original, "status": "FAILED", "reason": outcome.reason or "DOWNSTREAM_FAILED"}
+                    record.result = {**record.result, "original_tool_result": original, "tool_result": failed}
+                    record.status = "FAILED"
+            append_audit(self.db, organization_id, {
+                "event": "refund_receipt_checked", "execution_id": execution_id, **receipt,
+                "reason": reason, "reconciliation_status": status, "execution_status": record.status,
+                "order_id": original["order_id"], "amount": original["amount"],
+            }, operator_id=operator_id)
+            return {"execution_id": execution_id, "execution_status": record.status, "reconciliation_status": status}
+
     @staticmethod
     def _execution_blocked(reason: str) -> dict:
         return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": [reason]}
@@ -440,6 +495,10 @@ class Gateway:
             posted = self._record_execution(
                 intent, "issue_refund", result, reservation.reserved_at, reservation.decision_id,
                 operation_id=reservation.id, operator_id=operator_id,
+                receipt={
+                    "operation_id": reservation.id, "adapter_id": reservation.adapter_id,
+                    "receipt_id": outcome.receipt_id,
+                } if outcome.receipt_id else None,
             )
             self.db.delete(reservation)
             return posted
@@ -452,15 +511,19 @@ class Gateway:
     def _record_execution(
         self, intent: ExecutionIntent, tool_name: str, result: dict, executed_at: datetime,
         decision_id: str, *, operation_id: str | None = None, operator_id: str | None = None,
+        receipt: dict[str, str] | None = None,
     ) -> dict:
         status = "SUCCEEDED" if result["status"] == "SUCCEEDED" else "FAILED"
+        evidence = {"action_hash": intent.action_hash, "tool_result": result}
+        if receipt is not None:
+            evidence["receipt"] = receipt
         record = ExecutionRecord(
             organization_id=intent.organization_id,
             agent_id=intent.agent_id,
             tool_name=tool_name,
             idempotency_key=intent.idempotency_key,
             status=status,
-            result={"action_hash": intent.action_hash, "tool_result": result},
+            result=evidence,
             created_at=executed_at,
         )
         self.db.add(record)
@@ -472,6 +535,7 @@ class Gateway:
             "status": status,
             "decision_id": decision_id,
             **({"operation_id": operation_id} if operation_id else {}),
+            **({"execution_id": record.id, **receipt} if receipt is not None else {}),
             **({"operator_id": operator_id} if operator_id else {}),
         })
         return {"execution_status": status, "decision": "ALLOW", "execution_id": record.id, "execution": result}

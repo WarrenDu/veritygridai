@@ -65,5 +65,7 @@
 - [x] Build tool adapters for OpenAI Responses, Anthropic Messages, and local Ollama Chat models.
 - [x] Add an external HTTP refund sandbox with a durable ledger, idempotent submission, and outcome lookup.
 - [x] Add a Stripe test-mode refund adapter, offline gateway recovery tests, and an opt-in one-cent idempotency check.
+- [x] Persist provider receipt IDs and reconcile posted refunds with atomic audit and spending corrections.
+- [x] Simulate stale holds and delayed failures offline and add read-only Stripe checks for older refunds and delayed failures.
 - [ ] Run the provider check against a dedicated Stripe sandbox and record the outcome.
-- [ ] Validate delayed refund failures and recovery beyond the provider's idempotency window before enabling real payments.
+- [ ] Confirm delayed failure and lookup after 24 hours in Stripe's sandbox, then address unresolved operations and authenticated events before enabling real payments.
