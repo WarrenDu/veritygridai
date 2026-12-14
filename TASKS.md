@@ -62,5 +62,5 @@
 ## Phase 8 — AI Ecosystem Integrations
 
 - [x] Build a local MCP gateway for synthetic refund verification and protected execution.
-- [ ] Build OpenAI, Anthropic, and local model adapters.
+- [x] Build tool adapters for OpenAI Responses, Anthropic Messages, and local Ollama Chat models.
 - [ ] Build external tool adapters. Gate real side effects on downstream reliability and reconciliation.

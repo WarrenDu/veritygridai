@@ -311,6 +311,45 @@ From the repository root, install the Python SDK with `python -m pip install "./
 
 `verify_refund` evaluates policy without opening an approval. `execute_refund` submits through the backend's normal policy, approval, and idempotency checks. Pass the amount as a decimal string. For an exact retry, reuse the order, amount, and idempotency key. When execution requests approval, have an operator review the request through the existing approval workflow, then retry with the approved ID. The MCP process uses its configured agent identity for both tools.
 
+## Model tool adapters
+
+The Python SDK translates tool calls from OpenAI Responses, Anthropic Messages, and local Ollama Chat models. Your application runs the model conversation and supplies the VerityGrid client. The adapters need no model SDK, provider API key, or MCP process.
+
+Pass `adapter.tools()` as the model request's `tools`. For each completed call, pass its JSON object to `adapter.handle()`. With a Python provider SDK, convert the call with `call.model_dump(exclude_none=True)` first. Wait for streamed calls to finish before handling them.
+
+| Provider | Pass one item from | Where to send `reply.output` |
+| --- | --- | --- |
+| [`openai`](https://developers.openai.com/api/docs/guides/function-calling) | Responses `output` with type `function_call` | Next Responses input as a `function_call_output` item |
+| [`anthropic`](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) | Messages `content` with type `tool_use` | Next user message as a `tool_result` content block |
+| [`ollama`](https://docs.ollama.com/capabilities/tool-calling) | Chat `message.tool_calls` | Append the returned tool message to `messages` |
+
+Try an advisory call with the demo backend running and the same `VERITYGRID_API_KEY` as in the Python SDK example. This uses a sample model response and makes no provider request.
+
+```python
+import os
+
+from veritygrid import VerityGrid
+from veritygrid.model_adapters import ModelAdapter
+
+with VerityGrid(
+    os.environ["VERITYGRID_API_KEY"],
+    organization_id="demo-org", agent_id="agent-permitted", session_id="model-demo",
+) as client:
+    adapter = ModelAdapter(client, "openai")
+    call = {
+        "type": "function_call", "call_id": "call_1", "name": "verify_refund",
+        "arguments": '{"order_id":"ORDER-1024","amount":"50.00"}',
+    }
+    reply = adapter.handle(call)
+    print(reply.output)
+```
+
+Both tools accept only `order_id` and `amount` as strings. The host chooses a stable key for each intended refund and calls `adapter.handle(call, idempotency_key=key)` for `execute_refund`. Keep the original call, key, and session for retries. Provider call IDs only correlate messages.
+
+If execution returns `REQUIRE_APPROVAL`, keep `reply.result.approval_id` in the host. After operator approval, call `adapter.handle(call, idempotency_key=key, approval_id=approved_id)`. Only `reply.result.execution_status == "SUCCEEDED"` confirms a refund. A `PENDING` outcome or transport timeout requires reconciliation with the same key and inputs. The adapter never retries automatically.
+
+Send only `reply.output` back to the model. It includes the decision, reason codes, and execution status when available. The host retains the full SDK result in `reply.result`. Malformed calls raise `ValueError` before dispatch. Gateway failures raise `VerityGridError`.
+
 ## Signed audit checkpoints
 
 An operator can save a signed copy of an organization's audit chain head and later compare the database with that independent record. The checkpoint contains the organization ID, record sequence, record hash, and signing time. It uses an Ed25519 signature and contains no audit payloads.
