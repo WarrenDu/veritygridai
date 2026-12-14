@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .downstream import DownstreamOutcome, DownstreamUnavailable
 
 
-class _Refund(BaseModel):
+class StripeRefund(BaseModel):
     model_config = ConfigDict(strict=True)
     object: Literal["refund"]
     id: str = Field(pattern=r"^re_[a-zA-Z0-9]+$")
@@ -29,7 +29,7 @@ class _Refund(BaseModel):
 class _Page(BaseModel):
     model_config = ConfigDict(strict=True)
     object: Literal["list"]
-    data: list[_Refund]
+    data: list[StripeRefund]
     has_more: bool
 
 
@@ -80,12 +80,12 @@ class StripeTestRefundAdapter:
             raise DownstreamUnavailable(f"Expected a captured USD Stripe test Visa charge ending in {last4}")
         return charge["amount_refunded"]
 
-    def _create(self, operation_id: str, cents: int) -> _Refund:
+    def _create(self, operation_id: str, cents: int) -> StripeRefund:
         data = self._request("POST", "refunds", operation_id=operation_id, data={
             "charge": self._charge, "amount": str(cents), "metadata[veritygrid_operation]": operation_id,
         })
         try:
-            refund = _Refund.model_validate(data)
+            refund = StripeRefund.model_validate(data)
         except ValidationError:
             raise DownstreamUnavailable("Invalid Stripe sandbox refund") from None
         if (refund.charge != self._charge or refund.amount != cents
@@ -99,7 +99,7 @@ class StripeTestRefundAdapter:
         except ValidationError:
             raise DownstreamUnavailable("Invalid Stripe refund list") from None
 
-    def _find(self, operation_id: str) -> _Refund | None:
+    def _find(self, operation_id: str) -> StripeRefund | None:
         params = {"charge": self._charge, "limit": "100"}
         match = None
         # Never settle on an incomplete scan or an ambiguous operation reference.
@@ -120,7 +120,7 @@ class StripeTestRefundAdapter:
         return None
 
     @staticmethod
-    def _outcome(refund: _Refund | None) -> DownstreamOutcome | None:
+    def _outcome(refund: StripeRefund | None) -> DownstreamOutcome | None:
         if refund is None or refund.status not in ("succeeded", "failed", "canceled"):
             return None
         amount = Decimal(refund.amount) / 100
@@ -151,11 +151,11 @@ class StripeTestRefundAdapter:
         self._check_charge()
         return self._outcome(self._retrieve(operation_id, receipt_id))
 
-    def _retrieve(self, operation_id: str, receipt_id: str) -> _Refund | None:
+    def _retrieve(self, operation_id: str, receipt_id: str) -> StripeRefund | None:
         if not re.fullmatch(r"re_[a-zA-Z0-9]+", receipt_id):
             return None
         try:
-            refund = _Refund.model_validate(self._request("GET", f"refunds/{receipt_id}"))
+            refund = StripeRefund.model_validate(self._request("GET", f"refunds/{receipt_id}"))
         except ValidationError:
             raise DownstreamUnavailable("Invalid Stripe receipt") from None
         if (refund.id != receipt_id or refund.charge != self._charge
@@ -168,18 +168,20 @@ class StripeTestRefundAdapter:
         if refunded != 0 or existing.data or existing.has_more:
             raise DownstreamUnavailable("Use a fresh test charge or run the read-only lookup")
 
+    @property
+    def failure_probe_operation(self) -> str:
+        return str(uuid5(NAMESPACE_URL, f"veritygrid/stripe-failure/{self._charge}"))
+
     def submit_failure_probe(self) -> str:
         self._require_unused_charge(self._check_charge(last4="5126"))
-        operation = str(uuid5(NAMESPACE_URL, f"veritygrid/stripe-failure/{self._charge}"))
-        refund = self._create(operation, 1)
+        refund = self._create(self.failure_probe_operation, 1)
         if refund.status != "succeeded":
             raise DownstreamUnavailable("The test refund did not initially succeed")
         return refund.id
 
     def check_failure_probe(self, receipt_id: str) -> None:
         self._check_charge(last4="5126")
-        operation = str(uuid5(NAMESPACE_URL, f"veritygrid/stripe-failure/{self._charge}"))
-        refund = self._retrieve(operation, receipt_id)
+        refund = self._retrieve(self.failure_probe_operation, receipt_id)
         if refund is None or refund.amount != 1 or refund.status != "failed":
             raise DownstreamUnavailable("No matching late failure confirmed. Retry the read-only check later")
 

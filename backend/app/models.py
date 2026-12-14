@@ -148,6 +148,21 @@ class DownstreamRefund(Base):
     )
 
 
+class StripeTestEvent(Base):
+    """Minimal authenticated refund notification, never the raw webhook body."""
+
+    __tablename__ = "stripe_test_events"
+    event_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    charge_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    receipt_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    operation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
 class AuditRecord(Base):
     __tablename__ = "audit_records"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_text)
