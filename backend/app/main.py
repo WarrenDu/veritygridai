@@ -28,6 +28,7 @@ from .models import (
     OrganizationControl,
     Policy,
     RegisteredTool,
+    StripeTestEvent,
     VerificationDecision,
     utcnow,
 )
@@ -36,12 +37,14 @@ from .operators import bearer, deployment_operators, require_operator
 from .management import Auth, OperatorReason, ReadDB, router as management_router
 from .rate_limit import RateLimiter
 from .sandbox_adapter import configured_sandbox
+from .stripe_events import configured_receiver, router as stripe_events_router
 
 _environment = SyntheticRefundEnvironment()
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    application.state.stripe_receiver = configured_receiver()
     application.state.sandbox_refunds = configured_sandbox()
     startup()
     application.state.rate_limiter = None
@@ -77,13 +80,15 @@ def reject_public_demo_credentials(db: Session) -> None:
 
 def initialize_sqlite_schema(db: Session) -> None:
     version = db.scalar(text("PRAGMA user_version"))
-    if version >= 3:
+    if version >= 4:
         return
-    if version in (1, 2):
+    if version in (1, 2, 3):
         if version == 1:
             ExecutionIntent.__table__.create(bind=db.connection(), checkfirst=True)
-        DownstreamRefund.__table__.create(bind=db.connection(), checkfirst=True)
-        db.execute(text("PRAGMA user_version = 3"))
+        if version < 3:
+            DownstreamRefund.__table__.create(bind=db.connection(), checkfirst=True)
+        StripeTestEvent.__table__.create(bind=db.connection(), checkfirst=True)
+        db.execute(text("PRAGMA user_version = 4"))
         return
     # Initialize legacy SQLite files once. A missing control after this upgrade
     # must remain missing so it cannot silently reset a paused organization.
@@ -95,7 +100,7 @@ def initialize_sqlite_schema(db: Session) -> None:
         ["organization_id", "execution_paused", "version", "updated_at"],
         select(Organization.id, literal(False), literal(1), literal(utcnow())).where(~existing_control),
     ))
-    db.execute(text("PRAGMA user_version = 3"))
+    db.execute(text("PRAGMA user_version = 4"))
 
 
 def create_organization(db: Session, organization_id: str, name: str) -> Organization:
@@ -186,6 +191,7 @@ def startup() -> None:
 
 app = FastAPI(title="VerityGrid AI", version="0.1.0", lifespan=lifespan)
 app.include_router(management_router)
+app.include_router(stripe_events_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],

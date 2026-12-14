@@ -59,7 +59,15 @@ An exact gateway retry scans the configured charge's refunds by operation ID, wi
 
 Receipt-capable adapters bind the provider receipt ID, adapter identity, and operation ID to the original execution. Only a tenant admin can request a recheck. The gateway performs a lookup outside the write lock and rechecks the execution and receipt binding under the lock. A matching failed outcome can invalidate a posted success exactly once. An uncertain result cannot release spending, and an older successful response cannot restore a corrected refund. The correction preserves the previous tool result and updates the ledger and audit chain atomically. An exact retry still resolves to the same execution ID.
 
-The Stripe tests assume a dedicated sandbox with trusted operators. Metadata can change. The operator check relies on a current provider response and cannot detect later failures automatically. Production use still requires authenticated event delivery, a reconciliation schedule, and a recovery policy for operations that cannot be found after key expiration.
+The Stripe tests assume a dedicated sandbox with trusted operators. Metadata can change. Production use still requires a reconciliation schedule, tenant-specific provider credentials, monitored event processing, and a recovery policy for operations that cannot be found after key expiration.
+
+### Signed Stripe test notifications
+
+The opt-in receiver verifies the v1 HMAC over the timestamp and exact request bytes before parsing JSON. It caps requests at 256 KiB, rejects timestamps more than five minutes from the server clock, and requires a test event for the configured charge. Connected accounts and unrelated events are ignored. Only failed refund snapshots with a VerityGrid operation ID enter the inbox. The server needs a webhook signing secret and no Stripe API key.
+
+Event IDs deduplicate deliveries across restarts. The inbox retains identifiers, amount, timestamps, and processing outcome. It never stores the signature, secret, or full event. A conflicting reuse of an event ID cannot replace the first record. The inbox is separate from the hash-chained execution audit.
+
+Notifications cannot release spending. A trusted operator runs the processing command with database access and a test key. The worker matches the original charge, operation, receipt, amount, and demo tenant before invoking the gateway's receipt recheck. Failed lookups and unresolved matches remain pending. A crash after an execution correction but before marking the event processed is safe to retry because the ledger already records the failure. The standalone delayed-failure check never changes the gateway ledger.
 
 ## Task contract evidence
 

@@ -68,6 +68,7 @@ def reset_demo_state(gateway_database, monkeypatch):
     monkeypatch.delenv("VERITYGRID_OPERATOR_IDENTITIES", raising=False)
     monkeypatch.delenv("VERITYGRID_SANDBOX_TOKEN", raising=False)
     monkeypatch.delenv("VERITYGRID_SANDBOX_LEDGER_ID", raising=False)
+    monkeypatch.delenv("VERITYGRID_STRIPE_TEST_WEBHOOK_SECRET", raising=False)
     monkeypatch.setenv("VERITYGRID_DEMO_REVIEWER_TOKEN", REVIEWER["Authorization"].split()[1])
     monkeypatch.setenv("VERITYGRID_DEMO_ADMIN_TOKEN", ADMIN["Authorization"].split()[1])
 
@@ -529,6 +530,91 @@ class SimulatedDownstreamRefunds:
         if self.lose_response:
             raise TimeoutError("Synthetic response lost after downstream commit")
         return self.lookup(operation_id, organization_id)
+
+
+def test_signed_stripe_event_requires_fresh_receipt_and_survives_restart(monkeypatch):
+    import hmac
+    import json
+    import time
+
+    import httpx
+    from app.models import StripeTestEvent
+    from app.process_stripe_events import process_event
+    from app.stripe_test_refunds import StripeTestRefundAdapter
+
+    secret = "whsec_" + "ab" * 24
+    path = "/api/v1/webhooks/stripe-test"
+    requests = []
+    receipt = {
+        "id": "re_event", "object": "refund", "charge": "ch_event", "amount": 5000,
+        "currency": "usd", "status": "succeeded",
+    }
+
+    def provider(method, url, *, headers, **kwargs):
+        requests.append(method)
+        if url.endswith("/charges/ch_event"):
+            return httpx.Response(200, json={
+                "object": "charge", "id": "ch_event", "currency": "usd", "livemode": False,
+                "paid": True, "captured": True, "status": "succeeded", "amount_refunded": 0,
+                "payment_method_details": {"type": "card", "card": {"brand": "visa", "last4": "4242"}},
+            })
+        if method == "POST":
+            receipt["metadata"] = {"veritygrid_operation": headers["Idempotency-Key"]}
+        else:
+            assert url.endswith("/refunds/re_event")
+        return httpx.Response(200, json=receipt)
+
+    def deliver(event_id, **changes):
+        body = json.dumps({
+            "id": event_id, "object": "event", "type": "refund.failed", "livemode": False,
+            "data": {"object": {**receipt, "status": "failed", **changes}},
+        }).encode()
+        timestamp = str(int(time.time()))
+        signature = hmac.digest(secret.encode(), timestamp.encode() + b"." + body, "sha256").hex()
+        response = api.post(path, content=body, headers={"Stripe-Signature": f"t={timestamp},v1={signature}"})
+        assert response.status_code == 204
+
+    def process(event_id):
+        with db.SessionLocal() as session:
+            return process_event(session, event_id, adapter)
+
+    adapter = StripeTestRefundAdapter("sk_test_fixture", "ch_event")
+    monkeypatch.setattr(httpx, "request", provider)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        assert api.post(path).status_code == 404
+        posted = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert posted["execution_status"] == "SUCCEEDED"
+
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_CHARGE", "ch_event")
+    with client() as api:
+        deliver("evt_failure")
+        deliver("evt_mismatch", amount=4999)
+        deliver("evt_unbound", id="re_unbound")
+        assert process("evt_mismatch") == process("evt_unbound") == "PENDING"
+        assert requests == ["GET", "POST"]
+        assert process("evt_failure") == "PENDING"
+        assert api.post("/api/v1/execute", json=refund_payload()).json() == posted
+
+    with client() as api:
+        receipt["status"] = "failed"
+        assert process("evt_failure") == "FAILURE_RECORDED"
+        count = len(requests)
+        deliver("evt_failure")
+        deliver("evt_redelivery")
+        assert process("evt_failure") == process("evt_redelivery") == "FAILURE_RECORDED"
+        assert len(requests) == count and requests.count("POST") == 1
+        cached = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert cached["execution_id"] == posted["execution_id"] and cached["execution_status"] == "FAILED"
+        with db.SessionLocal() as session:
+            assert session.get(StripeTestEvent, "evt_failure").processed_at is not None
+            assert session.get(StripeTestEvent, "evt_mismatch").processed_at is None
+        audit = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()
+        checks = [row["payload"] for row in audit if row["payload"]["event"] == "refund_receipt_checked"]
+        assert [event["reconciliation_status"] for event in checks] == ["CONFIRMED", "CORRECTED"]
+        assert checks[-1]["operator_id"] == "stripe-test-worker" and "evt_failure" in checks[-1]["reason"]
+        assert api.get("/api/v1/audit/verify?organization_id=demo-org", headers=ADMIN).json()["valid"]
 
 
 def test_stripe_test_refund_only_reconciles_by_lookup_after_timeout(monkeypatch):
@@ -1658,3 +1744,20 @@ def test_sqlite_upgrade_keeps_existing_execution_results_and_pause(gateway_datab
         assert result["execution_status"] == "SUCCEEDED"
         with db.SessionLocal() as observer:
             assert observer.get(ExecutionIntent, ("demo-org", "after-upgrade")).execution_id == result["execution_id"]
+
+
+@pytest.mark.skipif(bool(getenv("VERITYGRID_TEST_POSTGRES_URL")), reason="Version 3 SQLite startup path")
+def test_sqlite_upgrade_adds_stripe_event_inbox(gateway_database):
+    from sqlalchemy import text
+    from app.models import StripeTestEvent
+
+    with client() as api:
+        paused = change_pause(api, "pause")
+    with gateway_database.begin() as connection:
+        StripeTestEvent.__table__.drop(connection)
+        connection.execute(text("PRAGMA user_version = 3"))
+    with client() as api:
+        assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
+        with db.SessionLocal() as session:
+            assert session.scalar(text("PRAGMA user_version")) == 4
+            assert session.query(StripeTestEvent).count() == 0

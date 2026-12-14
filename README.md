@@ -349,6 +349,31 @@ python -m app.stripe_test_refunds --check-failure re_REPLACE_WITH_PRINTED_ID
 
 The read-only check requires the same charge, refund ID, operation metadata, and one-cent amount with status `failed`. If the transition has not occurred, repeat only the check. If the submission response was lost, inspect the test charge in Stripe before taking further action. These commands run independently of the gateway ledger.
 
+#### Receive signed Stripe test failures
+
+The optional receiver stores failure notifications for manual review. It is disabled by default and refuses deployment mode. SQLite initializes the inbox on startup. Apply Alembic revision `0005` before using it on PostgreSQL. Use the same gateway database for both the server and processing command.
+
+1. Prepare a fresh test charge ending in 5126 as described above. Before submitting the test refund, use the [Stripe CLI](https://docs.stripe.com/cli) in your sandbox to forward snapshot events to the local backend.
+
+   ```powershell
+   stripe listen --events=refund.failed,refund.updated --forward-to http://127.0.0.1:8000/api/v1/webhooks/stripe-test
+   ```
+
+2. In the backend shell, set `VERITYGRID_STRIPE_TEST_WEBHOOK_SECRET` to the listener's signing secret and `VERITYGRID_STRIPE_TEST_CHARGE` to the charge ID. Keep the Stripe API key out of this process. From `backend`, run `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000`.
+3. In an operator shell, configure the same charge and a test API key. Run `python -m app.stripe_test_refunds --submit-failure-cent` **once** on the unused charge. Skip submission if a refund is already in progress.
+4. After the failure notification arrives, list pending event IDs and process the relevant ID from `backend`.
+
+   ```powershell
+   python -m app.process_stripe_events --pending
+   python -m app.process_stripe_events --process evt_REPLACE_WITH_EVENT_ID
+   ```
+
+The receiver checks the [Stripe signature](https://docs.stripe.com/webhooks#verify-webhook-signatures) against the original request bytes and accepts deliveries within five minutes of the local clock. A 204 response acknowledges a queued, duplicate, or unrelated notification. It does not confirm a refund failure.
+
+The processing command uses read-only Stripe calls. `PROBE_CONFIRMED` verifies the standalone 5126 test without changing spending. `FAILURE_RECORDED` means a matching gateway execution has a recorded failure. Only injected tests currently create gateway Stripe executions. `PENDING` (exit code 2) means local or provider evidence was insufficient. Check the configured charge and retry processing later. Provider or configuration errors return exit code 1. Never resubmit a refund to process a notification.
+
+For an offline check, run `python -m pytest -q tests/test_stripe_events.py tests/test_refund_gateway.py -k "stripe or sqlite_upgrade"` from `backend`.
+
 ### Recheck a posted refund
 
 An organization admin can recheck a completed refund when its execution has a stored provider receipt. Send `POST /api/v1/refund-executions/{execution_id}/reconcile?organization_id=<organization>` with an admin bearer token and a body such as `{"reason":"Investigate a delayed decline"}`. The gateway takes the receipt ID from the original execution. It never submits funds during this check and can check while execution is paused.
