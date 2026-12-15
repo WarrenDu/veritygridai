@@ -1,0 +1,19 @@
+groups:
+  - name: veritygrid-refunds
+    rules:
+      - alert: VerityGridRefundMonitorStale
+        expr: |
+          (time() - veritygrid_refund_last_completed_timestamp_seconds{job="veritygrid-refunds"} > 300)
+          or (up{job="veritygrid-refunds"} unless on(instance, job) veritygrid_refund_last_completed_timestamp_seconds)
+          or absent(up{job="veritygrid-refunds"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Check the refund timer, worker logs and node exporter scrape.
+      - alert: VerityGridRefundReviewRequired
+        expr: veritygrid_refund_needs_review{job="veritygrid-refunds"} > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Run the refund monitor with --status to investigate overdue demo items.

@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy import case, func, literal, select, union_all
 from sqlalchemy.exc import SQLAlchemyError
@@ -131,12 +133,34 @@ def _adapter(name: str) -> RefundAdapter:
     return adapter
 
 
+def publish_metrics(directory: Path, summary: dict) -> None:
+    """Publish a complete demo-wide snapshot for the node exporter textfile collector."""
+    values = {
+        "last_completed_timestamp_seconds": int(utcnow().timestamp()),
+        "pending_holds": summary["holds"],
+        "pending_events": summary["events"],
+        "due": summary["due"],
+        "needs_review": summary["needs_review"],
+    }
+    stream = tempfile.NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="ascii", newline="\n")
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            for name, value in values.items():
+                stream.write(f"# TYPE veritygrid_refund_{name} gauge\nveritygrid_refund_{name} {value}\n")
+        temporary.chmod(0o644)
+        temporary.replace(directory / "veritygrid_refund.prom")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--status", action="store_true", help="Report all demo items without provider calls (default)")
     modes.add_argument("--run-once", choices=("sandbox", "stripe-test"), help="Check due items for one adapter")
     modes.add_argument("--watch", choices=("sandbox", "stripe-test"), help="Wait one minute between passes")
+    parser.add_argument("--metrics-dir", type=Path, help="Publish demo-wide node exporter metrics after a worker pass")
     parser.add_argument("--limit", type=int, default=20, help="Maximum lookups and sample size per pass (1-100)")
     parser.add_argument("--review-after-hours", type=int, default=24, help="Flag items this old for review")
     args = parser.parse_args(argv)
@@ -146,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Refund monitoring requires local demo mode", file=sys.stderr)
         return 1
     mode = args.run_once or args.watch
+    if args.metrics_dir and not mode:
+        parser.error("--metrics-dir requires --run-once or --watch")
     try:
         adapter = _adapter(mode) if mode else None
         while True:
@@ -153,6 +179,14 @@ def main(argv: list[str] | None = None) -> int:
             summary = report(
                 adapter.adapter_id if adapter else None, limit=args.limit, review_hours=args.review_after_hours,
             )
+            if args.metrics_dir:
+                # Include abandoned ledgers and charges even when the active adapter is clear.
+                overall = report(None, limit=1, review_hours=args.review_after_hours)
+                try:
+                    publish_metrics(args.metrics_dir, overall)
+                except OSError:
+                    print("Cannot publish refund monitor metrics", file=sys.stderr)
+                    return 1
             print(json.dumps({"scope": mode or "demo-org", "checked": checked, **summary}), flush=True)
             if not args.watch:
                 return 2 if summary["needs_review"] else 0

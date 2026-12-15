@@ -102,6 +102,10 @@ The synthetic refund task verifier requires an organization admin token. It reso
 | Audit tampering | SHA-256 chain and independently stored signed checkpoints |
 | Tenant access | Tenant-scoped agent, tool, policy, and audit lookups |
 
+## Refund monitoring
+
+Use a dedicated demo ledger and a trusted, worker-owned metrics directory. The textfile exposes aggregate counts and a completion time. Restrict exporter access to monitoring infrastructure. Keep adapter credentials in a root-only environment file and restrict journal access. An attacker with write access to the metrics directory can hide a stalled worker. A recent heartbeat confirms a completed pass only. Provider evidence is still required to resolve holds.
+
 ## Limitations
 
 Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.

@@ -1,0 +1,52 @@
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="veritygrid-refunds",instance="demo"}'
+        values: '1x10'
+      - series: 'veritygrid_refund_last_completed_timestamp_seconds{job="veritygrid-refunds",instance="demo"}'
+        values: '0x8 540'
+      - series: 'veritygrid_refund_needs_review{job="veritygrid-refunds",instance="demo"}'
+        values: '0 2 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: VerityGridRefundReviewRequired
+        exp_alerts:
+          - exp_labels: {job: veritygrid-refunds, instance: demo, severity: warning}
+            exp_annotations:
+              summary: Run the refund monitor with --status to investigate overdue demo items.
+      - eval_time: 2m
+        alertname: VerityGridRefundReviewRequired
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: VerityGridRefundMonitorStale
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: VerityGridRefundMonitorStale
+        exp_alerts:
+          - exp_labels: {job: veritygrid-refunds, instance: demo, severity: critical}
+            exp_annotations:
+              summary: Check the refund timer, worker logs and node exporter scrape.
+      - eval_time: 9m
+        alertname: VerityGridRefundMonitorStale
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="veritygrid-refunds",instance="demo"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: VerityGridRefundMonitorStale
+        exp_alerts:
+          - exp_labels: {job: veritygrid-refunds, instance: demo, severity: critical}
+            exp_annotations:
+              summary: Check the refund timer, worker logs and node exporter scrape.
+  - interval: 1m
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: VerityGridRefundMonitorStale
+        exp_alerts:
+          - exp_labels: {job: veritygrid-refunds, severity: critical}
+            exp_annotations:
+              summary: Check the refund timer, worker logs and node exporter scrape.
