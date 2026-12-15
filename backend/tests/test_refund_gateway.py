@@ -532,6 +532,48 @@ class SimulatedDownstreamRefunds:
         return self.lookup(operation_id, organization_id)
 
 
+def test_refund_monitor_reconciles_holds_while_paused_without_replay(monkeypatch, tmp_path):
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from app import refund_monitor
+    from app.models import DownstreamRefund, utcnow
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db", defer=True)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    monkeypatch.setattr(refund_monitor, "SessionLocal", db.SessionLocal)
+    action = refund_payload()
+    with client() as api:
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "PENDING"
+        operation, = adapter.submissions
+        change_pause(api, "pause")
+        now = utcnow()
+        monkeypatch.setattr(refund_monitor, "utcnow", lambda: now)
+        with db.SessionLocal.begin() as session:
+            session.get(DownstreamRefund, operation).reserved_at = now - timedelta(hours=48)
+        summary = refund_monitor.report(None, limit=10, review_hours=24)
+        assert summary["status"] == "REVIEW" and summary["needs_review"] == 1
+        assert summary["holds"] == summary["due"] == 1
+        assert refund_monitor.run_pass(adapter, limit=5) == [
+            {"kind": "hold", "id": operation, "outcome": "PENDING"},
+        ]
+        with db.SessionLocal() as session:
+            assert session.get(DownstreamRefund, operation).monitor_attempts == 1
+        adapter.record(operation, "demo-org", "ORDER-1024", Decimal("50.00"), "SUCCEEDED")
+        assert refund_monitor.run_pass(adapter, limit=5) == []
+        assert refund_monitor.report(None, limit=1, review_hours=24)["due"] == 0
+        now += timedelta(minutes=5)
+        assert refund_monitor.run_pass(adapter, limit=1)[0]["outcome"] == "SUCCEEDED"
+        assert refund_monitor.report(None, limit=1, review_hours=24)["status"] == "CLEAR"
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+        assert adapter.submissions == [operation] and adapter.lookups == [operation, operation]
+        records = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()
+        checks = [r["payload"] for r in records if r["payload"]["event"] == "downstream_refund_recovery_requested"]
+        assert len(checks) == 2
+        assert all(row["operator_id"] == "refund-monitor" and row["action"] == "reconcile" for row in checks)
+        assert api.get("/api/v1/audit/verify?organization_id=demo-org", headers=ADMIN).json()["valid"]
+
+
 def test_signed_stripe_event_requires_fresh_receipt_and_survives_restart(monkeypatch):
     import hmac
     import json
@@ -1759,5 +1801,26 @@ def test_sqlite_upgrade_adds_stripe_event_inbox(gateway_database):
     with client() as api:
         assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
         with db.SessionLocal() as session:
-            assert session.scalar(text("PRAGMA user_version")) == 4
+            assert session.scalar(text("PRAGMA user_version")) == 5
             assert session.query(StripeTestEvent).count() == 0
+
+
+@pytest.mark.skipif(bool(getenv("VERITYGRID_TEST_POSTGRES_URL")), reason="Version 4 SQLite startup path")
+def test_sqlite_upgrade_preserves_open_refund_monitor_items(gateway_database):
+    from sqlalchemy import text
+
+    from app.models import StripeTestEvent
+
+    config = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
+    with gateway_database.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0005")
+        connection.execute(text(
+            "INSERT INTO stripe_test_events (event_id, event_type, charge_id, receipt_id, operation_id, "
+            "amount_cents, received_at) VALUES ('evt_old', 'refund.failed', 'ch_demo', 're_demo', "
+            "'operation', 1, CURRENT_TIMESTAMP)"
+        ))
+    with client(), db.SessionLocal() as session:
+        old = session.get(StripeTestEvent, "evt_old")
+        assert old.monitor_attempts == 0 and old.next_check_at is None and old.processed_at is None
+        assert session.scalar(text("PRAGMA user_version")) == 5

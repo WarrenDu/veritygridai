@@ -68,6 +68,8 @@
 - [x] Persist provider receipt IDs and reconcile posted refunds with atomic audit and spending corrections.
 - [x] Simulate stale holds and delayed failures offline and add read-only Stripe checks for older refunds and delayed failures.
 - [x] Authenticate Stripe test refund events, deduplicate deliveries, and verify the original receipt before correcting spending.
+- [x] Monitor unresolved demo holds and signed events with bounded lookup batches, persistent retry delays, and age-based operator review.
 - [ ] Run the provider check against a dedicated Stripe sandbox and record the outcome.
 - [ ] Confirm signed failure delivery and lookup after 24 hours in Stripe's sandbox.
-- [ ] Address unresolved operations and monitored reconciliation before enabling real payments.
+- [x] Report provider-specific review actions and document escalation for unresolved operations and signed events.
+- [ ] Deploy supervised monitoring and alerts before enabling real payments.
