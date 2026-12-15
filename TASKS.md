@@ -73,4 +73,5 @@
 - [ ] Confirm signed failure delivery and lookup after 24 hours in Stripe's sandbox.
 - [x] Report provider-specific review actions and document escalation for unresolved operations and signed events.
 - [x] Add an optional systemd timer, aggregate demo metrics and Prometheus alerts for missed checks and overdue refunds.
+- [x] Verify local firing and recovery notifications for both refund alerts through node exporter, Prometheus, Alertmanager and a loopback webhook.
 - [ ] Deploy supervised monitoring and verify alert delivery and recovery before enabling real payments.
