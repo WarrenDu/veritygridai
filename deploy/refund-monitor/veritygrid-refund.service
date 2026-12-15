@@ -1,0 +1,17 @@
+[Unit]
+Description=Check unresolved VerityGrid demo refunds
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=veritygrid
+WorkingDirectory=/opt/veritygrid/backend
+EnvironmentFile=/etc/veritygrid/refund-monitor.env
+ExecStart=/opt/veritygrid/.venv/bin/python -m app.refund_monitor --run-once ${REFUND_ADAPTER} --limit 5 --metrics-dir /var/lib/veritygrid-metrics
+StateDirectory=veritygrid-metrics
+TimeoutStartSec=3min
+SuccessExitStatus=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+StandardOutput=null

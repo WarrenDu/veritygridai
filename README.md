@@ -421,6 +421,31 @@ Each sampled item in `oldest` has a `review_action`. It stays `null` until the r
 
 If the provider cannot confirm an outcome, keep the reservation and original operation ID open for review. Never issue a replacement refund under another key. The monitor continues scheduled lookups and never performs these escalation steps automatically.
 
+### Supervise demo refund checks on Linux
+
+The optional [systemd units and Prometheus rules](deploy/refund-monitor/) run one worker per host. The timer starts a pass at boot and waits one minute after each completed or failed pass. The service limits each pass to five lookups and stops it after three minutes. Exit code 2 is an expected review outcome. The timer retries on the next interval. The monitor still refuses deployment mode.
+
+1. Install the project in `/opt/veritygrid` with backend dependencies in `/opt/veritygrid/.venv`. Use a dedicated `veritygrid` account with access to the upgraded gateway database. Keep the database outside home and temporary directories. For SQLite the account needs write access to the database directory.
+2. Create root-only `/etc/veritygrid/refund-monitor.env` with the same explicit `VERITYGRID_DATABASE_URL` as the gateway. Set `REFUND_ADAPTER=stripe-test` and the matching `VERITYGRID_STRIPE_TEST_KEY` and `VERITYGRID_STRIPE_TEST_CHARGE`, or set `REFUND_ADAPTER=sandbox` and the local sandbox ledger ID and token. Use a dedicated demo database only.
+3. Run these commands from the repository root on the demo host.
+
+```sh
+sudo install -m 0644 deploy/refund-monitor/veritygrid-refund.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now veritygrid-refund.timer
+systemctl list-timers veritygrid-refund.timer
+sudo journalctl -u veritygrid-refund.service -n 20
+```
+
+4. Configure node exporter's `--collector.textfile.directory=/var/lib/veritygrid-metrics` and scrape it under the Prometheus job name `veritygrid-refunds`. Add `alerts.yml` to Prometheus `rule_files` and route the two alerts through your Alertmanager receiver. Run `promtool test rules alerts.test.yml` from `deploy/refund-monitor` to test locally.
+
+The worker atomically replaces `veritygrid_refund.prom` after each pass. The file contains only counts and a completion timestamp. Counts cover the entire demo database, including older charges and ledgers. The JSON worker report remains adapter-specific and the service discards it to keep item IDs out of the journal. Use `--status` for investigation. Give only one worker write access to the metrics directory so a healthy worker cannot mask a stopped one.
+
+- **VerityGridRefundReviewRequired** fires when any item reaches the review threshold. Follow the review actions above.
+- **VerityGridRefundMonitorStale** fires after two minutes of missing metrics or a missing scrape job, or when the last completed pass exceeds five minutes of age for two minutes. Check the timer, service logs, database and exporter. A completed pass can still have unresolved provider lookups.
+
+Before relying on notifications, stop the timer on an isolated demo host, confirm alert delivery, restart the timer and verify recovery. Disable the timer with `sudo systemctl disable --now veritygrid-refund.timer` and remove its scrape and alert configuration when retiring the demo.
+
 ### Recover an unresolved refund hold
 
 Use an organization admin bearer token and pass `?organization_id=<organization>` on each request. List open holds with `GET /api/v1/refund-holds`. The list supports `limit` and `offset`.

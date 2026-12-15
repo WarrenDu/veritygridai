@@ -148,6 +148,49 @@ def test_watch_emits_reports_and_stops_without_more_checks(sessions, monkeypatch
     assert second["oldest"][0]["attempts"] == 1
 
 
+def test_worker_metrics_cover_previous_charges_and_clear_after_resolution(sessions, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_KEY", "sk_test_fixture")
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_CHARGE", "ch_a")
+    with sessions.begin() as db:
+        db.add(event("evt_private", 25, "ch_old"))
+    args = ["--run-once", "stripe-test", "--metrics-dir", str(tmp_path)]
+    assert monitor.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "CLEAR"
+    path = tmp_path / "veritygrid_refund.prom"
+    content = path.read_text()
+    assert "private" not in content and "ch_old" not in content and "fixture" not in content
+    assert [line for line in content.splitlines() if not line.startswith("#")] == [
+        f"veritygrid_refund_last_completed_timestamp_seconds {int(NOW.timestamp())}",
+        "veritygrid_refund_pending_holds 0",
+        "veritygrid_refund_pending_events 1",
+        "veritygrid_refund_due 1",
+        "veritygrid_refund_needs_review 1",
+    ]
+    with sessions.begin() as db:
+        db.get(StripeTestEvent, "evt_private").processed_at = NOW
+    assert monitor.main(args) == 0
+    assert "veritygrid_refund_needs_review 0" in path.read_text()
+
+
+def test_failed_publication_preserves_last_heartbeat(sessions, monkeypatch, tmp_path):
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_KEY", "sk_test_fixture")
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_CHARGE", "ch_a")
+    directory = tmp_path / "metrics"
+    directory.mkdir()
+    path = directory / "veritygrid_refund.prom"
+    path.write_text("previous snapshot")
+    with pytest.raises(SystemExit):
+        monitor.main(["--status", "--metrics-dir", str(directory)])
+
+    def fail_replace(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(monitor.Path, "replace", fail_replace)
+    assert monitor.main(["--run-once", "stripe-test", "--metrics-dir", str(directory)]) == 1
+    assert list(directory.iterdir()) == [path]
+    assert path.read_text() == "previous snapshot"
+
+
 def test_monitor_refuses_bad_configuration(sessions, monkeypatch):
     assert monitor.main(["--run-once", "sandbox"]) == 1
     monkeypatch.setenv("VERITYGRID_STRIPE_TEST_KEY", "sk_live_fixture")
