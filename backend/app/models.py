@@ -128,7 +128,12 @@ class ExecutionIntent(Base):
     execution_id: Mapped[str | None] = mapped_column(ForeignKey("execution_records.id"), nullable=True)
 
 
-class DownstreamRefund(Base):
+class MonitoredRefund:
+    monitor_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DownstreamRefund(MonitoredRefund, Base):
     __tablename__ = "downstream_refunds"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_text)
     organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
@@ -148,7 +153,7 @@ class DownstreamRefund(Base):
     )
 
 
-class StripeTestEvent(Base):
+class StripeTestEvent(MonitoredRefund, Base):
     """Minimal authenticated refund notification, never the raw webhook body."""
 
     __tablename__ = "stripe_test_events"

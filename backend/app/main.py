@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
-from sqlalchemy import insert, literal, select, text
+from sqlalchemy import insert, inspect, literal, select, text
 from sqlalchemy.orm import Session
 
 from .audit import append_audit, verify_audit_chain
@@ -80,15 +80,23 @@ def reject_public_demo_credentials(db: Session) -> None:
 
 def initialize_sqlite_schema(db: Session) -> None:
     version = db.scalar(text("PRAGMA user_version"))
-    if version >= 4:
+    if version >= 5:
         return
-    if version in (1, 2, 3):
+    if version in (1, 2, 3, 4):
         if version == 1:
             ExecutionIntent.__table__.create(bind=db.connection(), checkfirst=True)
         if version < 3:
             DownstreamRefund.__table__.create(bind=db.connection(), checkfirst=True)
-        StripeTestEvent.__table__.create(bind=db.connection(), checkfirst=True)
-        db.execute(text("PRAGMA user_version = 4"))
+        if version < 4:
+            StripeTestEvent.__table__.create(bind=db.connection(), checkfirst=True)
+        # Earlier upgrades above may already have created the current tables.
+        for table in ("downstream_refunds", "stripe_test_events"):
+            columns = {column["name"] for column in inspect(db.connection()).get_columns(table)}
+            if "monitor_attempts" not in columns:
+                db.execute(text(f"ALTER TABLE {table} ADD COLUMN monitor_attempts INTEGER NOT NULL DEFAULT 0"))
+            if "next_check_at" not in columns:
+                db.execute(text(f"ALTER TABLE {table} ADD COLUMN next_check_at DATETIME"))
+        db.execute(text("PRAGMA user_version = 5"))
         return
     # Initialize legacy SQLite files once. A missing control after this upgrade
     # must remain missing so it cannot silently reset a paused organization.
@@ -100,7 +108,7 @@ def initialize_sqlite_schema(db: Session) -> None:
         ["organization_id", "execution_paused", "version", "updated_at"],
         select(Organization.id, literal(False), literal(1), literal(utcnow())).where(~existing_control),
     ))
-    db.execute(text("PRAGMA user_version = 4"))
+    db.execute(text("PRAGMA user_version = 5"))
 
 
 def create_organization(db: Session, organization_id: str, name: str) -> Organization:

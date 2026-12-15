@@ -59,7 +59,13 @@ An exact gateway retry scans the configured charge's refunds by operation ID, wi
 
 Receipt-capable adapters bind the provider receipt ID, adapter identity, and operation ID to the original execution. Only a tenant admin can request a recheck. The gateway performs a lookup outside the write lock and rechecks the execution and receipt binding under the lock. A matching failed outcome can invalidate a posted success exactly once. An uncertain result cannot release spending, and an older successful response cannot restore a corrected refund. The correction preserves the previous tool result and updates the ledger and audit chain atomically. An exact retry still resolves to the same execution ID.
 
-The Stripe tests assume a dedicated sandbox with trusted operators. Metadata can change. Production use still requires a reconciliation schedule, tenant-specific provider credentials, monitored event processing, and a recovery policy for operations that cannot be found after key expiration.
+The Stripe tests assume a dedicated sandbox with trusted operators. Metadata can change. Production use still requires tenant-specific provider credentials, supervised workers, alert delivery, and a recovery policy for operations that cannot be found after key expiration.
+
+### Reconciliation monitor
+
+The operator command is limited to local demo mode. It scopes holds to `demo-org`, filters active work by the configured adapter identity, and uses the existing lookup and receipt verification paths. It has no replay action. Age only changes the review signal. Unknown outcomes leave spending and holds intact.
+
+The database serializes selection and advances the retry timestamp before network I/O. A crash delays a retry without losing the item. Slow or manual checks can overlap after the delay, so correctness still relies on the gateway's atomic ledger and audit updates. Retry timestamps and attempt counts are operational state outside the audit chain. Treat report IDs as operator data. Keep provider credentials outside the agent process.
 
 ### Signed Stripe test notifications
 

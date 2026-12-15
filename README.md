@@ -351,7 +351,7 @@ The read-only check requires the same charge, refund ID, operation metadata, and
 
 #### Receive signed Stripe test failures
 
-The optional receiver stores failure notifications for manual review. It is disabled by default and refuses deployment mode. SQLite initializes the inbox on startup. Apply Alembic revision `0005` before using it on PostgreSQL. Use the same gateway database for both the server and processing command.
+The optional receiver stores failure notifications for manual or monitored review. It is disabled by default and refuses deployment mode. SQLite initializes the inbox on startup. Apply Alembic revision `0006` before using it on PostgreSQL. Use the same gateway database for the server, processing command, and monitor.
 
 1. Prepare a fresh test charge ending in 5126 as described above. Before submitting the test refund, use the [Stripe CLI](https://docs.stripe.com/cli) in your sandbox to forward snapshot events to the local backend.
 
@@ -386,6 +386,40 @@ An organization admin can recheck a completed refund when its execution has a st
 | `ALREADY_FAILED` | The execution already failed. A stale success cannot reverse that failure. |
 
 The route returns 404 for missing or out-of-scope receipts, including older executions without stored receipt IDs, and 409 if the original adapter is unavailable. The local HTTP sandbox supports rechecks. Stripe remains confined to standalone checks and injected tests. Use the hold workflow below for a pending operation without a posted execution.
+
+### Monitor unresolved refunds and signed events
+
+From `backend`, point `VERITYGRID_DATABASE_URL` at the same demo ledger as the gateway. Start the updated gateway once to upgrade SQLite, or run `python -m alembic upgrade head` for PostgreSQL. Run the monitor in a trusted operator shell. It refuses deployment mode and never submits or replays a refund.
+
+```powershell
+python -m app.refund_monitor --status
+python -m app.refund_monitor --run-once sandbox --limit 10
+python -m app.refund_monitor --watch stripe-test --review-after-hours 24
+```
+
+| Mode | Scope |
+| --- | --- |
+| `--status` (default) | All open demo holds and pending test events. Reads the database without provider calls or retry changes. |
+| `--run-once sandbox` | Checks due holds for the configured local sandbox token and ledger UUID. |
+| `--run-once stripe-test` | Checks due holds and signed events for the configured Stripe test key and charge. Only receipt lookups are allowed. |
+| `--watch sandbox` or `--watch stripe-test` | Repeats the selected pass, waiting 60 seconds between passes. Stop with Ctrl+C. |
+
+Each pass prints one JSON report with counts, checked IDs and outcomes, and a sample of the oldest items. The default limit is 20 and the allowed range is 1–100. A worker report covers only its configured ledger or charge. Run `--status` to find work left behind by a configuration change.
+
+The monitor checks the earliest due items first. An unresolved item becomes eligible again after 5, 10, 20, 40, then 60 minutes on successive attempts. The gateway stores the next check time before contacting the provider, so restarting the worker does not reset the schedule. A crash can postpone a check until that time. Manual lookups remain available.
+
+The report shows `CLEAR` for an empty queue, `PENDING` for younger items, or `REVIEW` if any item is at least 24 hours old by default. Single passes exit with code 2 for review, 1 for configuration or database errors, and 0 otherwise. Watch mode continues reporting review items. No external alert service is configured.
+
+Each sampled item in `oldest` has a `review_action`. It stays `null` until the review age. The action identifies which records to investigate. A timeout or missing record alone cannot establish that a refund failed.
+
+| Review action | Operator procedure |
+| --- | --- |
+| `CHECK_STRIPE_OPERATION` | Match the hold ID to the original test charge and operation metadata. Use [hold reconciliation](#recover-an-unresolved-refund-hold) for a fresh lookup. If the operation remains missing or ambiguous, escalate to the Stripe sandbox owner with the operation ID and audit history. Never replay a Stripe hold. |
+| `VERIFY_STRIPE_EVENT` | Locate the signed event by ID and check its charge, receipt, operation and amount against the original execution or test probe. Run the [signed event processor](#receive-signed-stripe-test-failures) for that ID. If verification still fails, leave the event pending and ask the integration owner to investigate the mismatch. |
+| `CHECK_SANDBOX_LEDGER` | Have the sandbox owner confirm the original ledger identity and continuity, then reconcile the operation. If the ledger was replaced or lost, restore it before considering [manual recovery](#recover-an-unresolved-refund-hold). |
+| `IDENTIFY_ADAPTER` | Ask the gateway owner to identify the original adapter and its recovery guarantees from the hold and audit records before attempting recovery. |
+
+If the provider cannot confirm an outcome, keep the reservation and original operation ID open for review. Never issue a replacement refund under another key. The monitor continues scheduled lookups and never performs these escalation steps automatically.
 
 ### Recover an unresolved refund hold
 
