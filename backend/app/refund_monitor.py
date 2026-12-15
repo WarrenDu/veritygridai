@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +17,7 @@ from .environment import SyntheticRefundEnvironment
 from .gateway import Gateway
 from .models import DownstreamRefund, StripeTestEvent, utcnow
 from .process_stripe_events import process_event
+from .refund_metrics import publish_metrics
 from .sandbox_adapter import configured_sandbox
 from .stripe_test_refunds import StripeTestRefundAdapter
 
@@ -133,27 +133,6 @@ def _adapter(name: str) -> RefundAdapter:
     return adapter
 
 
-def publish_metrics(directory: Path, summary: dict) -> None:
-    """Publish a complete demo-wide snapshot for the node exporter textfile collector."""
-    values = {
-        "last_completed_timestamp_seconds": int(utcnow().timestamp()),
-        "pending_holds": summary["holds"],
-        "pending_events": summary["events"],
-        "due": summary["due"],
-        "needs_review": summary["needs_review"],
-    }
-    stream = tempfile.NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="ascii", newline="\n")
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            for name, value in values.items():
-                stream.write(f"# TYPE veritygrid_refund_{name} gauge\nveritygrid_refund_{name} {value}\n")
-        temporary.chmod(0o644)
-        temporary.replace(directory / "veritygrid_refund.prom")
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group()
@@ -183,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
                 # Include abandoned ledgers and charges even when the active adapter is clear.
                 overall = report(None, limit=1, review_hours=args.review_after_hours)
                 try:
-                    publish_metrics(args.metrics_dir, overall)
+                    publish_metrics(args.metrics_dir, overall, utcnow())
                 except OSError:
                     print("Cannot publish refund monitor metrics", file=sys.stderr)
                     return 1

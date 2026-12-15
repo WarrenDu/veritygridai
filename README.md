@@ -446,6 +446,20 @@ The worker atomically replaces `veritygrid_refund.prom` after each pass. The fil
 
 Before relying on notifications, stop the timer on an isolated demo host, confirm alert delivery, restart the timer and verify recovery. Disable the timer with `sudo systemctl disable --now veritygrid-refund.timer` and remove its scrape and alert configuration when retiring the demo.
 
+#### Test alert delivery locally
+
+On Ubuntu with Python 3.11+ and the `prometheus`, `prometheus-node-exporter` and `prometheus-alertmanager` packages available, run this from the repository root.
+
+```sh
+python3 deploy/refund-monitor/check_delivery.py
+```
+
+The drill uses the worker's metrics writer and the repository's alert rules. It starts temporary processes on loopback ports with separate storage and a local webhook. It needs no Stripe key, gateway database or configured notification receiver.
+
+The first snapshot contains one overdue hold and a ten-minute-old heartbeat. After both alerts reach the webhook, the drill publishes a fresh snapshot with no holds. Expect a `firing` and a `resolved` line for each alert. Allow about three minutes for the real two-minute stale check and notification delivery. A missing notification or failed process produces a nonzero exit code.
+
+This exercises the path from snapshot publication through Alertmanager. Test the deployed timer and actual notification receiver separately using the procedure above.
+
 ### Recover an unresolved refund hold
 
 Use an organization admin bearer token and pass `?organization_id=<organization>` on each request. List open holds with `GET /api/v1/refund-holds`. The list supports `limit` and `offset`.
