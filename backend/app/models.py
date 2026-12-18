@@ -25,6 +25,8 @@ class Organization(Base):
 class OrganizationControl(Base):
     __tablename__ = "organization_controls"
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), primary_key=True)
+    daily_refund_limit: Mapped[str | None] = mapped_column(String(32))
+    monthly_refund_limit: Mapped[str | None] = mapped_column(String(32))
     execution_paused: Mapped[bool] = mapped_column(Boolean(create_constraint=True, name="ck_control_pause"), default=False)
     version: Mapped[int] = mapped_column(Integer, default=1)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

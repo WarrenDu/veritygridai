@@ -174,6 +174,17 @@ Add `"monthly_limit": "750.00"` to the refund policy and publish it for the agen
 
 Monthly spending resets at midnight UTC on the first day of each month. Failed or blocked refunds add no spending. An exact retry of a completed refund returns its stored result without consuming the budget again. The daily limit still applies, and human approval cannot override either budget. Omit `monthly_limit` or set it to `null` to leave the monthly limit disabled.
 
+### Organization-wide refund budgets
+
+An organization admin can use `GET /api/v1/organizations/{organization_id}/budget` to inspect shared daily and monthly spending, reservations, remaining amounts and UTC reset times. Use `PUT` on the same endpoint to replace both limits. For example, this body caps all agents together at $500 per day and $2,000 per month.
+
+```json
+{"daily_limit":"500.00","monthly_limit":"2000.00","reason":"Set team refund allowance"}
+```
+
+Both fields are required. Set either to `null` to disable that cap. Both start disabled. Changes are audited and invalidate prior approvals through the organization control version. Existing successful refunds and open holds count in their original UTC periods. The gateway enforces agent limits first, then returns `ORGANIZATION_DAILY_LIMIT_EXCEEDED` or `ORGANIZATION_MONTHLY_LIMIT_EXCEEDED` if the proposed total exceeds a shared cap. Apply Alembic revision `0007` before starting the updated backend on PostgreSQL. SQLite upgrades at startup.
+
+
 ## Organization emergency controls
 
 An administrator can stop new protected tool actions for their organization. Use the admin bearer token for that organization.
@@ -325,8 +336,10 @@ To check the provider itself, use a dedicated [Stripe sandbox](https://docs.stri
 Run the following once from `backend`. **This creates a test refund in Stripe.** It submits two identical one-cent refund requests with the same operation ID. The check requires the same refund ID from both requests, one matching refund in the [charge's refund list](https://docs.stripe.com/api/refunds/list), and exactly one cent refunded on the charge.
 
 ```powershell
-python -m app.stripe_test_refunds --submit-test-cent
+python -m app.stripe_test_refunds --submit-test-cent --json
 ```
+
+Save the JSON output in your private test log. It includes the check name, Unix timestamp, refund ID, amount and currency. All probe modes accept `--json`. A failed check exits nonzero without a success record. Compare the refund ID from `idempotency` with the later `aged_lookup` record. The delayed failure lookup verifies provider status only. Signed webhook delivery requires separate evidence.
 
 After a timeout or for later verification, use the read-only command with the same test charge. It looks up the operation and checks the amount. It cannot prove that Stripe returned the same ID to both submissions if either response was lost. Use a fresh charge for a new submission experiment.
 
@@ -351,7 +364,7 @@ The read-only check requires the same charge, refund ID, operation metadata, and
 
 #### Receive signed Stripe test failures
 
-The optional receiver stores failure notifications for manual or monitored review. It is disabled by default and refuses deployment mode. SQLite initializes the inbox on startup. Apply Alembic revision `0006` before using it on PostgreSQL. Use the same gateway database for the server, processing command, and monitor.
+The optional receiver stores failure notifications for manual or monitored review. It is disabled by default and refuses deployment mode. SQLite initializes the inbox on startup. Apply Alembic revision `0007` before using it on PostgreSQL. Use the same gateway database for the server, processing command, and monitor.
 
 1. Prepare a fresh test charge ending in 5126 as described above. Before submitting the test refund, use the [Stripe CLI](https://docs.stripe.com/cli) in your sandbox to forward snapshot events to the local backend.
 
@@ -551,7 +564,7 @@ Verification-only calls do not prevent execution by an external caller. Only `ex
 
 ## Security boundaries
 
-The MVP is fail-closed for unknown identities, tools, and policies. Model output is not trusted for authorization. Approvals are bound to exact action parameters and expire. Credentials are bcrypt-hashed. The SQLite demonstration uses a single writer transaction for policy evaluation, approval consumption, synthetic spending, and the audit append. Daily limits are per agent and use UTC calendar days. The order balance is tenant scoped. Existing execution records contribute to spending and reject cached retries when they lack the new action binding. Startup rotates the original shared demo credential to the three documented fixtures.
+The MVP is fail-closed for unknown identities, tools, and policies. Model output is not trusted for authorization. Approvals are bound to exact action parameters and expire. Credentials are bcrypt-hashed. The SQLite demonstration uses a single writer transaction for policy evaluation, approval consumption, synthetic spending, and the audit append. Agent and organization daily limits use UTC calendar days. The order balance is tenant scoped. Existing execution records contribute to spending and reject cached retries when they lack the new action binding. Startup rotates the original shared demo credential to the three documented fixtures.
 
 ## Local Docker deployment
 

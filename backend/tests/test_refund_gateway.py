@@ -1801,7 +1801,7 @@ def test_sqlite_upgrade_adds_stripe_event_inbox(gateway_database):
     with client() as api:
         assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
         with db.SessionLocal() as session:
-            assert session.scalar(text("PRAGMA user_version")) == 5
+            assert session.scalar(text("PRAGMA user_version")) == 6
             assert session.query(StripeTestEvent).count() == 0
 
 
@@ -1823,4 +1823,80 @@ def test_sqlite_upgrade_preserves_open_refund_monitor_items(gateway_database):
     with client(), db.SessionLocal() as session:
         old = session.get(StripeTestEvent, "evt_old")
         assert old.monitor_attempts == 0 and old.next_check_at is None and old.processed_at is None
-        assert session.scalar(text("PRAGMA user_version")) == 5
+        assert session.scalar(text("PRAGMA user_version")) == 6
+
+
+@pytest.mark.parametrize("period", ["daily", "monthly"])
+def test_shared_budget_serializes_different_agents(period):
+    from concurrent.futures import ThreadPoolExecutor
+    from decimal import Decimal
+
+    url = "/api/v1/organizations/demo-org/budget"
+    change = {"daily_limit": None, "monthly_limit": None, "reason": "Shared cap"}
+    with client() as api:
+        assert api.put(url, headers=REVIEWER, json=change).status_code == 401
+        assert api.get(url, headers=REVIEWER).status_code == 401
+        assert api.put(url, headers=ADMIN, json={**change, "daily_limit": "0.001"}).status_code == 422
+        cap = {**change, f"{period}_limit": "75.00"}
+        assert api.put(url, headers=ADMIN, json=cap).status_code == 200
+
+        def execute(agent):
+            payload = refund_payload(agent=agent, idempotency_key=agent)
+            return api.post("/api/v1/execute", json=payload).json()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(execute, ("permitted", "approval")))
+        assert sorted(r["execution_status"] for r in results) == ["BLOCKED", "SUCCEEDED"]
+        assert any(r.get("reason_codes") == [f"ORGANIZATION_{period.upper()}_LIMIT_EXCEEDED"] for r in results)
+        exact = refund_payload(amount="25.00", idempotency_key="exact")
+        assert api.post("/api/v1/execute", json=exact).json()["execution_status"] == "SUCCEEDED"
+        snapshot = api.get(url, headers=ADMIN).json()[period]
+        assert Decimal(snapshot["spent"]) == 75
+        assert Decimal(snapshot["remaining"]) == 0
+        assert api.put(url, headers=ADMIN, json=change).json()[period]["limit"] is None
+
+
+def test_shared_budget_counts_another_agents_hold(monkeypatch, tmp_path):
+    from decimal import Decimal
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "shared.db", defer=True)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        url = "/api/v1/organizations/demo-org/budget"
+        change = {"daily_limit": "60", "monthly_limit": None, "reason": "Count existing holds"}
+        snapshot = api.put(url, headers=ADMIN, json=change).json()["daily"]
+        assert Decimal(snapshot["reserved"]) == 50
+        assert Decimal(snapshot["remaining"]) == 10
+        other = refund_payload(agent="approval", amount="15.00", idempotency_key="other")
+        assert api.post("/api/v1/execute", json=other).json()["reason_codes"] == ["ORGANIZATION_DAILY_LIMIT_EXCEEDED"]
+        assert len(adapter.submissions) == 1
+
+
+def test_corrupt_shared_limit_blocks_execution():
+    from app.models import OrganizationControl
+
+    with client() as api:
+        with db.SessionLocal.begin() as session:
+            session.get(OrganizationControl, "demo-org").daily_refund_limit = "Infinity"
+        result = api.post("/api/v1/execute", json=refund_payload()).json()
+        assert result["reason_codes"] == ["ORGANIZATION_CONTROL_UNAVAILABLE"]
+
+
+@pytest.mark.skipif(bool(getenv("VERITYGRID_TEST_POSTGRES_URL")), reason="SQLite startup upgrade")
+def test_shared_budget_upgrade_keeps_existing_pause(gateway_database):
+    from sqlalchemy import text
+
+    config = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
+    with gateway_database.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "0006")
+        connection.execute(text("INSERT INTO organizations (id, name, created_at) VALUES ('demo-org', 'demo', CURRENT_TIMESTAMP)"))
+        connection.execute(text(
+            "INSERT INTO organization_controls (organization_id, execution_paused, version, updated_at) "
+            "VALUES ('demo-org', 1, 2, CURRENT_TIMESTAMP)"
+        ))
+    with client() as api:
+        assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json()["execution_paused"]
+        snapshot = api.get(f"{DEMO_CONTROLS}/budget", headers=ADMIN).json()
+        assert snapshot["daily"]["limit"] is None and snapshot["monthly"]["limit"] is None
