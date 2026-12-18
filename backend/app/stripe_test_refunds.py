@@ -1,6 +1,7 @@
 """Stripe sandbox contract check for a dedicated demo charge. Never accepts live keys."""
 
 import argparse
+import json
 import os
 import re
 import time
@@ -185,7 +186,7 @@ class StripeTestRefundAdapter:
         if refund is None or refund.amount != 1 or refund.status != "failed":
             raise DownstreamUnavailable("No matching late failure confirmed. Retry the read-only check later")
 
-    def check_contract(self, *, submit: bool, require_aged: bool = False) -> None:
+    def check_contract(self, *, submit: bool, require_aged: bool = False) -> StripeRefund:
         """Probe one dedicated test charge, or reconcile a prior probe using GET only."""
         if submit and require_aged:
             raise ValueError("The aged-refund check is read-only")
@@ -206,28 +207,47 @@ class StripeTestRefundAdapter:
             raise DownstreamUnavailable("Could not reconcile exactly one test cent")
         if require_aged and (found.created is None or time.time() - found.created < 24 * 3600):
             raise DownstreamUnavailable("The matching refund must be at least 24 hours old")
+        return found
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--submit-test-cent", action="store_true", help="Submit the same one-cent test refund twice")
     mode.add_argument("--check-aged", action="store_true", help="Look up a test refund at least 24 hours old")
     mode.add_argument("--submit-failure-cent", action="store_true", help="Start a delayed failure on test Visa 5126")
     mode.add_argument("--check-failure", metavar="REFUND_ID", help="Read the original delayed-failure receipt")
-    args = parser.parse_args()
+    parser.add_argument("--json", action="store_true", help="Print a JSON record on success")
+    args = parser.parse_args(argv)
     try:
         adapter = StripeTestRefundAdapter(
             os.getenv("VERITYGRID_STRIPE_TEST_KEY", ""), os.getenv("VERITYGRID_STRIPE_TEST_CHARGE", ""),
         )
         if args.submit_failure_cent:
             receipt_id = adapter.submit_failure_probe()
-            print(f"Initial test refund succeeded. Run --check-failure {receipt_id} in a few minutes.")
+            check = "initial_failure_probe_submission"
+            message = f"Initial test refund succeeded. Run --check-failure {receipt_id} in a few minutes."
         elif args.check_failure is not None:
             adapter.check_failure_probe(args.check_failure)
-            print("The original one-cent test refund now reports failure.")
+            receipt_id = args.check_failure
+            check = "delayed_failure_lookup"
+            message = "The original one-cent test refund now reports failure."
         else:
-            adapter.check_contract(submit=args.submit_test_cent, require_aged=args.check_aged)
-            print("Idempotency and reconciliation passed." if args.submit_test_cent else "One test cent reconciled.")
+            refund = adapter.check_contract(submit=args.submit_test_cent, require_aged=args.check_aged)
+            receipt_id = refund.id
+            check = "idempotency" if args.submit_test_cent else "aged_lookup" if args.check_aged else "lookup"
+            message = "Idempotency and reconciliation passed." if args.submit_test_cent else "One test cent reconciled."
     except (ValueError, DownstreamUnavailable) as error:
         raise SystemExit(str(error)) from None
+    if args.json:
+        print(json.dumps({
+            "provider": "stripe_test", "check": check, "result": "passed",
+            "checked_at_unix": int(time.time()), "refund_id": receipt_id,
+            "amount_cents": 1, "currency": "usd",
+        }))
+    else:
+        print(message)
+
+
+if __name__ == "__main__":
+    main()

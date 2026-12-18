@@ -1,10 +1,11 @@
+import json
 from decimal import Decimal
 
 import httpx
 import pytest
 
 from app.downstream import DownstreamUnavailable
-from app.stripe_test_refunds import StripeTestRefundAdapter
+from app.stripe_test_refunds import StripeTestRefundAdapter, main
 
 
 CHARGE = {
@@ -139,7 +140,13 @@ def test_receipt_lookup_rejects_cross_binding_and_uses_only_get(stripe):
                for method, path, *_ in requests)
 
 
-def test_delayed_failure_probe_requires_original_one_cent_receipt(stripe):
+@pytest.fixture
+def probe_env(monkeypatch):
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_KEY", "sk_test_fixture")
+    monkeypatch.setenv("VERITYGRID_STRIPE_TEST_CHARGE", "ch_fixture")
+
+
+def test_delayed_failure_probe_requires_original_one_cent_receipt(stripe, probe_env, capsys):
     adapter, requests, replies = stripe
     fixture = {**CHARGE, "payment_method_details": {"type": "card", "card": {"brand": "visa", "last4": "5126"}}}
     original = {}
@@ -153,18 +160,22 @@ def test_delayed_failure_probe_requires_original_one_cent_receipt(stripe):
     with pytest.raises(DownstreamUnavailable, match="5126"):
         adapter.submit_failure_probe()
     replies.extend([fixture, page(), create])
-    receipt = adapter.submit_failure_probe()
+    main(["--submit-failure-cent", "--json"])
+    record = json.loads(capsys.readouterr().out)
+    assert record["check"] == "initial_failure_probe_submission"
+    receipt = record["refund_id"]
     assert receipt == "re_fixture"
     for changes in ({}, {"status": "failed", "amount": 2}, {"status": "failed", "id": "re_other"}):
         replies.extend([fixture, {**original, **changes}])
         with pytest.raises(DownstreamUnavailable, match="No matching"):
             adapter.check_failure_probe(receipt)
     replies.extend([fixture, {**original, "status": "failed"}])
-    adapter.check_failure_probe(receipt)
+    main(["--check-failure", receipt, "--json"])
+    assert json.loads(capsys.readouterr().out)["check"] == "delayed_failure_lookup"
     assert sum(method == "POST" for method, *_ in requests) == 1
 
 
-def test_aged_refund_check_requires_provider_timestamp_and_never_posts(stripe, monkeypatch):
+def test_aged_refund_check_requires_provider_timestamp_and_never_posts(stripe, monkeypatch, probe_env, capsys):
     from uuid import NAMESPACE_URL, uuid5
     import app.stripe_test_refunds as stripe_module
 
@@ -181,12 +192,13 @@ def test_aged_refund_check_requires_provider_timestamp_and_never_posts(stripe, m
         with pytest.raises(DownstreamUnavailable, match="24 hours"):
             adapter.check_contract(submit=False, require_aged=True)
     replies.extend([charged, page({**refund, "created": now - 86400}), charged])
-    adapter.check_contract(submit=False, require_aged=True)
+    main(["--check-aged", "--json"])
+    assert json.loads(capsys.readouterr().out)["check"] == "aged_lookup"
     assert all(method == "GET" for method, *_ in requests)
 
 
-def test_contract_probe_checks_one_cent_and_can_reconcile_without_post(stripe):
-    adapter, requests, replies = stripe
+def test_contract_probe_checks_one_cent_and_can_reconcile_without_post(stripe, probe_env, capsys):
+    _, requests, replies = stripe
     created = []
 
     def create(headers, options):
@@ -198,15 +210,23 @@ def test_contract_probe_checks_one_cent_and_can_reconcile_without_post(stripe):
 
     charged = {**CHARGE, "amount_refunded": 1}
     replies.extend([CHARGE, page(), create, create, lambda *_: page(created[0]), charged])
-    adapter.check_contract(submit=True)
+    main(["--submit-test-cent", "--json"])
+    record = json.loads(capsys.readouterr().out)
+    assert isinstance(record.pop("checked_at_unix"), int)
+    assert record == {
+        "provider": "stripe_test", "check": "idempotency", "result": "passed",
+        "refund_id": "re_fixture", "amount_cents": 1, "currency": "usd",
+    }
     assert len(created) == 2 and created[0] == created[1]
     requests.clear()
     replies.extend([charged, page(created[0]), charged])
-    adapter.check_contract(submit=False)
+    main(["--json"])
+    assert json.loads(capsys.readouterr().out)["check"] == "lookup"
     assert all(method == "GET" for method, *_ in requests)
     replies.extend([CHARGE, page({**REFUND, "status": "pending"})])
-    with pytest.raises(DownstreamUnavailable, match="fresh"):
-        adapter.check_contract(submit=True)
+    with pytest.raises(SystemExit, match="fresh"):
+        main(["--submit-test-cent", "--json"])
+    assert capsys.readouterr().out == ""
     assert all(method == "GET" for method, *_ in requests)
 
 

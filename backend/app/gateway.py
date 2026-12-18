@@ -395,6 +395,8 @@ class Gateway:
             ).all()
             executed_at = utcnow()
             spending = RefundSpending(executed_at)
+            shared = RefundSpending(executed_at)
+            control = read_organization_control(self.db, organization_id)
             monthly_limit = policy.rules.get("monthly_limit")
             order_id = parameters["order_id"]
             order_total = Decimal(0)
@@ -405,6 +407,7 @@ class Gateway:
                 if refund["order_id"] == order_id:
                     order_total += previous_amount
                     duplicate |= previous_amount == refund_amount
+                shared.add(previous_amount, execution.created_at)
                 if execution.agent_id == agent_id:
                     spending.add(previous_amount, execution.created_at)
             reservations = self.db.scalars(select(DownstreamRefund).filter_by(organization_id=organization_id))
@@ -413,6 +416,7 @@ class Gateway:
                 if reservation.order_id == order_id:
                     order_total += reserved_amount
                     duplicate |= reserved_amount == refund_amount
+                shared.add(reserved_amount, reservation.reserved_at)
                 if reservation.agent_id == agent_id:
                     spending.add(reserved_amount, reservation.reserved_at)
             budget_block = None
@@ -420,6 +424,14 @@ class Gateway:
                 budget_block = "DAILY_LIMIT_EXCEEDED"
             elif monthly_limit is not None and spending.monthly + refund_amount > Decimal(monthly_limit):
                 budget_block = "MONTHLY_LIMIT_EXCEEDED"
+            elif control is None:
+                budget_block = "ORGANIZATION_CONTROL_UNAVAILABLE"
+            elif (control.daily_refund_limit is not None
+                  and shared.daily + refund_amount > Decimal(control.daily_refund_limit)):
+                budget_block = "ORGANIZATION_DAILY_LIMIT_EXCEEDED"
+            elif (control.monthly_refund_limit is not None
+                  and shared.monthly + refund_amount > Decimal(control.monthly_refund_limit)):
+                budget_block = "ORGANIZATION_MONTHLY_LIMIT_EXCEEDED"
             if budget_block is not None:
                 append_audit(self.db, organization_id, {
                     "event": "execution_blocked", "reason": budget_block,

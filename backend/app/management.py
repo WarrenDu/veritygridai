@@ -235,10 +235,72 @@ def budget_period(spent: Decimal, reserved: Decimal, limit: Decimal | None, rese
     return RefundBudgetPeriod(spent=spent, reserved=reserved, limit=limit, remaining=remaining, resets_at=resets_at)
 
 
+SharedLimit = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+
+
+class SharedBudgetChange(OperatorReason):
+    daily_limit: SharedLimit | None
+    monthly_limit: SharedLimit | None
+
+
+class SharedBudget(BaseModel):
+    as_of: datetime
+    daily: RefundBudgetPeriod
+    monthly: RefundBudgetPeriod
+
+
+def shared_snapshot(db: Session, control: OrganizationControl) -> SharedBudget:
+    spent, held = refund_totals(db, control.organization_id)
+    daily = Decimal(control.daily_refund_limit) if control.daily_refund_limit is not None else None
+    monthly = Decimal(control.monthly_refund_limit) if control.monthly_refund_limit is not None else None
+    return SharedBudget(
+        as_of=spent.as_of,
+        daily=budget_period(spent.daily, held.daily, daily, spent.daily_reset),
+        monthly=budget_period(spent.monthly, held.monthly, monthly, spent.monthly_reset),
+    )
+
+
+@router.get("/organizations/{organization_id}/budget")
+def organization_budget(organization_id: str, auth: Auth, db: ReadDB) -> SharedBudget:
+    require_operator(organization_id, "ADMIN", auth)
+    return shared_snapshot(db, require_control(db, organization_id))
+
+
+@router.put("/organizations/{organization_id}/budget")
+def replace_organization_budget(
+    organization_id: str, payload: SharedBudgetChange, auth: Auth, db: WriteDB,
+) -> SharedBudget:
+    operator_id = require_operator(organization_id, "ADMIN", auth) or "demo-admin"
+    control = require_control(db, organization_id)
+    daily = format(payload.daily_limit, ".2f") if payload.daily_limit is not None else None
+    monthly = format(payload.monthly_limit, ".2f") if payload.monthly_limit is not None else None
+    previous = (control.daily_refund_limit, control.monthly_refund_limit)
+    if previous != (daily, monthly):
+        control.daily_refund_limit = daily
+        control.monthly_refund_limit = monthly
+        control.version += 1
+        control.updated_at = utcnow()
+        control.operator_id = operator_id
+        control.reason = payload.reason
+        append_audit(db, organization_id, {
+            "event": "organization_refund_budget_changed", "version": control.version,
+            "previous_daily_limit": previous[0], "previous_monthly_limit": previous[1],
+            "daily_limit": daily, "monthly_limit": monthly, "reason": payload.reason,
+        }, operator_id=operator_id)
+    return shared_snapshot(db, control)
+
+
 @router.get("/agents/{agent_id}/budget", response_model=AgentRefundBudget)
 def agent_refund_budget(agent_id: str, organization_id: str, auth: Auth, db: ReadDB) -> AgentRefundBudget:
     require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
+    spending, reserved = refund_totals(db, organization_id, agent_id)
+    return agent_budget_snapshot(db, organization_id, agent_id, spending, reserved)
+
+
+def refund_totals(
+    db: Session, organization_id: str, agent_id: str | None = None,
+) -> tuple[RefundSpending, RefundSpending]:
     spending = RefundSpending(utcnow())
     reserved = RefundSpending(spending.as_of)
     start = utc_midnight(spending.month_start)
@@ -252,7 +314,6 @@ def agent_refund_budget(agent_id: str, organization_id: str, auth: Auth, db: Rea
         literal(False),
     ).where(
         ExecutionRecord.organization_id == organization_id,
-        ExecutionRecord.agent_id == agent_id,
         ExecutionRecord.tool_name == "issue_refund",
         ExecutionRecord.status == "SUCCEEDED",
         ExecutionRecord.created_at >= start,
@@ -260,14 +321,21 @@ def agent_refund_budget(agent_id: str, organization_id: str, auth: Auth, db: Rea
     )
     holds = select(DownstreamRefund.amount, DownstreamRefund.reserved_at, literal(True)).where(
         DownstreamRefund.organization_id == organization_id,
-        DownstreamRefund.agent_id == agent_id,
         DownstreamRefund.reserved_at >= start,
         DownstreamRefund.reserved_at < end,
     )
+    if agent_id is not None:
+        executions = executions.where(ExecutionRecord.agent_id == agent_id)
+        holds = holds.where(DownstreamRefund.agent_id == agent_id)
     # Read posted refunds and holds together so reconciliation cannot count one twice.
     for amount, created_at, is_reserved in db.execute(union_all(executions, holds)):
         (reserved if is_reserved else spending).add(Decimal(amount), created_at)
+    return spending, reserved
 
+
+def agent_budget_snapshot(
+    db: Session, organization_id: str, agent_id: str, spending: RefundSpending, reserved: RefundSpending,
+) -> AgentRefundBudget:
     policies = active_refund_policies(db, organization_id, agent_id)
     version = None
     rules = None
