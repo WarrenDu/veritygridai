@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useReducer, useState } from "react";
 import { OperatorHeader } from "../operator";
+import { BudgetEditor, RefundHolds } from "./refunds";
 import { initial, readOverview, summarize, transition } from "./model.mjs";
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -36,7 +37,7 @@ function Activity({ activity, summary }) {
   </section>;
 }
 
-function Budgets({ budget }) {
+function Budgets({ budget, children }) {
   return <section className="panel budgets"><h2>Shared refund budget</h2>
     <p>All agents · UTC periods</p>
     {["daily", "monthly"].map(period => {
@@ -50,13 +51,16 @@ function Budgets({ budget }) {
         <p>{limit === null ? "No shared limit" : money.format(remaining) + " left of " + money.format(limit)}</p>
       </div>;
     })}
+    {children}
   </section>;
 }
 
 export default function Overview() {
   const [{ busy, error, data, days }, dispatch] = useReducer(transition, initial);
   const [session, setSession] = useState(null);
+  const [notice, setNotice] = useState("");
   async function load(credentials, range) {
+    setNotice("");
     dispatch({ type: "load" });
     try {
       const snapshot = await readOverview(credentials, range);
@@ -74,7 +78,7 @@ export default function Overview() {
   const summary = data && summarize(data.activity);
   return <>
     <OperatorHeader section="overview" session={session} busy={busy}
-      onDisconnect={() => { setSession(null); dispatch({ type: "disconnect" }); }} />
+      onDisconnect={() => { setSession(null); setNotice(""); dispatch({ type: "disconnect" }); }} />
     <main className="shell overview">
       <div className="intro"><h1>Organization overview</h1>
         <p>{data ? "Updated " + new Date(data.budget.as_of).toLocaleString() : "Check policy decisions, pending approvals and refund spending."}</p>
@@ -99,8 +103,18 @@ export default function Overview() {
           <div className="panel">Pending approvals<strong>{data.pending_approvals}</strong><Link href="/">Review queue →</Link></div>
           <div className="panel">Active agents<strong>{data.active_agents}</strong><Link href="/agents">Manage agents →</Link></div>
         </div>
+        {notice && <p className="notice" role="status">{notice}</p>}
         <div className="insights"><Activity activity={data.activity} summary={summary} />
-          <Budgets budget={data.budget} /></div>
+          <Budgets budget={data.budget}>
+            <BudgetEditor session={session} budget={data.budget} disabled={busy || Boolean(error)}
+              onSaved={budget => {
+                dispatch({ type: "success", days, data: { ...data, budget } });
+                load(session, days);
+                setNotice("Shared limits saved. Existing approvals must be requested again.");
+              }} />
+          </Budgets>
+        </div>
+        <RefundHolds session={session} />
       </>}
     </main>
   </>;

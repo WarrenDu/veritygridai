@@ -96,5 +96,6 @@
 - [x] Add responsive operator navigation and a tenant-scoped overview at `/overview` without changing the reviewer queue URL.
 - [x] Show 7- and 30-day UTC verification counts, current approval backlog, active agents, pause state and shared refund budget usage.
 - [x] Exercise tenant isolation, role checks, expired approvals, date windows, refresh failures and desktop/mobile browser flows.
-- [ ] Add admin editing of shared budget limits and a read-only refund reconciliation view.
+- [x] Let admins review and edit shared daily and monthly limits with a required reason and stale-edit protection.
+- [x] List open refund holds by age with read-only pagination and independent refresh.
 - [ ] Improve onboarding and accessibility, then test cross-page operator workflows.
