@@ -1,0 +1,14 @@
+route:
+  receiver: refund-inbox
+  group_by: [alertname, instance]
+  group_wait: 2s
+  group_interval: 5s
+  repeat_interval: 4h
+receivers:
+  - name: refund-inbox
+    webhook_configs:
+      - url: http://127.0.0.1:19094/alerts
+        send_resolved: true
+        http_config:
+          authorization:
+            credentials_file: /run/credentials/veritygrid-alertmanager.service/token

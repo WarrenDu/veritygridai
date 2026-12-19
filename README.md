@@ -436,6 +436,8 @@ If the provider cannot confirm an outcome, keep the reservation and original ope
 
 ### Supervise demo refund checks on Linux
 
+For a fresh, isolated Ubuntu VM with a synthetic ledger and a persistent Alertmanager inbox, use the [demo VM instructions](deploy/refund-monitor/README.md). The manual instructions below are for a demo host with an existing gateway database and monitoring stack.
+
 The optional [systemd units and Prometheus rules](deploy/refund-monitor/) run one worker per host. The timer starts a pass at boot and waits one minute after each completed or failed pass. The service limits each pass to five lookups and stops it after three minutes. Exit code 2 is an expected review outcome. The timer retries on the next interval. The monitor still refuses deployment mode.
 
 1. Install the project in `/opt/veritygrid` with backend dependencies in `/opt/veritygrid/.venv`. Use a dedicated `veritygrid` account with access to the upgraded gateway database. Keep the database outside home and temporary directories. For SQLite the account needs write access to the database directory.
