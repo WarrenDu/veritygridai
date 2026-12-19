@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Run from the repository root with a pinned SSH destination and a disposable VM.
+set -euo pipefail
+umask 077
+test "$#" -gt 0 || { echo "Supply SSH options and a demo host" >&2; exit 2; }
+vm=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes "$@")
+fixture=backend/tests/provider_rehearsal
+work=$(mktemp -d)
+remote=""
+containers=()
+cleanup() {
+    set +e
+    if [[ -n ${tunnel:-} ]]; then kill "$tunnel" 2>/dev/null; wait "$tunnel" 2>/dev/null; fi
+    for id in "${containers[@]}"; do docker stop -t 2 "$id" >/dev/null; done
+    if [[ "$remote" =~ ^/tmp/vg-rehearsal\.[a-zA-Z0-9]{8}$ ]]; then
+        "${vm[@]}" "cd '$remote' && if test -s server.pid; then
+            pid=\$(cat server.pid)
+            if test \"\$(readlink /proc/\$pid/cwd)\" = '$remote'; then kill -TERM \"\$pid\"; fi
+        fi" </dev/null
+        "${vm[@]}" "rm -rf -- '$remote'" </dev/null
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+remote=$("${vm[@]}" 'mktemp -d /tmp/vg-rehearsal.XXXXXXXX' </dev/null)
+[[ "$remote" =~ ^/tmp/vg-rehearsal\.[a-zA-Z0-9]{8}$ ]]
+echo "Preparing disposable provider and VM directory"
+script=$(realpath "$fixture/prepare.py")
+(
+    cd "$work"
+    python3 "$script"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout key.pem -out cert.pem 2>/dev/null
+)
+pin=$(openssl x509 -in "$work/cert.pem" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A)
+tar -C "$work" -cf - key.pem cert.pem client.json | "${vm[@]}" "cd '$remote' && umask 077 && tar xf -"
+# The private parent directory remains mode 0700. Only these individual files are mounted.
+chmod 644 "$work"/{key.pem,cert.pem,rehearsal-realm.json}
+containers+=("$(docker run --rm -d -p 127.0.0.1:18443:8443 \
+    -v "$work/key.pem:/tmp/key.pem:ro" -v "$work/cert.pem:/tmp/cert.pem:ro" \
+    -v "$work/rehearsal-realm.json:/opt/keycloak/data/import/rehearsal-realm.json:ro" \
+    quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 \
+    start-dev --import-realm --http-enabled=false --hostname=https://localhost:18443 \
+    --https-certificate-file=/tmp/cert.pem --https-certificate-key-file=/tmp/key.pem)")
+containers+=("$(docker run --rm -d -p 127.0.0.1:16379:6379 redis:7-alpine redis-server --save "" --appendonly no)")
+containers+=("$(docker run --rm -d -p 127.0.0.1:13101:3000 "${DASHBOARD_IMAGE:?Set DASHBOARD_IMAGE to a local dashboard build}")")
+git ls-files -z -- backend/app backend/migrations backend/alembic.ini backend/pyproject.toml >"$work/inputs"
+tar -cf - --null -T "$work/inputs" backend/tests/provider_rehearsal/serve.py |
+    "${vm[@]}" "cd '$remote' && tar xf - --strip-components=1 && python3 -m venv venv && venv/bin/pip install --disable-pip-version-check -q '.[oidc]'"
+for i in {1..90}; do
+    if curl -fs --max-time 3 --cacert "$work/cert.pem" https://localhost:18443/realms/rehearsal/.well-known/openid-configuration >/dev/null; then break; fi
+    sleep 1
+done
+curl -fsS --cacert "$work/cert.pem" https://localhost:18443/realms/rehearsal/.well-known/openid-configuration >/dev/null
+echo "Keycloak discovery verified"
+env_cmd="cd '$remote' && export VERITYGRID_DATABASE_URL=sqlite:///rehearsal.db PYTHONPATH=. &&"
+ssh -n -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+    -L 127.0.0.1:18444:127.0.0.1:18444 -R 127.0.0.1:18443:127.0.0.1:18443 \
+    -R 127.0.0.1:16379:127.0.0.1:16379 -R 127.0.0.1:13101:127.0.0.1:13101 "$@" \
+    "$env_cmd umask 077 && venv/bin/alembic upgrade head && exec timeout 300 venv/bin/python tests/provider_rehearsal/serve.py >access.log 2>server.log" &
+tunnel=$!
+for i in {1..60}; do
+    if curl -fs --max-time 3 --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null 2>&1; then break; fi
+    if ! kill -0 "$tunnel" 2>/dev/null; then
+        "${vm[@]}" "cd '$remote' && grep -Eo '^[[:alnum:].]+(Error|Exception):' server.log | tail -3" </dev/null
+        exit 1
+    fi
+    sleep 1
+done
+curl -fsS --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null
+echo "Isolated HTTPS gateway ready"
+coproc DRIVER { "${BROWSER_PYTHON:-python3}" -u "$fixture/browser.py" "$pin"; }
+driver=$DRIVER_PID
+input=${DRIVER[1]}
+output=${DRIVER[0]}
+cat "$work/password" >&"$input"
+read -r -t 100 marker <&"$output"
+[[ "${marker%$'\r'}" == READY ]]
+"${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --organization alpha --confirm-revoke org/alpha" </dev/null
+echo RECOVERED >&"$input"
+read -r -t 100 marker <&"$output"
+[[ "${marker%$'\r'}" == RESET_ALL ]]
+"${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --all-organizations --confirm-revoke all-organizations && venv/bin/python tests/provider_rehearsal/serve.py --verify" </dev/null
+echo RECOVERED >&"$input"
+read -r -t 100 marker <&"$output"
+[[ "${marker%$'\r'}" == PASSED ]]
+wait "$driver"
+"${vm[@]}" "cd '$remote' && grep -q 'GET /auth/callback HTTP/' access.log && ! grep -Eq 'code=|state=|nonce=|session_state=' access.log server.log" </dev/null
+echo "PASS - Keycloak, scoped and global recovery, role denial, logout, audit chains and query suppression"

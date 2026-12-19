@@ -155,3 +155,24 @@ Existing operator bearer tokens, agent credentials, upstream provider sessions a
 ### Gateway launch settings
 
 Use `python -m app.server` from backend or the gateway container's default command. The launcher drops query strings from Uvicorn access records and ignores forwarding headers by default. Direct invocations of Uvicorn bypass these settings. Only set `VERITYGRID_TRUSTED_PROXY_IPS` to a comma-separated list of individual proxy IP addresses after restricting origin access and configuring the proxy to overwrite incoming forwarded headers. Never trust an address shared with arbitrary clients. Verify actual ingress logs, traces and error reporting separately with synthetic markers. No public login router is enabled.
+
+## Phase 12.2 - Private Keycloak rehearsal
+
+The opt-in rehearsal runs the isolated adapter in a temporary Python environment on a Linux VM. A disposable Keycloak realm performs the real authorization code exchange. The host runs the dashboard, Keycloak and Redis on loopback. SSH carries the traffic between host and VM. The isolated server pins the test certificate, checks the issuer and exact endpoint URLs, and loads the realm's RS256 verification keys once. Chrome accepts only the additional temporary certificate key for this drill. Existing deployment databases and identity providers are outside its scope.
+
+### Repeat the drill
+
+Use a trusted single-user Linux test host with Bash, Docker, OpenSSL, curl, Git, Python 3, Chrome and Playwright. The VM needs Python 3.11 or newer with venv, GNU timeout, pip package access, a pinned SSH host key and authorized loopback forwarding in both directions. Reserve local ports 13101, 16379, 18443 and 18444 on both machines. Use an SSH destination that limits remote forwarding to loopback. Leave other users off these hosts during the run. Use a clean checkout and build the dashboard from the same revision.
+
+From the repository root run the following with your test VM alias in place of `demo-vm`. Set `BROWSER_PYTHON` to a Python executable with Playwright installed if it differs from `python3`.
+
+```bash
+docker build -t vg-rehearsal-dashboard:local dashboard
+DASHBOARD_IMAGE=vg-rehearsal-dashboard:local bash backend/tests/provider_rehearsal/run.sh demo-vm
+```
+
+The runner creates a private temporary workspace and realm with random credentials. It migrates a fresh SQLite database to head and enrolls the synthetic subject as alpha administrator and beta reviewer. It exchanges phase markers with Chrome through pipes. Avoid shell tracing. No operator-supplied password or production database URL is needed.
+
+A passing run verifies current and pending login invalidation for alpha, continued beta access, fresh authentication, logout, denial of beta administrator access, deployment-wide revocation, both audit chains and callback query suppression. The runner stops temporary services and removes its test directories on exit. After an interrupted SSH connection, check the VM for remaining test processes and temporary files. Never reuse test keys or realm settings.
+
+The demo drill uses direct TLS over SSH. Repeat proxy trust, quota sizing, key rollover, session expiry and recovery checks against the intended deployment before enabling public sign-in.
