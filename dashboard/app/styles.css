@@ -110,7 +110,7 @@ legend { font-weight: 600; }
 .control-card { display: grid; gap: 1rem; }
 .control-card > button { justify-self: start; }
 .audit-toolbar { align-items: end; flex-wrap: wrap; }
-.audit-toolbar label { position: relative; }
+.audit-toolbar label { position: relative; min-width: 0; max-width: 100%; }
 .audit-toolbar label::after {
   content: "";
   width: .45rem;
@@ -124,6 +124,9 @@ legend { font-weight: 600; }
   pointer-events: none;
 }
 .audit-toolbar select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
   appearance: none;
   background: var(--surface);
   color: var(--ink);
