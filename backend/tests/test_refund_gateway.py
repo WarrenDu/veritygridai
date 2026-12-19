@@ -1856,6 +1856,25 @@ def test_shared_budget_serializes_different_agents(period):
         assert api.put(url, headers=ADMIN, json=change).json()[period]["limit"] is None
 
 
+def test_shared_budget_rejects_stale_dashboard_edits():
+    url = "/api/v1/organizations/demo-org/budget"
+    with client() as api:
+        original = api.get(url.replace("/budget", "/overview"), headers=ADMIN).json()["budget"]
+        change = {"daily_limit": "50.01", "monthly_limit": None, "reason": "First edit",
+                  "expected_version": original["version"]}
+        assert api.put(url, headers=REVIEWER, json=change).status_code == 401
+        saved = api.put(url, headers=ADMIN, json=change).json()
+        assert saved["version"] == original["version"] + 1
+        stale = api.put(url, headers=ADMIN, json={**change, "daily_limit": None})
+        assert stale.status_code == 409
+        latest = api.get(url, headers=ADMIN).json()
+        assert latest["daily"]["limit"] == "50.01"
+        assert latest["version"] == saved["version"]
+        cleared = api.put(url, headers=ADMIN, json={**change, "daily_limit": None,
+                                                    "expected_version": latest["version"]})
+        assert cleared.json()["daily"]["limit"] is None
+
+
 def test_operator_overview_is_admin_only_and_tenant_scoped():
     from datetime import timedelta
     from app.models import VerificationDecision, ApprovalRequest, utcnow

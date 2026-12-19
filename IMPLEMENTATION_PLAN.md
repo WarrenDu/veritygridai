@@ -55,6 +55,8 @@ The [deployment guide](infrastructure/README.md) defines the cost boundary and r
 
 ## Phase 10 — Product experience and dashboard
 
+Admins can edit shared limits from the overview. The dashboard supplies the organization control version with both limits and an audit reason. A concurrent budget or pause change returns HTTP 409 and requires a refresh. Existing API clients can omit the version. The separate open-holds list reads ten items at a time and never initiates settlement or replay.
+
 Start with the admin overview at `/overview`. Aggregate verification decisions by UTC date on the server. Keep current actionable approvals distinct from historical approval decisions. Reuse the existing shared budget and execution controls. Never send action parameters or credentials in aggregate results. Navigation keeps the reviewer queue at `/`.
 
 Test each increment with `python -m pytest -q` from `backend` and `npm test` from `dashboard`. For optional end-to-end checks, run `python dashboard/tests/overview_browser.py` from the repository root with Playwright, Chrome, the local demo stack and its admin token in `VERITYGRID_DEMO_ADMIN_TOKEN`. This checks real reads, then intercepts browser responses to test populated charts and refresh failures without writing gateway records.

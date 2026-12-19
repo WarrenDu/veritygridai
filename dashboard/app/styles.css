@@ -180,6 +180,21 @@ legend { font-weight: 600; }
 }
 .overview .toolbar, .legend, .selected-day { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
 .overview .filters { margin-left: auto; }
+.edit-limits { margin-top: 1rem; width: 100%; }
+.limit-editor { border: 1px solid var(--line); border-radius: 16px; color: var(--ink); padding: 1.5rem; width: min(465px, 94vw); }
+.limit-editor::backdrop { background: #0d213c88; }
+.limit-editor form, .limit-editor fieldset { display: grid; gap: 1rem; min-width: 0; overflow-wrap: anywhere; }
+.limit-editor fieldset { border: 1px solid var(--line); border-radius: 9px; padding: .85rem; margin: 0; }
+.limit-editor legend { font-weight: 650; }
+.limit-toggle { display: flex; align-items: center; font-weight: 400; }
+.limit-toggle input { width: 1rem; height: 1rem; accent-color: var(--brand); }
+.limit-editor .review-actions, .holds .pagination { flex-wrap: wrap; }
+.limit-editor .budget-warning { background: #fff3d9; color: #744600; border-radius: 8px; padding: .85rem; }
+.holds { padding: 1.35rem; }
+.holds .toolbar { margin: 0; }
+.holds .table-scroll, .holds > p { margin-top: 1rem; }
+.holds p, .holds small { font-size: .875rem; color: var(--muted); }
+.holds td { white-space: nowrap; }
 .active-state, .paused-state { font-weight: 650; padding: .45rem .8rem; border-radius: 2rem; font-size: .88rem; }
 .active-state { background: #dbf5eb; color: #11634c; }
 .paused-state { background: #ffe4e7; color: #912740; }

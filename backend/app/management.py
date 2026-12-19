@@ -239,11 +239,13 @@ SharedLimit = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
 
 
 class SharedBudgetChange(OperatorReason):
+    expected_version: int | None = Field(default=None, strict=True, ge=1)
     daily_limit: SharedLimit | None
     monthly_limit: SharedLimit | None
 
 
 class SharedBudget(BaseModel):
+    version: int
     as_of: datetime
     daily: RefundBudgetPeriod
     monthly: RefundBudgetPeriod
@@ -254,6 +256,7 @@ def shared_snapshot(db: Session, control: OrganizationControl) -> SharedBudget:
     daily = Decimal(control.daily_refund_limit) if control.daily_refund_limit is not None else None
     monthly = Decimal(control.monthly_refund_limit) if control.monthly_refund_limit is not None else None
     return SharedBudget(
+        version=control.version,
         as_of=spent.as_of,
         daily=budget_period(spent.daily, held.daily, daily, spent.daily_reset),
         monthly=budget_period(spent.monthly, held.monthly, monthly, spent.monthly_reset),
@@ -327,6 +330,8 @@ def replace_organization_budget(
 ) -> SharedBudget:
     operator_id = require_operator(organization_id, "ADMIN", auth) or "demo-admin"
     control = require_control(db, organization_id)
+    if payload.expected_version is not None and payload.expected_version != control.version:
+        raise HTTPException(409, "Organization settings changed. Cancel and refresh before editing again.")
     daily = format(payload.daily_limit, ".2f") if payload.daily_limit is not None else None
     monthly = format(payload.monthly_limit, ".2f") if payload.monthly_limit is not None else None
     previous = (control.daily_refund_limit, control.monthly_refund_limit)

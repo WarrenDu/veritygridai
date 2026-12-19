@@ -4,6 +4,78 @@ import os
 from playwright.sync_api import expect, sync_playwright
 
 
+def exercise_refunds(page):
+    # Intercept all writes. Never invalidate an existing approval during a browser check.
+    writes = []
+
+    def guard(route):
+        if route.request.method == "GET":
+            return route.continue_()
+        writes.append(route.request.post_data_json)
+        route.fulfill(status=409, json={"detail": "Organization settings changed."})
+
+    page.route("**/api/**", guard)
+    with page.expect_response("**/overview?days=30") as response:
+        page.get_by_role("button", name="Refresh", exact=True).click()
+    budget = response.value.json()["budget"]
+    target = "125.28" if budget["daily"]["limit"] == "125.27" else "125.27"
+    page.get_by_role("button", name="Edit shared limits").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("No daily limit").uncheck()
+    dialog.get_by_label("No monthly limit").check()
+    amount = dialog.get_by_label("Daily amount")
+    amount.fill("0.001")
+    dialog.get_by_label("Reason for change").fill("Browser test")
+    dialog.get_by_role("button", name="Review changes").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("positive USD")
+    amount.fill(target)
+    dialog.get_by_role("button", name="Review changes").click()
+    expect(dialog).to_contain_text("invalidates existing approvals")
+    assert not writes
+    dialog.get_by_role("button", name="Save limits").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("settings changed")
+    assert len(writes) == 1 and writes[0]["daily_limit"] == target
+    assert writes[0]["monthly_limit"] is None and writes[0]["expected_version"] >= 1
+    dialog.get_by_role("button", name="Cancel").click()
+
+    def accept(route):
+        assert route.request.method == "PUT"
+        budget["version"] += 1
+        budget["daily"].update(limit=target, remaining=target, spent="0", reserved="0")
+        route.fulfill(json=budget)
+
+    def updated(route):
+        snapshot = route.fetch().json()
+        snapshot["budget"] = budget
+        route.fulfill(json=snapshot)
+
+    page.route("**/organizations/demo-org/budget", accept)
+    page.route("**/overview?days=30", updated, times=1)
+    page.get_by_role("button", name="Edit shared limits").click()
+    dialog.get_by_label("No daily limit").uncheck()
+    amount.fill(target)
+    dialog.get_by_label("Reason for change").fill("Successful edit")
+    dialog.get_by_role("button", name="Review changes").click()
+    dialog.get_by_role("button", name="Save limits").click()
+    expect(page.locator(".notice")).to_contain_text("Shared limits saved")
+    expect(page.locator(".usage").first).to_contain_text("left of $" + target)
+    page.get_by_role("button", name="View holds").click()
+    expect(page.get_by_role("button", name="Refresh holds")).to_be_visible()
+
+    def mock_holds(route):
+        rows = [{"operation_id": f"operation-{i}", "order_id": f"ORDER-{i}", "agent_id": "agent",
+                 "reserved_at": "2026-01-01T00:00:00Z", "amount": "5.00"} for i in range(11)]
+        route.fulfill(json=rows[10:] if "offset=10" in route.request.url else rows)
+
+    page.route("**/refund-holds?*", mock_holds)
+    page.get_by_role("button", name="Refresh holds").click()
+    expect(page.locator(".holds tbody tr")).to_have_count(10)
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(page.locator(".holds tbody tr")).to_have_count(1)
+    expect(page.get_by_role("button", name="Next", exact=True)).to_be_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
 def exercise(browser, width):
     page = browser.new_page(viewport={"width": width, "height": 850})
     page.set_default_timeout(8000)
@@ -22,6 +94,7 @@ def exercise(browser, width):
     page.get_by_role("button", name="30 days").click()
     expect(page.get_by_text("Last 30 UTC days").first).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    exercise_refunds(page)
 
     def populate(route):
         response = route.fetch()
@@ -31,13 +104,13 @@ def exercise(browser, width):
 
     # Exercise the chart without changing the gateway or writing any audit data.
     page.route("**/overview?days=*", populate)
-    page.get_by_role("button", name="Refresh").click()
+    page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.locator(".days button")).to_have_count(30)
     page.locator(".days button").first.click()
     expect(page.locator(".days button").first).to_have_attribute("aria-pressed", "true")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.route("**/overview?days=*", lambda route: route.fulfill(status=503, json={}))
-    page.get_by_role("button", name="Refresh").click()
+    page.get_by_role("button", name="Refresh", exact=True).click()
     expect(alert).to_contain_text("last successful update")
     page.get_by_role("button", name="Disconnect").click()
     expect(field).to_have_value("")

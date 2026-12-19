@@ -2,10 +2,11 @@ const gateway = (process.env.VERITYGRID_GATEWAY_URL ?? "http://127.0.0.1:8000").
 const dashboardRoutes = [
   { source: "approvals/:path*" },
   { source: "agents/:path*" },
+  { source: "refund-holds" },
   { source: "audit/:operation(records|verify)", destination: "audit/:operation" },
   { source: "evaluations/synthetic-refund" },
   {
-    source: "organizations/:organization/:operation(controls|pause|resume|overview)",
+    source: "organizations/:organization/:operation(controls|pause|resume|overview|budget)",
     destination: "organizations/:organization/:operation",
   },
 ];
