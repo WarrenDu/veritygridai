@@ -137,6 +137,21 @@ The isolated router requires a `LoginRateLimiter`. Use a shared Redis instance a
 1. Verify the issuer, client, exact HTTPS endpoints and new public verification key through an independent trusted channel. Require a distinct key ID. The adapter accepts only public RSA keys of at least 2048 bits for RS256.
 2. Construct a fresh provider with both public keys and roll it out to every replica before the issuer switches. Exercise a pre-enrolled test identity with the new key. The adapter never fetches keys from token headers.
 3. After the issuer stops using the old key and outstanding exchanges and old token lifetimes have elapsed, deploy a new snapshot containing only the new key. Confirm the old key is rejected. An endpoint change invalidates pending exchanges and requires a fresh login.
-4. For suspected compromise, suspend sign-in immediately, retire the compromised key on every replica and revoke affected server sessions before reopening. Removing a key alone leaves existing sessions valid. A deployment-wide revocation and recovery drill is still pending.
+4. For suspected compromise, suspend sign-in immediately, retire the compromised key on every replica and revoke affected server sessions before reopening. Removing a key alone leaves existing sessions valid. Use the trusted-host procedure below and rehearse it in the target deployment before rollout.
 
 Run `python -m pytest -q tests/test_oidc.py tests/test_rate_limit.py` from backend. The shared quota tests require an isolated VERITYGRID_TEST_REDIS_URL. The Chrome setup above also exercises callback throttling with changing forwarding headers.
+
+## Phase 12.2 - Emergency browser session recovery
+
+Alembic revision `0010` adds one generation counter per recovered organization. Missing rows mean generation zero. The local SQLite initializer advances its independent schema version to 9. Migrate before starting updated workers. Drain older workers first because they do not enforce the generation check. Stop login traffic and expire pending Redis transactions before any downgrade or database restore. Recovery state can be lost on rollback.
+
+1. Suspend new sign-ins and callbacks on every replica during an incident. Confirm the affected issuer and scope, replace compromised credentials or keys and record the responsible operator and incident in the host change log.
+2. On the trusted database host, select the intended database using the existing secret environment variable `VERITYGRID_DATABASE_URL`. From backend, preview the scope with `python -m app.session_recovery --organization example` or `python -m app.session_recovery --all-organizations`. The count includes expired records that have never been revoked. Pending login transactions are invalidated even if that count is zero.
+3. For one organization run `python -m app.session_recovery --organization example --confirm-revoke org/example`. For a deployment compromise use `python -m app.session_recovery --all-organizations --confirm-revoke all-organizations`. The command acquires the shared write lock, so schedule an appropriate interruption for large deployments. A preview does not reserve its count.
+4. Check each affected audit chain for `emergency_session_revocation`. Verify that old cookies and pending callbacks fail. Test a fresh login with a known account after restoring trust and before resuming traffic. Repeating recovery advances the counter again. Keep sign-in suspended if any verification fails.
+
+Existing operator bearer tokens, agent credentials, upstream provider sessions and account memberships remain unchanged. Revoke those separately if compromised. A scoped reset allows new logins and authorized tenant switches. Disable the identity when continued access must be denied.
+
+### Gateway launch settings
+
+Use `python -m app.server` from backend or the gateway container's default command. The launcher drops query strings from Uvicorn access records and ignores forwarding headers by default. Direct invocations of Uvicorn bypass these settings. Only set `VERITYGRID_TRUSTED_PROXY_IPS` to a comma-separated list of individual proxy IP addresses after restricting origin access and configuring the proxy to overwrite incoming forwarded headers. Never trust an address shared with arbitrary clients. Verify actual ingress logs, traces and error reporting separately with synthetic markers. No public login router is enabled.

@@ -47,6 +47,13 @@ class OrganizationMembership(Base):
     __table_args__ = (CheckConstraint("role IN ('ADMIN', 'REVIEWER')", name="ck_membership_role"),)
 
 
+class SessionGeneration(Base):
+    __tablename__ = "session_generations"
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    __table_args__ = (CheckConstraint("generation > 0", name="ck_session_generation_positive"),)
+
+
 class OperatorSession(Base):
     __tablename__ = "operator_sessions"
     token_digest: Mapped[str] = mapped_column(String(64), primary_key=True)

@@ -19,7 +19,7 @@ def login(identity_store, monkeypatch):
         uid = identities.bootstrap_admin(db, organization_id="a", issuer=ORIGIN, subject="human")
         with db.begin():
             db.add(OrganizationMembership(user_id=uid, organization_id="b", role="REVIEWER"))
-        secret = sessions.issue_after_verification(db, issuer=ORIGIN, subject="human",
+        secret = sessions.issue_after_verification(db, generation=0, issuer=ORIGIN, subject="human",
                                                   organization_id="a", role="ADMIN")
     return uid, secret
 
@@ -35,7 +35,7 @@ def test_issue_only_known_subject_and_keep_credentials_out_of_storage(identity_s
     with identity_store() as db:
         for issuer, subject in [(ORIGIN, "unknown"), ("https://other.example", "human")]:
             with pytest.raises(HTTPException):
-                sessions.issue_after_verification(db, issuer=issuer, subject=subject,
+                sessions.issue_after_verification(db, generation=0, issuer=issuer, subject=subject,
                                                   organization_id="a", role="ADMIN")
         row = db.scalars(select(OperatorSession)).one()
         audit = db.scalars(select(AuditRecord.payload)).all()
@@ -127,7 +127,7 @@ def test_switch_keeps_original_absolute_deadline(identity_store, login, monkeypa
 def test_disable_revokes_all_organizations(identity_store, login):
     uid, first = login
     with identity_store() as db:
-        second = sessions.issue_after_verification(db, issuer=ORIGIN, subject="human",
+        second = sessions.issue_after_verification(db, generation=0, issuer=ORIGIN, subject="human",
                                                    organization_id="b", role="REVIEWER")
         identities.set_account_active(db, user_id=uid, active=False)
         rows = db.scalars(select(OperatorSession)).all()
@@ -136,3 +136,67 @@ def test_disable_revokes_all_organizations(identity_store, login):
         with pytest.raises(HTTPException) as exc:
             check(identity_store, secret, organization_id=org, role=role)
         assert exc.value.status_code == 401
+
+
+def test_recovery_preview_confirmation_and_scope(identity_store, login, monkeypatch, capsys):
+    from app import session_recovery as recovery
+    from app.models import SessionGeneration
+
+    _, first = login
+    monkeypatch.setattr(recovery, "SessionLocal", identity_store)
+    monkeypatch.delenv("VERITYGRID_DATABASE_URL", raising=False)
+    with pytest.raises(SystemExit):
+        recovery.main(["--all-organizations", "--confirm-revoke", "all-organizations"])
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    with pytest.raises(SystemExit):
+        recovery.main(["--organization", "missing", "--confirm-revoke", "org/missing"])
+    with identity_store() as db:
+        second = sessions.issue_after_verification(db, generation=0, issuer=ORIGIN, subject="human",
+                                                   organization_id="b", role="REVIEWER")
+    recovery.main(["--organization", "a"])
+    assert "Preview only" in capsys.readouterr().out
+    for args in [[], ["--organization", "a", "--confirm-revoke", "org/b"],
+                 ["--all-organizations", "--confirm-revoke", "org/a"]]:
+        with pytest.raises(SystemExit):
+            recovery.main(args)
+    assert check(identity_store, first)
+    with identity_store() as db:
+        assert db.scalar(select(SessionGeneration)) is None
+    recovery.main(["--organization", "a", "--confirm-revoke", "org/a"])
+    with pytest.raises(HTTPException) as denied:
+        check(identity_store, first)
+    assert denied.value.status_code == 401
+    assert check(identity_store, second, organization_id="b", role="REVIEWER")
+    recovery.main(["--all-organizations", "--confirm-revoke", "all-organizations"])
+    with pytest.raises(HTTPException):
+        check(identity_store, second, organization_id="b", role="REVIEWER")
+    with identity_store() as db:
+        assert sessions.login_generation(db, "a") == 2
+        assert sessions.login_generation(db, "b") == 1
+        assert all(verify_audit_chain(db, org) for org in ("a", "b"))
+        events = [p for p in db.scalars(select(AuditRecord.payload).order_by(AuditRecord.sequence))
+                  if p["event"] == "emergency_session_revocation"]
+        assert sorted(p["revoked_count"] for p in events) == [0, 1, 1]
+        output = str(events) + capsys.readouterr().out
+        for token in (first.token, first.csrf, second.token, second.csrf):
+            assert token not in output
+
+
+def test_recovery_rolls_back_every_tenant_on_audit_failure(identity_store, login, monkeypatch):
+    from app import session_recovery as recovery
+
+    original = recovery.append_audit
+
+    def fail_second(db, org, *args, **kwargs):
+        if org == "b":
+            raise RuntimeError("audit unavailable")
+        return original(db, org, *args, **kwargs)
+
+    monkeypatch.setattr(recovery, "append_audit", fail_second)
+    with identity_store() as db, pytest.raises(RuntimeError):
+        recovery.recover(db, organization_id=None, apply=True)
+    assert check(identity_store, login[1])
+    with identity_store() as db:
+        assert sessions.login_generation(db, "a") == 0
+        assert sessions.login_generation(db, "b") == 0
+        assert verify_audit_chain(db, "a")

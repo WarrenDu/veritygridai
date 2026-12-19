@@ -74,15 +74,16 @@ def flow(identity_store, provider, signing_key):
         return httpx2.Response(200, json={"access_token": "fixture", "token_type": "Bearer", "id_token": token})
 
     class FixtureFlow(LoginFlow):
-        def start(self, organization, role):
-            result = super().start(organization, role)
+        def start(self, db, organization, role):
+            result = super().start(db, organization, role)
             params.update(parse_qs(urlsplit(result[0]).query))
             assert params["code_challenge_method"] == ["S256"]
             assert params["scope"] == ["openid"]
             return result
 
     login = FixtureFlow(provider, Store(), transport=httpx2.MockTransport(exchange))
-    _, browser = login.start("a", "ADMIN")
+    with identity_store() as db:
+        _, browser = login.start(db, "a", "ADMIN")
     return login, dict(browser=browser, state=params["state"][0], code="fixture-code"), overrides, calls
 
 
@@ -192,7 +193,8 @@ def test_redis_consumes_login_once(identity_store, flow):
     login, _, _, calls = flow
     with Redis.from_url(getenv("VERITYGRID_TEST_REDIS_URL")) as redis, identity_store() as db:
         login.store = redis
-        url, browser = login.start("a", "ADMIN")
+        with identity_store() as reader:
+            url, browser = login.start(reader, "a", "ADMIN")
         state = parse_qs(urlsplit(url).query)["state"][0]
         key = _transaction_key(state, browser)
         assert 0 < redis.ttl(key) <= 300
@@ -207,6 +209,7 @@ def test_redis_consumes_login_once(identity_store, flow):
 def preview_origin(flow, identity_store, tmp_path):
     """Loopback HTTPS only. Never forward browser credentials to the Next.js server."""
     from datetime import datetime, timedelta, timezone
+    from io import StringIO
     import socket
     from threading import Thread
     from time import sleep
@@ -218,6 +221,7 @@ def preview_origin(flow, identity_store, tmp_path):
     from fastapi.responses import RedirectResponse, Response
     import httpx
     import uvicorn
+    from app.server import server_options
 
     from app.oidc_browser import browser_router
 
@@ -254,8 +258,11 @@ def preview_origin(flow, identity_store, tmp_path):
             res = httpx.get(dashboard + "/" + path, trust_env=False)
             return Response(res.content, status_code=res.status_code, media_type=res.headers.get("content-type"))
 
-        server = uvicorn.Server(uvicorn.Config(isolated, ssl_certfile=str(pem),
-                                               access_log=False, proxy_headers=False, log_level="critical"))
+        options = server_options()
+        access = StringIO()
+        options["log_config"]["handlers"]["access"]["stream"] = access
+        options["log_config"]["handlers"]["default"]["stream"] = StringIO()
+        server = uvicorn.Server(uvicorn.Config(isolated, ssl_certfile=str(pem), **options))
         worker = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         worker.start()
         try:
@@ -265,6 +272,9 @@ def preview_origin(flow, identity_store, tmp_path):
                 sleep(0.025)
             assert server.started
             yield origin
+            logs = access.getvalue()
+            assert "GET /auth/callback HTTP/" in logs
+            assert "fixture-code" not in logs and "state=" not in logs and "nonce=" not in logs
         finally:
             server.should_exit = True
             worker.join(timeout=5)
@@ -393,3 +403,22 @@ def test_login_quotas_separate_callback_ignore_forwarded_headers_and_fail_closed
         assert browser.post(path, headers={"origin": ORIGIN}).status_code == 503
         assert browser.get("/auth/callback").status_code == 503
         assert browser.get("/auth/session").status_code == 200
+
+
+def test_recovery_blocks_inflight_callback_and_permits_fresh_login(identity_store, flow):
+    from app.session_recovery import recover
+
+    login, args, _, calls = flow
+    with identity_store() as db:
+        assert recover(db, organization_id="a", apply=True) == (1, 0)
+        with pytest.raises(HTTPException) as denied:
+            login.finish(db, **args)
+        assert denied.value.status_code == 401 and len(calls) == 1
+        assert db.scalar(select(OperatorSession)) is None
+    with identity_store() as db:
+        url, binding = login.start(db, "a", "ADMIN")
+    with identity_store() as db:
+        secret = login.finish(db, browser=binding, state=parse_qs(urlsplit(url).query)["state"][0],
+                              code="fixture-code")
+        with sessions.session_scope(db, secret.token) as scope:
+            assert scope == ("a", "ADMIN")

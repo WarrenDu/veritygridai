@@ -72,7 +72,8 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
         if SESSION in request.cookies:
             raise HTTPException(409, "Sign out first")
         try:
-            url, binding = login.start(organization, role)
+            with session_factory() as db:
+                url, binding = login.start(db, organization, role)
         except RedisError:
             raise HTTPException(503, "Login unavailable") from None
         response = RedirectResponse(url, status_code=303, headers=HEADERS)

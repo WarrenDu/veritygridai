@@ -13,7 +13,7 @@ from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
 from sqlalchemy.orm import Session
 
-from .sessions import SessionSecrets, issue_after_verification
+from .sessions import SessionSecrets, issue_after_verification, login_generation
 
 LOGIN_TTL = 300
 
@@ -88,15 +88,16 @@ class LoginFlow:
                             code_challenge_method="S256", token_endpoint_auth_method="client_secret_basic",
                             follow_redirects=False, trust_env=False, timeout=10, transport=self.transport)
 
-    def start(self, organization: str, role: str) -> tuple[str, str]:
+    def start(self, db: Session, organization: str, role: str) -> tuple[str, str]:
         if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,35}", organization) or role not in ("ADMIN", "REVIEWER"):
             raise HTTPException(400, "Invalid organization or role")
+        generation = login_generation(db, organization)
         browser, state, nonce, verifier = (token_urlsafe(32) for _ in range(4))
         p = self.provider
         with self._client() as client:
             url, _ = client.create_authorization_url(p.authorization_endpoint, state=state,
                                                      nonce=nonce, code_verifier=verifier)
-        data = dict(issuer=p.issuer, client=p.client_id, callback=p.callback, nonce=nonce,
+        data = dict(generation=generation, issuer=p.issuer, client=p.client_id, callback=p.callback, nonce=nonce,
                     authorize=p.authorization_endpoint, token=p.token_endpoint,
                     verifier=verifier, organization=organization, role=role)
         if not self.store.set(_transaction_key(state, browser), json.dumps(data), nx=True, ex=LOGIN_TTL):
@@ -109,6 +110,8 @@ class LoginFlow:
             raise HTTPException(400, "Invalid login transaction")
         p = self.provider
         data = json.loads(raw)
+        if type(data.get("generation")) is not int:
+            raise HTTPException(400, "Login expired")
         if (data["issuer"], data["client"], data["callback"], data.get("authorize"), data.get("token")) != (
                 p.issuer, p.client_id, p.callback, p.authorization_endpoint, p.token_endpoint):
             raise HTTPException(400, "Login configuration changed")
@@ -127,4 +130,5 @@ class LoginFlow:
             # Do not forward provider response bodies, codes or tokens to the caller.
             raise HTTPException(401, "Provider authentication failed") from None
         return issue_after_verification(db, issuer=p.issuer, subject=claims["sub"],
-                                        organization_id=data["organization"], role=data["role"])
+                                        generation=data["generation"], organization_id=data["organization"],
+                                        role=data["role"])

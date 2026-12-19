@@ -120,5 +120,7 @@
 - [x] 12.2 Exercise a read-only dashboard sign-in preview, role-scoped counts, logout and account disablement in desktop and mobile Chrome layouts with a loopback provider.
 - [x] 12.2 Validate provider configuration, bind transactions to endpoints and test pinned signing key overlap and retirement.
 - [x] 12.2 Require separate login and callback quotas in the isolated adapter. Test shared Redis limits, outages and spoofed forwarding headers.
+- [x] 12.2 Add trusted-host emergency session revocation and invalidate in-flight logins by organization or deployment. Test recovery rollback and fresh sign-in.
+- [x] 12.2 Strip gateway access-log query strings and restrict optional proxy trust to explicit IP addresses in the container launcher.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before mounting the browser router.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
