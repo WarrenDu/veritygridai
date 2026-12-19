@@ -3,13 +3,13 @@
 import argparse
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .audit import append_audit
 from .db import SessionLocal, write_transaction
-from .models import Organization, OrganizationMembership, UserIdentity, utcnow
+from .models import OperatorSession, Organization, OrganizationMembership, UserIdentity, utcnow
 
 
 def bootstrap_admin(db: Session, *, organization_id: str, issuer: str, subject: str) -> str:
@@ -56,6 +56,9 @@ def set_account_active(db: Session, *, user_id: str, active: bool) -> None:
             user.activated_at = utcnow()
         else:
             user.disabled_at = utcnow()
+            db.execute(update(OperatorSession).where(
+                OperatorSession.user_id == user_id, OperatorSession.revoked_at.is_(None),
+            ).values(revoked_at=user.disabled_at))
         organizations = db.scalars(select(OrganizationMembership.organization_id).where(
             OrganizationMembership.user_id == user_id,
         )).all()

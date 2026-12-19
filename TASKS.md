@@ -114,4 +114,6 @@
 - [x] 12.1 Add pending, active and disabled human identities and one constrained role per organization and user.
 - [x] 12.1 Add offline first-admin provisioning, membership authorization, migration and security regression tests.
 - [x] 12.1 Document the proposed session design and existing token boundaries.
-- [ ] Review the identity schema, bootstrap trust boundary and authorization checks before implementing 12.2 authentication.
+- [x] 12.2 Add internal server-side sessions with tenant binding, idle and absolute expiry, rotation, revocation and mutation checks.
+- [ ] 12.2 Review provider trust and integrate an OpenID Connect client with a local provider fixture. Test state, nonce, PKCE and callback validation.
+- [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.

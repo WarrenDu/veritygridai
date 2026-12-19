@@ -1830,7 +1830,7 @@ def test_sqlite_upgrade_adds_stripe_event_inbox(gateway_database):
     with client() as api:
         assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
         with db.SessionLocal() as session:
-            assert session.scalar(text("PRAGMA user_version")) == 7
+            assert session.scalar(text("PRAGMA user_version")) == 8
             assert session.query(StripeTestEvent).count() == 0
 
 
@@ -1852,7 +1852,7 @@ def test_sqlite_upgrade_preserves_open_refund_monitor_items(gateway_database):
     with client(), db.SessionLocal() as session:
         old = session.get(StripeTestEvent, "evt_old")
         assert old.monitor_attempts == 0 and old.next_check_at is None and old.processed_at is None
-        assert session.scalar(text("PRAGMA user_version")) == 7
+        assert session.scalar(text("PRAGMA user_version")) == 8
 
 
 @pytest.mark.parametrize("period", ["daily", "monthly"])

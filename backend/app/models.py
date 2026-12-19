@@ -47,6 +47,26 @@ class OrganizationMembership(Base):
     __table_args__ = (CheckConstraint("role IN ('ADMIN', 'REVIEWER')", name="ck_membership_role"),)
 
 
+class OperatorSession(Base):
+    __tablename__ = "operator_sessions"
+    token_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    csrf_digest: Mapped[str] = mapped_column(String(64))
+    organization_id: Mapped[str] = mapped_column(String(36))
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    role: Mapped[str] = mapped_column(String(8))
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    idle_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "user_id"],
+                             ["organization_memberships.organization_id", "organization_memberships.user_id"]),
+        CheckConstraint("role IN ('ADMIN', 'REVIEWER')", name="ck_session_role"),
+        CheckConstraint("issued_at < idle_until AND idle_until <= expires_at", name="ck_session_window"),
+        CheckConstraint("length(token_digest) = 64 AND length(csrf_digest) = 64", name="ck_session_digests"),
+    )
+
+
 class OrganizationControl(Base):
     __tablename__ = "organization_controls"
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), primary_key=True)
