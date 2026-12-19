@@ -612,7 +612,7 @@ PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to 
 
 Human accounts are dormant infrastructure. No route accepts a user ID, provider subject or browser session as authentication. Existing operator tokens and agent credentials continue to work independently. An account can have one exact role per organization. An admin cannot approve a refund using the admin role.
 
-Back up the database before upgrading. Run `alembic upgrade head` from `backend` before starting the application on PostgreSQL or an Alembic-managed SQLite database. Revision `0008` adds two empty tables. Downgrading to `0007` drops human identities and memberships. For a local SQLite database managed by the app, start the backend to upgrade its schema to version 7. Do not mix schema management methods.
+Back up the database before upgrading. Run `alembic upgrade head` from `backend` before starting the application on PostgreSQL or an Alembic-managed SQLite database. Revision `0008` adds identities and memberships. Revision `0009` adds an empty server-side session table. Downgrading to `0008` discards all human sessions. Downgrading to `0007` drops human identities and memberships. For a local SQLite database managed by the app, start the backend to upgrade its schema to version 8. Do not mix schema management methods.
 
 ### Initial human administrator
 

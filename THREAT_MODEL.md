@@ -126,6 +126,12 @@ Bootstrap and lifecycle operations use the existing serialized write transaction
 
 Before browser access, test session fixation, replay, CSRF, issuer confusion, cross-tenant switching, revocation races and stale role caches. Recheck membership inside the write transaction before protected mutations. Never substitute human credentials for agent execution credentials.
 
+## Internal session boundary (12.2)
+
+Only the future trusted login callback may issue a session after validating an identity provider response. Never pass unverified claims to the issuance helper. Its returned secrets must stay out of logs, URLs and browser storage. A stolen active session remains a bearer credential until revoked or expired. The database holds digests and the exact membership scope. A role change cannot elevate an existing session.
+
+The future HTTP adapter must use the actual method and a deployment-controlled HTTPS origin, reject simultaneous bearer and cookie identities and keep GET and HEAD free of business mutations. Every mutation needs a matching Origin and session-bound CSRF token. Complete protected work within the authorized transaction. On future membership edits, revoke affected sessions in the same transaction so restoring an old role cannot revive a stale session. Account disablement already revokes sessions across organizations. Browser transport and provider trust are still pending review.
+
 ## Limitations
 
 Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.

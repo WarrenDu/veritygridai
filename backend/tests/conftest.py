@@ -6,6 +6,8 @@ from alembic import command
 from alembic.config import Config
 import pytest
 from sqlalchemy import event
+from sqlalchemy.orm import sessionmaker
+from app.models import Organization
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app import db
@@ -46,3 +48,21 @@ def gateway_database(tmp_path):
         with admin_engine.begin() as connection:
             connection.execute(DropSchema(schema, cascade=True))
         admin_engine.dispose()
+
+
+def migrate(engine, target):
+    config = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, target)
+        if target == "head":
+            command.check(config)
+
+
+@pytest.fixture
+def identity_store(gateway_database):
+    migrate(gateway_database, "head")
+    factory = sessionmaker(bind=gateway_database, expire_on_commit=False)
+    with factory.begin() as db:
+        db.add_all(Organization(id=name, name=name) for name in ("a", "b"))
+    return factory
