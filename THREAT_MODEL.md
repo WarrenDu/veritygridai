@@ -132,6 +132,12 @@ Only the future trusted login callback may issue a session after validating an i
 
 The future HTTP adapter must use the actual method and a deployment-controlled HTTPS origin, reject simultaneous bearer and cookie identities and keep GET and HEAD free of business mutations. Every mutation needs a matching Origin and session-bound CSRF token. Complete protected work within the authorized transaction. On future membership edits, revoke affected sessions in the same transaction so restoring an old role cannot revive a stale session. Account disablement already revokes sessions across organizations. Browser transport and provider trust are still pending review.
 
+## OIDC adapter under review
+
+Treat the configured issuer, endpoint URLs, public key set, client credentials, dashboard origin and Redis store as trusted configuration. The isolated adapter accepts one provider and fixed redirect URI. No request may select provider endpoints or signing keys. Single-use state is bound to a browser secret. Redis holds the nonce and PKCE verifier for up to five minutes. Restrict Redis access and protect it in transit. A failed exchange requires a fresh login.
+
+Before enabling HTTP routes, suppress callback query strings and secrets in access logs, configure trusted HTTPS termination, bound login attempts, plan signing key rollover, reject mixed credentials across the dashboard and verify logout, cookie expiry and recovery in real browsers. The local fixture establishes protocol behavior only.
+
 ## Limitations
 
 Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.
