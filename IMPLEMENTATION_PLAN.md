@@ -64,3 +64,9 @@ Admins can edit shared limits from the overview. The dashboard supplies the orga
 Start with the admin overview at `/overview`. Aggregate verification decisions by UTC date on the server. Keep current actionable approvals distinct from historical approval decisions. Reuse the existing shared budget and execution controls. Never send action parameters or credentials in aggregate results. Navigation keeps the reviewer queue at `/`.
 
 Test each increment with `python -m pytest -q` from `backend` and `npm test` from `dashboard`. For optional end-to-end checks, run `python dashboard/tests/overview_browser.py` from the repository root with Playwright, Chrome, the local demo stack and its admin token in `VERITYGRID_DEMO_ADMIN_TOKEN`. This checks real reads, then intercepts browser responses to test populated charts and refresh failures without writing gateway records.
+
+## Phase 11 — Security and compliance center
+
+The admin page at `/security` reads the organization overview and verifies its stored audit chain on demand. The two reads happen separately. The JSON summary includes the server's control snapshot time and the browser's check completion time. A valid empty chain has zero verified records. Failed verification returns a null count. An unavailable or inconsistent response clears the previous result.
+
+Treat downloads as sensitive, unsigned summaries. The stored chain alone cannot establish whether records were removed from its end. An independently retained signed checkpoint is needed for that comparison. The dashboard makes no compliance determination.

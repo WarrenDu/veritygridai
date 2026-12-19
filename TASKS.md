@@ -101,3 +101,10 @@
 - [x] Guide reviewers and admins through sign-in, catch common credential mistakes locally and add keyboard navigation for the activity chart.
 - [x] Test navigation across all six operator pages, role isolation, disconnect, audit filtering and keyboard focus at desktop and mobile sizes.
 - [x] Add dashboard unit, build and browser checks for pull requests that touch the dashboard or backend.
+
+## Phase 11 — Security and compliance center
+
+- [x] Show tenant administrators the stored audit verification result, verified record count, execution status and shared limits at `/security`.
+- [x] Distinguish empty history, failed verification and unavailable checks. Clear results and downloads on failed refresh.
+- [x] Export a read-only JSON summary without credentials or raw audit records. Test role restrictions, downloads and mobile layouts.
+- [ ] Compare stored history against a trusted, independently retained signed checkpoint and report the verification scope separately.

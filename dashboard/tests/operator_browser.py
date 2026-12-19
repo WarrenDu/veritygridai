@@ -1,4 +1,5 @@
 """Read-only local checks for operator onboarding, navigation and role isolation."""
+import json
 import os
 
 from playwright.sync_api import expect, sync_playwright
@@ -75,7 +76,7 @@ def exercise(browser, width):
     expect(page.get_by_label("Admin token")).to_be_visible()
     assert token.input_value() == ""
     nav = page.get_by_role("navigation", name="Operator console")
-    for title in ["Overview", "Agents & policies", "Audit history", "Emergency controls", "Evaluations", "Approvals"]:
+    for title in ["Overview", "Agents & policies", "Security center", "Audit history", "Emergency controls", "Evaluations", "Approvals"]:
         nav.get_by_role("link", name=title, exact=True).click()
         expect(page).to_have_title(title + " | VerityGrid")
         expect(nav.locator('[aria-current="page"]')).to_have_text(title)
@@ -94,6 +95,32 @@ def exercise(browser, width):
             token.fill(admin)
             submit.click()
             expect(disconnect).to_be_visible()
+            if title == "Security center":
+                expect(page.get_by_role("heading", name="Stored audit chain")).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), title
+                export = page.get_by_role("button", name="Download JSON")
+                with page.expect_download() as download:
+                    export.click()
+                raw = download.value.path().read_text(encoding="utf8")
+                report = json.loads(raw)
+                assert admin not in raw and reviewer not in raw
+                assert report["organization_id"] == "demo-org"
+                assert report["audit_status"] in ("verified", "empty")
+                retry = page.get_by_role("button", name="Check again")
+                page.route("**/api/audit/verify?*", lambda route: route.fulfill(json={
+                    "organization_id": "demo-org", "valid": False, "verified_records": None,
+                }), times=1)
+                retry.click()
+                expect(page.get_by_role("main").get_by_role("alert")).to_contain_text("Verification failed")
+                page.route("**/api/audit/verify?*", lambda route: route.fulfill(status=503, json={}), times=1)
+                retry.click()
+                expect(alert).to_contain_text("503")
+                expect(export).to_have_count(0)
+                expect(page.locator(".integrity")).to_have_count(0)
+                assert token.input_value() == ""
+                token.fill(admin)
+                submit.click()
+                expect(disconnect).to_be_visible()
             if title == "Audit history":
                 with page.expect_response("**/audit/records?*event=organization_refund_budget_changed") as result:
                     page.get_by_label("Event type").select_option(label="Shared refund budget changed")

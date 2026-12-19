@@ -243,6 +243,21 @@ def test_refund_requires_approval_before_execution(monkeypatch):
         dispatch.assert_called_once()
 
 
+def test_audit_summary_requires_tenant_admin_and_distinguishes_empty_history(monkeypatch):
+    with client() as api:
+        path = "/api/v1/audit/verify?organization_id="
+        for headers in ({}, REVIEWER):
+            assert api.get(path + "demo-org", headers=headers).status_code == 401
+        assert api.get(path + "another-org", headers=ADMIN).status_code == 401
+        response = api.get(path + "demo-org", headers=ADMIN)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {"organization_id": "demo-org", "valid": True, "verified_records": 0}
+        monkeypatch.setattr(main_module, "verified_audit_head", lambda *_: None)
+        assert api.get(path + "demo-org", headers=ADMIN).json() == {
+            "organization_id": "demo-org", "valid": False, "verified_records": None,
+        }
+
+
 def test_audit_chain_is_valid():
     with client() as test_client:
         test_client.post("/api/v1/verify", headers={"Authorization": "Bearer demo-permitted-key-123456"}, json={
@@ -254,6 +269,7 @@ def test_audit_chain_is_valid():
         })
         response = test_client.get("/api/v1/audit/verify", params={"organization_id": "demo-org"}, headers=ADMIN)
         assert response.json()["valid"] is True
+        assert response.json()["verified_records"] == 1
 
 def refund_payload(agent="permitted", amount="50.00", **overrides):
     return {
