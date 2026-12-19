@@ -69,9 +69,14 @@
 - [x] Simulate stale holds and delayed failures offline and add read-only Stripe checks for older refunds and delayed failures.
 - [x] Authenticate Stripe test refund events, deduplicate deliveries, and verify the original receipt before correcting spending.
 - [x] Monitor unresolved demo holds and signed events with bounded lookup batches, persistent retry delays, and age-based operator review.
-- [ ] Run the provider check against a dedicated Stripe sandbox and record the outcome.
+- [x] Run the provider check against a dedicated Stripe sandbox and record the outcome.
+  - Passed on 2026-12-19 at 00:04:21 UTC. Two identical one-cent refund submissions on a $1.00 test Visa payment returned the same refund ID. Stripe listed one matching refund and reported $0.01 refunded on the charge. Receipt details remain in the private sandbox record.
 - [ ] Confirm signed failure delivery and lookup after 24 hours in Stripe's sandbox.
+  - Signed delivery passed on 2026-12-19 at 00:12:27 UTC. The 5126 one-cent refund initially succeeded, then the receiver verified a signed `refund.failed` event. A fresh lookup of the matching Stripe receipt confirmed failure (`PROBE_CONFIRMED`).
+  - Pending separately: verify the original 4242 receipt by read-only lookup on or after 2026-12-20 at 00:04:20 UTC.
 - [x] Report provider-specific review actions and document escalation for unresolved operations and signed events.
 - [x] Add an optional systemd timer, aggregate demo metrics and Prometheus alerts for missed checks and overdue refunds.
 - [x] Verify local firing and recovery notifications for both refund alerts through node exporter, Prometheus, Alertmanager and a loopback webhook.
-- [ ] Deploy supervised monitoring and verify alert delivery and recovery before enabling real payments.
+- [x] Deploy supervised monitoring and verify alert delivery and recovery before enabling real payments.
+  - On 2026-12-19 UTC the Ubuntu demo VM recorded overdue review at 00:34:07 and a stale worker at 00:41:07. A failed database read returned exit code 1 without refreshing the heartbeat. Restarting the timer cleared both alerts at 00:41:17–18. All four notifications survived a guest reboot.
+  - This covers the [synthetic demo and its private inbox](deploy/refund-monitor/README.md). Live payments remain disabled. Independent outage detection and off-host notifications are still needed before real payments.
