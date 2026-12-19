@@ -52,3 +52,9 @@ Build the MCP gateway and OpenAI, Anthropic, local model, and external tool adap
 Run the existing gateway and dashboard locally with PostgreSQL, Redis, migrations and non-root containers. Keep demo and deployment data separate. Validate the opt-in single-host Terraform module and build pipeline without cloud access. Preserve GHCR publishing and keep the manual OIDC release disabled.
 
 The [deployment guide](infrastructure/README.md) defines the cost boundary and release prerequisites. A funded, independently approved staging exercise must still verify IAM, host bootstrap, backups, restore, rollout, rollback, monitoring and teardown. No AWS deployment has occurred.
+
+## Phase 10 — Product experience and dashboard
+
+Start with the admin overview at `/overview`. Aggregate verification decisions by UTC date on the server. Keep current actionable approvals distinct from historical approval decisions. Reuse the existing shared budget and execution controls. Never send action parameters or credentials in aggregate results. Navigation keeps the reviewer queue at `/`.
+
+Test each increment with `python -m pytest -q` from `backend` and `npm test` from `dashboard`. For optional end-to-end checks, run `python dashboard/tests/overview_browser.py` from the repository root with Playwright, Chrome, the local demo stack and its admin token in `VERITYGRID_DEMO_ADMIN_TOKEN`. This checks real reads, then intercepts browser responses to test populated charts and refresh failures without writing gateway records.
