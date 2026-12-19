@@ -1,3 +1,4 @@
+from dataclasses import replace
 from os import getenv
 from time import time
 from urllib.parse import parse_qs, urlsplit
@@ -12,6 +13,7 @@ from sqlalchemy import select
 
 from app import identities, sessions
 from app.models import OperatorSession
+from app.rate_limit import LoginRateLimiter
 from app.oidc import LoginFlow, Provider
 
 ISSUER = "https://provider.example"
@@ -19,6 +21,16 @@ ORIGIN = "https://dashboard.example"
 
 
 class Store(dict):
+    def register_script(self, script):
+        counts = {}
+
+        def take(*, keys, args):
+            key = keys[0]
+            counts[key] = counts.get(key, 0) + 1
+            return 0 if counts[key] <= args[0] else args[1] * 1000
+
+        return take
+
     def set(self, key, data, *, nx, ex):
         assert nx and ex == 300 and key not in self
         self[key] = data
@@ -115,7 +127,7 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
     assert not any(route.path.startswith("/auth/") for route in app.routes if hasattr(route, "path"))
     login, _, _, calls = flow
     isolated = FastAPI()
-    isolated.include_router(browser_router(login, identity_store))
+    isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60)))
     with TestClient(isolated, base_url=ORIGIN, follow_redirects=False) as browser:
         path = "/auth/login?organization=a&role=ADMIN"
         assert browser.post(path).status_code == 403
@@ -161,7 +173,6 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
 
 
 def test_untrusted_signer_cannot_issue_session(identity_store, flow):
-    from dataclasses import replace
 
     login, args, _, _ = flow
     other = RSAKey.generate_key(2048, parameters={"kid": "fixture"})
@@ -195,7 +206,6 @@ def test_redis_consumes_login_once(identity_store, flow):
 @pytest.fixture
 def preview_origin(flow, identity_store, tmp_path):
     """Loopback HTTPS only. Never forward browser credentials to the Next.js server."""
-    from dataclasses import replace
     from datetime import datetime, timedelta, timezone
     import socket
     from threading import Thread
@@ -229,7 +239,7 @@ def preview_origin(flow, identity_store, tmp_path):
         login.provider = replace(login.provider, origin=origin,
                                  authorization_endpoint=f"https://localhost:{port}/authorize")
         isolated = FastAPI()
-        isolated.include_router(browser_router(login, identity_store))
+        isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60)))
 
         @isolated.get("/authorize")
         def authorize(state: str):
@@ -245,7 +255,7 @@ def preview_origin(flow, identity_store, tmp_path):
             return Response(res.content, status_code=res.status_code, media_type=res.headers.get("content-type"))
 
         server = uvicorn.Server(uvicorn.Config(isolated, ssl_certfile=str(pem),
-                                               access_log=False, log_level="critical"))
+                                               access_log=False, proxy_headers=False, log_level="critical"))
         worker = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         worker.start()
         try:
@@ -296,4 +306,90 @@ def test_browser_login(preview_origin, identity_store):
                 page.get_by_text("Refresh", exact=True).click()
                 expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
             assert not {SESSION, CSRF}.intersection(c["name"] for c in page.context.cookies())
+        # Both successful redirects consumed callback quota on this loopback peer.
+        for index in range(9):
+            result = page.request.get(preview_origin + "/auth/callback",
+                                      headers={"X-Forwarded-For": f"192.0.2.{index + 1}"})
+            assert result.status == (400 if index < 8 else 429)
+            assert result.headers["referrer-policy"] == "no-referrer"
+            assert result.headers["cache-control"] == "no-store"
         browser.close()
+
+
+@pytest.mark.parametrize("changes", [
+    {"origin": "https://dashboard.example/path"}, {"issuer": "http://provider.example"},
+    {"token_endpoint": "https://provider.example:99999/token"},
+    {"authorization_endpoint": "https://user@provider.example/authorize"},
+    {"client_id": " "}, {"client_secret": " "}, {"public_keys": KeySet([])},
+])
+def test_invalid_provider_settings_fail_closed(provider, changes):
+    with pytest.raises(ValueError):
+        replace(provider, **changes)
+
+
+def test_signing_key_rollover_and_retirement(provider, signing_key):
+    from joserfc.errors import JoseError
+
+    new = RSAKey.generate_key(2048, parameters={"kid": "next"})
+    public = RSAKey.import_key(new.as_dict(private=False))
+    old = provider.public_keys.keys[0]
+    with pytest.raises(ValueError):
+        replace(provider, public_keys=KeySet([new]))
+    with pytest.raises(ValueError):
+        replace(provider, public_keys=KeySet([old, old]))
+    with pytest.raises(ValueError):
+        replace(provider, public_keys=KeySet([RSAKey.import_key({**old.as_dict(), "use": "enc"})]))
+
+    overlap = replace(provider, public_keys=KeySet([old, public]))
+    retired = replace(provider, public_keys=KeySet([public]))
+    before = jwt.encode({"alg": "RS256", "kid": "fixture"}, {"sub": "human"}, signing_key)
+    after = jwt.encode({"alg": "RS256", "kid": "next"}, {"sub": "human"}, new)
+    assert overlap.verify_signature(before).claims["sub"] == "human"
+    assert overlap.verify_signature(after).claims["sub"] == "human"
+    assert retired.verify_signature(after).claims["sub"] == "human"
+    retired.public_keys.keys.append(old)
+    with pytest.raises(JoseError):
+        retired.verify_signature(before)
+
+
+def test_endpoint_change_consumes_transaction_without_sending_code(flow, identity_store):
+    login, args, _, calls = flow
+    login.provider = replace(login.provider, token_endpoint=ISSUER + "/replacement")
+    with identity_store() as db, pytest.raises(HTTPException) as rejected:
+        login.finish(db, **args)
+    assert rejected.value.status_code == 400
+    assert not calls and not login.store
+
+
+def test_login_quotas_separate_callback_ignore_forwarded_headers_and_fail_closed(identity_store, flow):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from redis.exceptions import ConnectionError
+    from app.oidc_browser import browser_router
+
+    login, _, _, calls = flow
+    limiter = LoginRateLimiter(login.store, 1, 60)
+    isolated = FastAPI()
+    isolated.include_router(browser_router(login, identity_store, limiter=limiter))
+    with TestClient(isolated, base_url=ORIGIN, follow_redirects=False) as browser:
+        path = "/auth/login?organization=a&role=ADMIN"
+        first = browser.post(path, headers={"origin": ORIGIN})
+        assert first.status_code == 303
+        second = browser.post(path, headers={"origin": ORIGIN, "x-forwarded-for": "192.0.2.1"})
+        assert second.status_code == 429 and second.headers["retry-after"] == "60"
+        assert second.headers["cache-control"] == "no-store"
+        invalid = browser.get("/auth/callback?code=fixture-code")
+        assert invalid.status_code == 400 and "fixture-code" not in invalid.text
+        assert invalid.headers["referrer-policy"] == "no-referrer"
+        state = parse_qs(urlsplit(first.headers["location"]).query)["state"][0]
+        response = browser.get("/auth/callback?code=fixture-code&state=" + state)
+        assert response.status_code == 429 and not calls
+        assert "fixture-code" not in response.text and state not in response.text
+
+        def offline(**kwargs):
+            raise ConnectionError("offline")
+
+        limiter.take_request = offline
+        assert browser.post(path, headers={"origin": ORIGIN}).status_code == 503
+        assert browser.get("/auth/callback").status_code == 503
+        assert browser.get("/auth/session").status_code == 200
