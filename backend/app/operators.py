@@ -7,12 +7,36 @@ from typing import Literal
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from .models import utcnow
+from .models import OrganizationMembership, UserIdentity, utcnow
 
 
 bearer = HTTPBearer(auto_error=False)
 OperatorRole = Literal["ADMIN", "REVIEWER"]
+
+
+def _permits(granted_org: str, granted_role: str, organization_id: str, role: OperatorRole) -> bool:
+    return role in ("ADMIN", "REVIEWER") and granted_org == organization_id and granted_role == role
+
+
+def require_membership(db: Session, *, user_id: str, organization_id: str, role: OperatorRole) -> str:
+    """Internal only. user_id must come from a verified session, never from a request field."""
+    membership = db.execute(
+        select(OrganizationMembership.organization_id, OrganizationMembership.role)
+        .join(UserIdentity, UserIdentity.id == OrganizationMembership.user_id)
+        .where(
+            OrganizationMembership.user_id == user_id,
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.disabled_at.is_(None),
+            UserIdentity.activated_at.is_not(None),
+            UserIdentity.disabled_at.is_(None),
+        )
+    ).one_or_none()
+    if membership is None or not _permits(membership.organization_id, membership.role, organization_id, role):
+        raise HTTPException(403, "Organization access denied")
+    return f"user:{user_id}"
 
 
 class OperatorIdentity(BaseModel):
@@ -56,14 +80,14 @@ def require_operator(
     if auth is not None:
         if identities is None:
             configured = os.environ.get(f"VERITYGRID_DEMO_{role}_TOKEN", "")
-            if (organization_id == "demo-org" and len(configured) >= 32
+            if (_permits("demo-org", role, organization_id, role) and len(configured) >= 32
                     and compare_digest(configured.encode(), auth.credentials.encode())):
                 return None
         elif len(auth.credentials) >= 32:
             digest = sha256(auth.credentials.encode()).hexdigest()
             now = utcnow()
             for identity in identities:
-                if (identity.organization_id == organization_id and identity.role == role
+                if (_permits(identity.organization_id, identity.role, organization_id, role)
                         and now < identity.expires_at and compare_digest(identity.token_sha256, digest)):
                     return identity.id
     raise HTTPException(401, "Operator authentication required", headers={"WWW-Authenticate": "Bearer"})

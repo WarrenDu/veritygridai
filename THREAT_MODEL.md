@@ -2,6 +2,8 @@
 
 ## Assets
 
+- Human identity bindings, account state and tenant-specific membership grants
+
 - Agent identities and credentials
 - Organization and tenant boundaries
 - Protected tool actions
@@ -113,6 +115,16 @@ Treat the Docker host, Docker socket, Compose environment, CI runner and Terrafo
 The optional EC2 template requires IMDSv2, denies inbound connections, allows outbound HTTPS and restricts secret reads to one secret. Outbound HTTPS can still exfiltrate data. A compromised host can access the database, runtime secret and local monitoring together. Keep checkpoint signing keys, trusted checkpoints, backups and notification receivers independent. An EC2 status alarm cannot detect a stalled reconciliation worker.
 
 Require protected-environment review and main-only release restrictions before enabling OIDC. Restrict the deployment document to verified immutable artifacts. The release role cannot provision infrastructure. A budget alert cannot prevent spending. No live-payment integration or cloud deployment is authorized by these files.
+
+## Human identity boundary (12.1)
+
+The trusted provisioning operator has direct database access. The CLI confirmation reduces wrong-tenant mistakes. Host and database access controls determine who can invoke it. Before provisioning, verify the issuer and subject independently with the organization owner. Wrong bindings could grant a future login to the wrong person. The command does not contact an identity provider or verify control of a subject. Subject identifiers may appear in local shell history or process listings. Use a trusted host and restrict access to those records.
+
+No public route authenticates a human account. The internal membership check requires an already authenticated user ID. A supplied organization ID selects a scope and grants no rights. Exact role checks prevent administrator approval by inheritance. Pending users, disabled accounts, disabled memberships and missing grants fail closed. A global disable affects every membership. Independent bearer credentials still require separate revocation. No existing agent or operator is converted to a user.
+
+Bootstrap and lifecycle operations use the existing serialized write transaction and audit chain. A failed audit append rolls back the write. Audit events carry an internal user ID and a system actor. Retain host access logs for individual operator attribution. Database owners can bypass these controls. Restrict direct writes and use the application connection settings, including SQLite foreign key enforcement.
+
+Before browser access, test session fixation, replay, CSRF, issuer confusion, cross-tenant switching, revocation races and stale role caches. Recheck membership inside the write transaction before protected mutations. Never substitute human credentials for agent execution credentials.
 
 ## Limitations
 

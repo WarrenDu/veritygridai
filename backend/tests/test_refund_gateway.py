@@ -9,9 +9,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 import pytest
 
-from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.schema import CreateSchema, DropSchema
 from app import db
 from app.environment import SyntheticRefundEnvironment
 import app.main as main_module
@@ -19,43 +17,6 @@ import app.main as main_module
 
 REVIEWER = {"Authorization": "Bearer " + "reviewer-fixture-token-123456789012"}
 ADMIN = {"Authorization": "Bearer " + "admin-fixture-token-123456789012345"}
-
-
-@pytest.fixture
-def gateway_database(tmp_path):
-    url = getenv("VERITYGRID_TEST_POSTGRES_URL")
-    if not url:
-        engine = create_engine(f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
-        try:
-            yield engine
-        finally:
-            engine.dispose()
-        return
-
-    schema = f"vg_test_{uuid4().hex}"
-    admin_engine = db.create_database_engine(url)
-    engine = db.create_database_engine(url)
-    with admin_engine.begin() as connection:
-        connection.execute(CreateSchema(schema))
-
-    @event.listens_for(engine, "connect")
-    def set_search_path(driver_connection, _):
-        with driver_connection.cursor() as cursor:
-            cursor.execute(f'SET search_path TO "{schema}"')
-        driver_connection.commit()
-
-    try:
-        config = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
-        with engine.begin() as connection:
-            config.attributes["connection"] = connection
-            command.upgrade(config, "head")
-            command.check(config)
-        yield engine
-    finally:
-        engine.dispose()
-        with admin_engine.begin() as connection:
-            connection.execute(DropSchema(schema, cascade=True))
-        admin_engine.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -1869,7 +1830,7 @@ def test_sqlite_upgrade_adds_stripe_event_inbox(gateway_database):
     with client() as api:
         assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
         with db.SessionLocal() as session:
-            assert session.scalar(text("PRAGMA user_version")) == 6
+            assert session.scalar(text("PRAGMA user_version")) == 7
             assert session.query(StripeTestEvent).count() == 0
 
 
@@ -1891,7 +1852,7 @@ def test_sqlite_upgrade_preserves_open_refund_monitor_items(gateway_database):
     with client(), db.SessionLocal() as session:
         old = session.get(StripeTestEvent, "evt_old")
         assert old.monitor_attempts == 0 and old.next_check_at is None and old.processed_at is None
-        assert session.scalar(text("PRAGMA user_version")) == 6
+        assert session.scalar(text("PRAGMA user_version")) == 7
 
 
 @pytest.mark.parametrize("period", ["daily", "monthly"])
@@ -2028,3 +1989,22 @@ def test_shared_budget_upgrade_keeps_existing_pause(gateway_database):
         assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json()["execution_paused"]
         snapshot = api.get(f"{DEMO_CONTROLS}/budget", headers=ADMIN).json()
         assert snapshot["daily"]["limit"] is None and snapshot["monthly"]["limit"] is None
+
+
+def test_human_identity_is_neither_operator_token_nor_agent_credential():
+    from app.identities import bootstrap_admin
+
+    with client() as api:
+        with db.SessionLocal() as session:
+            user_id = bootstrap_admin(session, organization_id="demo-org",
+                                      issuer="https://issuer.example", subject="admin")
+        path = "/api/v1/agents?organization_id=demo-org"
+        assert api.get(path, headers={"Authorization": "Bearer " + user_id}).status_code == 401
+        assert api.get(path, headers=ADMIN).status_code == 200
+        request = {
+            "organization_id": "demo-org", "agent_id": "agent-permitted", "session_id": "human-test",
+            "tool_name": "issue_refund", "parameters": {"order_id": "ORDER-1024", "amount": "1.00"},
+        }
+        for token, expected in [(user_id, 401), ("demo-permitted-key-123456", 200)]:
+            assert api.post("/api/v1/verify", headers={"Authorization": "Bearer " + token},
+                            json=request).status_code == expected

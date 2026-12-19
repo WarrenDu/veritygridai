@@ -108,3 +108,10 @@
 - [x] Distinguish empty history, failed verification and unavailable checks. Clear results and downloads on failed refresh.
 - [x] Export a read-only JSON summary without credentials or raw audit records. Test role restrictions, downloads and mobile layouts.
 - [x] Compare stored history against an operator-configured signed checkpoint and report the verified sequence separately. Independent storage must be configured per deployment.
+
+## Phase 12 — Human operator access
+
+- [x] 12.1 Add pending, active and disabled human identities and one constrained role per organization and user.
+- [x] 12.1 Add offline first-admin provisioning, membership authorization, migration and security regression tests.
+- [x] 12.1 Document the proposed session design and existing token boundaries.
+- [ ] Review the identity schema, bootstrap trust boundary and authorization checks before implementing 12.2 authentication.

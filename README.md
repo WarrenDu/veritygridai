@@ -608,6 +608,22 @@ Deploy the updated gateway to all replicas before relying on emergency controls.
 
 PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to preserve spending limits, approval consumption, idempotency, and audit ordering. For local PostgreSQL integration tests, set `VERITYGRID_TEST_POSTGRES_URL` to a dedicated test database where the test role can create schemas, then run `python -m pytest -q tests/test_refund_gateway.py` from `backend`. The test suite creates and removes an isolated schema for each test.
 
+## Human identity foundations (12.1)
+
+Human accounts are dormant infrastructure. No route accepts a user ID, provider subject or browser session as authentication. Existing operator tokens and agent credentials continue to work independently. An account can have one exact role per organization. An admin cannot approve a refund using the admin role.
+
+Back up the database before upgrading. Run `alembic upgrade head` from `backend` before starting the application on PostgreSQL or an Alembic-managed SQLite database. Revision `0008` adds two empty tables. Downgrading to `0007` drops human identities and memberships. For a local SQLite database managed by the app, start the backend to upgrade its schema to version 7. Do not mix schema management methods.
+
+### Initial human administrator
+
+Only a trusted database operator should run this optional command from `backend`. First confirm the database target and existing organization. Independently verify the exact HTTPS issuer and stable subject from an approved identity provider for this application. Use the provider subject, never an email address, token or password. The following values are examples.
+
+```powershell
+python -m app.identities --organization example-org --confirm-organization example-org --issuer https://login.example.org --subject verified-subject
+```
+
+This creates an active identity, its first admin membership and an audit event together. It never creates an organization, sets a password or issues a credential. The command rejects an existing identity or any previous admin membership, including a disabled one. It cannot promote a reviewer, add an existing user to another organization or recover a disabled administrator. No automatic provisioning occurs on startup. Login and account recovery remain outside 12.1.
+
 ## Deployment operator identities
 
 Set `VERITYGRID_OPERATOR_IDENTITIES` to a JSON array of named operator identities. Each entry has a unique `id`, an `organization_id`, a `role` of `ADMIN` or `REVIEWER`, a unique lowercase `token_sha256`, and an `expires_at` timestamp with a time zone. Each token grants its assigned role for its assigned organization. Operator writes record the identity ID in the audit log.
