@@ -103,13 +103,21 @@ The [offline bootstrap procedure](README.md#initial-human-administrator) is the 
 
 Revision 0009 introduces operator_sessions. The backend uses Python secrets for independent random session and CSRF values and stores only their SHA-256 digests. Sessions have a 30-minute idle limit and an eight-hour absolute limit. Tenant switches rotate both secrets and preserve the absolute deadline. Logout and account disablement revoke sessions. The audit chain records issuance and revocation without secrets.
 
-The internal API assumes an independently verified issuer and subject. It does not perform authentication. No cookie handling, login endpoint or dashboard session flow is active. The existing bearer checks still protect the HTTP surface.
+The internal API assumes an independently verified issuer and subject. It does not perform authentication. The gateway exposes no cookie login or dashboard session flow. The existing bearer checks still protect the HTTP surface.
+
+## Phase 12.2 - Isolated OpenID Connect adapter
+
+The optional oidc dependency group adds Authlib, joserfc and httpx2. The test extra includes these dependencies. Run `python -m pytest -q tests/test_oidc.py` from backend after installing the test extra. The provider is an in-process HTTP mock with ephemeral RSA keys. Configure only an isolated VERITYGRID_TEST_REDIS_URL to exercise Redis GETDEL.
+
+The provider object takes operator-pinned HTTPS endpoints, an exact issuer, one dashboard origin, client credentials and trusted public keys. Authlib negotiates the authorization code flow with S256 PKCE. The backend validates RS256 ID tokens and resolves pre-provisioned identities. Redis holds a five-minute, single-use transaction bound to a separate random browser cookie. Callback processing consumes the transaction before the token request. The session cookie is Secure, HttpOnly and SameSite=Lax. A separate Secure cookie supplies the CSRF value for the logout header.
+
+Only the test app mounts the router. Do not mount it in production until the remaining review, dashboard integration and end-to-end browser tests are complete.
 
 ## Remaining 12.2 session architecture (review required)
 
 - Prefer [Authlib's Starlette OpenID Connect client](https://docs.authlib.org/en/v1.7.0/oauth2/client/web/starlette.html) for the FastAPI backend. It integrates provider metadata and ID token handling. Use a configured allowlist of issuers and exact redirect URIs. Validate state, nonce, PKCE, signature, issuer, audience and expiration. Resolve only an existing issuer and subject pair. Never link by email or create an account at login.
 - [Starlette SessionMiddleware](https://www.starlette.io/middleware/#sessionmiddleware) provides signed, readable cookies. Cookie-only authorization cannot give us immediate server-side revocation. Keep login transaction state and sessions server-side with short lifetimes.
-- [FastAPI's pwdlib and PyJWT approach](https://fastapi.tiangolo.com/tutorial/security/oauth2-jwt/) supports local password verification and bearer tokens. It adds password recovery, MFA and token revocation responsibilities. Defer local passwords. No new authentication dependency is installed in 12.1.
+- [FastAPI's pwdlib and PyJWT approach](https://fastapi.tiangolo.com/tutorial/security/oauth2-jwt/) supports local password verification and bearer tokens. It adds password recovery, MFA and token revocation responsibilities. Defer local passwords. No new authentication dependency was installed in 12.1.
 - Use an opaque, high-entropy session identifier from an established library. Store only its digest with the user ID, selected organization, issue time, idle and absolute expiry and revocation time in PostgreSQL. Prefer same-origin HTTPS with a host-only Secure, HttpOnly, SameSite=Lax cookie. Use CSRF protection and Origin validation on mutations. Never send provider tokens to dashboard storage.
 - Rotate the session on login, tenant switch and privilege change. Revoke it on logout or account disablement. Reject expired, ambiguous or unavailable authentication. Check current membership on every request and again under the existing write lock for protected changes. Do not cache grants in the cookie. Preserve the independent bearer and agent paths.
 - Review tenant-binding, identity-provider trust, individual audit attribution and emergency recovery first. Then test a local provider fixture, session theft and fixation, revocation, stale membership and CSRF before exposing login.

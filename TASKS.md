@@ -115,5 +115,7 @@
 - [x] 12.1 Add offline first-admin provisioning, membership authorization, migration and security regression tests.
 - [x] 12.1 Document the proposed session design and existing token boundaries.
 - [x] 12.2 Add internal server-side sessions with tenant binding, idle and absolute expiry, rotation, revocation and mutation checks.
-- [ ] 12.2 Review provider trust and integrate an OpenID Connect client with a local provider fixture. Test state, nonce, PKCE and callback validation.
+- [x] 12.2 Exercise a fixed-provider OpenID Connect flow with a local signed fixture, one-time Redis transactions, state, nonce, PKCE and callback validation.
+- [x] 12.2 Test secure cookie issuance and CSRF-protected logout on an isolated test application.
+- [ ] 12.2 Review provider configuration, signing key rotation, callback log redaction, rate limits and recovery before mounting the browser router.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
