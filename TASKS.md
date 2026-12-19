@@ -98,4 +98,6 @@
 - [x] Exercise tenant isolation, role checks, expired approvals, date windows, refresh failures and desktop/mobile browser flows.
 - [x] Let admins review and edit shared daily and monthly limits with a required reason and stale-edit protection.
 - [x] List open refund holds by age with read-only pagination and independent refresh.
-- [ ] Improve onboarding and accessibility, then test cross-page operator workflows.
+- [x] Guide reviewers and admins through sign-in, catch common credential mistakes locally and add keyboard navigation for the activity chart.
+- [x] Test navigation across all six operator pages, role isolation, disconnect, audit filtering and keyboard focus at desktop and mobile sizes.
+- [x] Add dashboard unit, build and browser checks for pull requests that touch the dashboard or backend.

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { OperatorHeader } from "./operator";
+import { ConnectionForm, OperatorHeader } from "./operator";
 
 const pageSize = 20;
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -13,7 +13,7 @@ async function approvals(session, path = "", query = {}, options = {}) {
     ...options, cache: "no-store",
     headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
   });
-  if (response.status === 401) throw new Error("The reviewer token was rejected for this organization.");
+  if (response.status === 401) throw new Error("The reviewer token was rejected for this organization. Check the organization ID and copy a fresh reviewer token.");
   if (response.status === 404) throw new Error("This request is unavailable. It may have expired or already been reviewed.");
   if (!response.ok) throw new Error(`The gateway could not complete the request (HTTP ${response.status}).`);
   return response.json();
@@ -58,12 +58,8 @@ export default function ApprovalQueue() {
     setRows(page);
   }
 
-  function connect(event) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const connection = { organization: form.get("organization").trim(), token: form.get("token").trim() };
+  function connect(connection) {
     run(async () => {
-      if (!connection.organization || !connection.token) throw new Error("Enter an organization ID and reviewer token.");
       await load(connection, true, 0);
       setSession(connection);
     });
@@ -114,16 +110,10 @@ export default function ApprovalQueue() {
   return (
     <>
       <OperatorHeader section="approvals" session={session} busy={busy} onDisconnect={disconnect} />
-      <main className="shell">
+      <main id="main" tabIndex={-1} className="shell">
         <div className="intro"><h1>Approval queue</h1><p>Review refund requests that need a human decision.</p></div>
         {!session ? (
-          <form className="panel connection" method="post" onSubmit={connect}>
-            <h2>Connect to your organization</h2>
-            <label>Organization ID<input name="organization" defaultValue="demo-org" required /></label>
-            <label>Reviewer token<input name="token" type="password" autoComplete="off" required /></label>
-            {error && <p className="error" role="alert">{error}</p>}
-            <button className="primary" disabled={busy}>{busy ? "Connecting…" : "Load approval queue"}</button>
-          </form>
+          <ConnectionForm reviewer action="Load approval queue" busy={busy} error={error} onConnect={connect} />
         ) : (
           <>
             <div className="toolbar">

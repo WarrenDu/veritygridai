@@ -55,6 +55,10 @@ The [deployment guide](infrastructure/README.md) defines the cost boundary and r
 
 ## Phase 10 — Product experience and dashboard
 
+The approval queue at `/` uses a reviewer token. The other five pages use an admin token. Each page asks for its own credentials and keeps them in page memory. The access guide links between the two roles. Use the skip link to reach the main content, then use the arrow keys, Home or End within the verification chart. Audit history can filter for shared budget changes.
+
+Run `python dashboard/tests/operator_browser.py` with both `VERITYGRID_DEMO_ADMIN_TOKEN` and `VERITYGRID_DEMO_REVIEWER_TOKEN` set privately for the local demo. The test checks role rejection, focus, disconnect, navigation and audit verification. It simulates the evaluation response and blocks other writes. The dashboard pull-request workflow uses a temporary SQLite database and fresh operator credentials on the runner.
+
 Admins can edit shared limits from the overview. The dashboard supplies the organization control version with both limits and an audit reason. A concurrent budget or pause change returns HTTP 409 and requires a refresh. Existing API clients can omit the version. The separate open-holds list reads ten items at a time and never initiates settlement or replay.
 
 Start with the admin overview at `/overview`. Aggregate verification decisions by UTC date on the server. Keep current actionable approvals distinct from historical approval decisions. Reuse the existing shared budget and execution controls. Never send action parameters or credentials in aggregate results. Navigation keeps the reviewer queue at `/`.

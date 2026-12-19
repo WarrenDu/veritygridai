@@ -105,7 +105,16 @@ def exercise(browser, width):
     # Exercise the chart without changing the gateway or writing any audit data.
     page.route("**/overview?days=*", populate)
     page.get_by_role("button", name="Refresh", exact=True).click()
-    expect(page.locator(".days button")).to_have_count(30)
+    days = page.get_by_role("toolbar", name="Daily counts").get_by_role("button")
+    expect(days).to_have_count(30)
+    expect(page.locator(".days button[tabindex='0']")).to_have_count(1)
+    days.last.focus()
+    for key, index in [("Home", 0), ("ArrowLeft", 0), ("ArrowRight", 1), ("End", 29), ("ArrowRight", 29)]:
+        page.keyboard.press(key)
+        expect(days.nth(index)).to_be_focused()
+        expect(days.nth(index)).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="Edit shared limits")).to_be_focused()
     page.locator(".days button").first.click()
     expect(page.locator(".days button").first).to_have_attribute("aria-pressed", "true")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

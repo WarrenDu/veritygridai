@@ -1,0 +1,55 @@
+name: Dashboard checks
+
+on:
+  pull_request:
+    paths:
+      - "dashboard/**"
+      - "backend/**"
+      - ".github/workflows/dashboard.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test and build dashboard
+        working-directory: dashboard
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+          cp -R .next/static .next/standalone/.next/
+      - name: Install gateway and browser test dependencies
+        run: python -m pip install ./backend playwright==1.66.1
+      - name: Exercise desktop and mobile workflows in Chrome
+        shell: bash
+        run: |
+          set -euo pipefail
+          export VERITYGRID_DATABASE_URL="sqlite:///$RUNNER_TEMP/dashboard.db"
+          export VERITYGRID_DEMO_ADMIN_TOKEN="$(openssl rand -hex 32)"
+          export VERITYGRID_DEMO_REVIEWER_TOKEN="$(openssl rand -hex 32)"
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+          gateway=$!
+          HOSTNAME=127.0.0.1 PORT=3000 node dashboard/.next/standalone/server.js &
+          dashboard=$!
+          trap 'kill "$gateway" "$dashboard" 2>/dev/null || true' EXIT
+          for url in http://127.0.0.1:8000/health http://127.0.0.1:3000/overview; do
+            curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 "$url" >/dev/null
+          done
+          python dashboard/tests/operator_browser.py
+          python dashboard/tests/overview_browser.py

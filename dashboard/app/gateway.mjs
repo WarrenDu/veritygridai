@@ -12,7 +12,7 @@ export async function gatewayRequest(session, path, options = {}) {
   });
   if (!response.ok) {
     const { detail } = await response.json().catch(() => ({}));
-    if (response.status === 401) throw new Error("The admin token was rejected for this organization.");
+    if (response.status === 401) throw new Error("The admin token was rejected for this organization. Check the organization ID and copy a fresh admin token.");
     if (typeof detail === "string") throw new Error(detail);
     if (Array.isArray(detail)) {
       throw new Error(detail.map(({ loc, msg }) => `${loc.slice(1).join(".")}: ${msg}`).join("; "));

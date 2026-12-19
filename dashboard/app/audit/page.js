@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { OperatorHeader } from "../operator";
+import { ConnectionForm, OperatorHeader } from "../operator";
 import { readAuditPage, verifyAuditChain } from "./api.mjs";
 
 const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -17,6 +17,7 @@ const eventNames = {
   agent_credential_rotated: "Credential rotated",
   agent_disabled: "Agent disabled",
   policy_published: "Policy published",
+  organization_refund_budget_changed: "Shared refund budget changed",
   organization_execution_control_changed: "Execution controls changed",
 };
 
@@ -56,14 +57,7 @@ export default function AuditHistory() {
     setIntegrity(null);
   }
 
-  function connect(formEvent) {
-    formEvent.preventDefault();
-    const fields = new FormData(formEvent.currentTarget);
-    const connection = { organization: fields.get("organization").trim(), token: fields.get("token").trim() };
-    if (!connection.organization || !connection.token) {
-      setError("Enter an organization ID and admin token.");
-      return;
-    }
+  function connect(connection) {
     run(async () => {
       await load(connection, [0], "");
       setSession(connection);
@@ -85,15 +79,9 @@ export default function AuditHistory() {
 
   return <>
     <OperatorHeader section="audit" session={session} busy={busy} onDisconnect={disconnect} />
-    <main className="shell">
+    <main id="main" tabIndex={-1} className="shell">
       <div className="intro"><h1>Audit history</h1><p>Inspect recorded policy decisions, tool executions, and operator actions.</p></div>
-      {!session ? <form className="panel connection" method="post" onSubmit={connect}>
-        <h2>Connect as an administrator</h2>
-        <label>Organization ID<input name="organization" defaultValue="demo-org" required /></label>
-        <label>Admin token<input name="token" type="password" autoComplete="off" required /></label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "Connecting…" : "Load audit history"}</button>
-      </form> : <>
+      {!session ? <ConnectionForm action="Load audit history" busy={busy} error={error} onConnect={connect} /> : <>
         <div className="toolbar audit-toolbar">
           <label>Event type<select value={event} disabled={busy}
             onChange={(change) => run(() => load(session, [0], change.target.value))}>
