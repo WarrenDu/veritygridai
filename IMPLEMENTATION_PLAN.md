@@ -70,3 +70,25 @@ Test each increment with `python -m pytest -q` from `backend` and `npm test` fro
 The admin page at `/security` reads the organization overview and verifies its stored audit chain on demand. The two reads happen separately. The JSON summary includes the server's control snapshot time and the browser's check completion time. A valid empty chain has zero verified records. Failed verification returns a null count. An unavailable or inconsistent response clears the previous result.
 
 Treat downloads as sensitive, unsigned summaries. The stored chain alone cannot establish whether records were removed from its end. An independently retained signed checkpoint is needed for that comparison. The dashboard makes no compliance determination.
+
+### Configure signed checkpoint verification
+
+Create the checkpoint using the [offline signing instructions](README.md#signed-audit-checkpoints). Keep the private key offline. Give the gateway read-only access to the trusted Ed25519 public key and a copy of the independently retained checkpoint. Protect the public key and minimum sequence independently of the database and the checkpoint publisher.
+
+Set the backend environment variable `VERITYGRID_AUDIT_CHECKPOINTS` to a JSON object keyed by organization ID. Paths must be absolute in the backend's filesystem. For example, a local Compose override could contain the following settings.
+
+```yaml
+services:
+  backend:
+    volumes:
+      - /srv/veritygrid/verification:/verification:ro
+    environment:
+      VERITYGRID_AUDIT_CHECKPOINTS: >-
+        {"demo-org":{"public_key":"/verification/public.pem","checkpoint":"/verification/latest.json","minimum_sequence":42}}
+```
+
+Replace 42 with the sequence from your independently confirmed checkpoint. Raise the minimum as you accept newer checkpoints. A valid older file at or above this floor can still pass, so the check cannot establish freshness by itself. Keep the mounted directory free of private keys and readable by the gateway user.
+
+The Security Center requests `include_checkpoint=true` on the admin audit verification endpoint. Other callers retain the original response. The gateway checks the full history and signed prefix separately. Records after the signed sequence have no coverage from that signature. A later chain failure can coexist with a verified prefix.
+
+An absent tenant configuration reports `not_configured`. Missing or unreadable files and malformed configuration report `unavailable`. A rejected signature, organization mismatch, sequence below the floor or discrepancy in the stored prefix reports `failed`. Investigate failures before relying on the history. The response omits paths, keys, signatures and audit payloads.

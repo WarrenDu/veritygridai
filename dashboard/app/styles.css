@@ -258,6 +258,8 @@ legend { font-weight: 600; }
 .security-grid dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .85rem; margin-block: 1.25rem; }
 .security-grid dd { text-align: right; font-weight: 600; }
 .integrity { display: grid; gap: .7rem; border-left: 5px solid #75889d; }
+.checkpoint { margin-top: 1rem; overflow-wrap: anywhere; }
+.checkpoint.unavailable { border-left-color: #b16c00; }
 .integrity strong { font-size: 1.35rem; }
 .integrity.verified { border-left-color: #187253; }
 .integrity.failed { border-left-color: #a12834; }

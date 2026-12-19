@@ -107,4 +107,4 @@
 - [x] Show tenant administrators the stored audit verification result, verified record count, execution status and shared limits at `/security`.
 - [x] Distinguish empty history, failed verification and unavailable checks. Clear results and downloads on failed refresh.
 - [x] Export a read-only JSON summary without credentials or raw audit records. Test role restrictions, downloads and mobile layouts.
-- [ ] Compare stored history against a trusted, independently retained signed checkpoint and report the verification scope separately.
+- [x] Compare stored history against an operator-configured signed checkpoint and report the verified sequence separately. Independent storage must be configured per deployment.

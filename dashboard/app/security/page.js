@@ -16,6 +16,25 @@ function download(report) {
 
 const money = value => value === null ? "No shared limit" : "$" + value;
 
+function Checkpoint({ checkpoint }) {
+  const failed = checkpoint.status === "failed";
+  const messages = {
+    not_configured: ["No checkpoint configured", "Ask the operator to configure an independently retained checkpoint and trusted public key."],
+    unavailable: ["Checkpoint unavailable", "Check the verification files and configuration before relying on this history."],
+    failed: ["Checkpoint verification failed", "Preserve the audit records and investigate the signature, organization, minimum sequence and stored history."],
+    verified: ["Verified through record " + checkpoint.sequence, "Signed at " + checkpoint.signed_at],
+  };
+  const [title, description] = messages[checkpoint.status];
+  return <section className={"panel integrity checkpoint " + checkpoint.status} aria-labelledby="checkpoint-heading">
+    <h2 id="checkpoint-heading">Independent signed checkpoint</h2>
+    <strong role={failed || checkpoint.status === "unavailable" ? "alert" : "status"}>{title}</strong>
+    <p>{description}</p>
+    {checkpoint.status === "verified" && <p>{checkpoint.later_records === null
+      ? "Coverage of later records is unknown because the stored chain failed verification."
+      : "Records after the signed checkpoint: " + checkpoint.later_records}</p>}
+  </section>;
+}
+
 function Findings({ report }) {
   const failed = report.audit_status === "failed";
   const empty = report.audit_status === "empty";
@@ -27,9 +46,10 @@ function Findings({ report }) {
       </strong>
       <p>{failed ? "Preserve the records and investigate the discrepancy before relying on this history." :
         empty ? "There are no events to verify for this organization." :
-        "The stored records passed the chain check. Compare the latest independent signed checkpoint to check for missing history."}</p>
+        "The stored records passed the internal chain check. Signed checkpoint coverage is shown separately."}</p>
       <Link href="/audit">Inspect audit history</Link>
     </section>
+    <Checkpoint checkpoint={report.checkpoint} />
     <div className="security-grid">
       <section className="panel">
         <h2>Execution controls</h2>

@@ -106,12 +106,24 @@ def exercise(browser, width):
                 assert admin not in raw and reviewer not in raw
                 assert report["organization_id"] == "demo-org"
                 assert report["audit_status"] in ("verified", "empty")
+                expect(page.get_by_role("heading", name="Independent signed checkpoint")).to_be_visible()
+                assert report["checkpoint"]["status"] in ("not_configured", "verified")
                 retry = page.get_by_role("button", name="Check again")
                 page.route("**/api/audit/verify?*", lambda route: route.fulfill(json={
-                    "organization_id": "demo-org", "valid": False, "verified_records": None,
+                    "organization_id": "demo-org", "valid": True, "verified_records": 8,
+                    "checkpoint": {"status": "verified", "sequence": 5, "signed_at": "2026-01-02T00:00:00Z"},
                 }), times=1)
                 retry.click()
-                expect(page.get_by_role("main").get_by_role("alert")).to_contain_text("Verification failed")
+                expect(page.locator(".checkpoint")).to_contain_text("Verified through record 5")
+                expect(page.locator(".checkpoint")).to_contain_text("Records after the signed checkpoint: 3")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.route("**/api/audit/verify?*", lambda route: route.fulfill(json={
+                    "organization_id": "demo-org", "valid": False, "verified_records": None,
+                    "checkpoint": {"status": "unavailable"},
+                }), times=1)
+                retry.click()
+                expect(page.locator(".integrity.failed").first).to_contain_text("Verification failed")
+                expect(page.locator(".checkpoint")).to_contain_text("Checkpoint unavailable")
                 page.route("**/api/audit/verify?*", lambda route: route.fulfill(status=503, json={}), times=1)
                 retry.click()
                 expect(alert).to_contain_text("503")

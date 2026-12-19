@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
@@ -87,3 +89,47 @@ def test_cli_exports_separate_file_and_does_not_replace_existing_checkpoint(ledg
     assert output.read_bytes() == original
     assert not list(tmp_path.glob(".checkpoint-*"))
     assert "already exists" in capsys.readouterr().err
+
+
+def test_configured_checkpoint_coverage_and_rollback(ledger, tmp_path, monkeypatch):
+    key = Ed25519PrivateKey.generate()
+    public = tmp_path / "verification.pem"
+    public.write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+    path = tmp_path / "latest.json"
+    source = {"public_key": str(public), "checkpoint": str(path), "minimum_sequence": 1}
+
+    def configure(**changes):
+        monkeypatch.setenv("VERITYGRID_AUDIT_CHECKPOINTS", json.dumps({
+            "demo-org": {**source, **changes},
+            "misconfigured-org": {"minimum_sequence": -1},
+        }))
+
+    with Session(ledger) as db:
+        summary = audit_checkpoints.checkpoint_summary
+        configure()
+        assert summary(db, "another-org") == {"status": "not_configured"}
+        assert summary(db, "misconfigured-org") == {"status": "unavailable"}
+        assert summary(db, "demo-org") == {"status": "unavailable"}
+        append_audit(db, "demo-org", {"event": "first"})
+        first = create_checkpoint(db, "demo-org", key)
+        path.write_text(first.model_dump_json())
+        append_audit(db, "demo-org", {"event": "later"})
+        assert summary(db, "demo-org") == {
+            "status": "verified", "sequence": 1, "signed_at": first.body.created_at.isoformat(),
+        }
+        configure(minimum_sequence=2)
+        assert summary(db, "demo-org") == {"status": "failed"}
+        path.write_text(create_checkpoint(db, "demo-org", key).model_dump_json())
+        assert summary(db, "demo-org")["sequence"] == 2
+        db.execute(delete(AuditRecord).where(AuditRecord.sequence == 2))
+        assert summary(db, "demo-org") == {"status": "failed"}
+        configure()
+        append_audit(db, "another-org", {"event": "first"})
+        path.write_text(create_checkpoint(db, "another-org", key).model_dump_json())
+        assert summary(db, "demo-org") == {"status": "failed"}
+        path.write_text(create_checkpoint(db, "demo-org", Ed25519PrivateKey.generate()).model_dump_json())
+        assert summary(db, "demo-org") == {"status": "failed"}
+        path.write_text("invalid")
+        assert summary(db, "demo-org") == {"status": "unavailable"}
+        configure(public_key="relative.pem")
+        assert summary(db, "demo-org") == {"status": "unavailable"}
