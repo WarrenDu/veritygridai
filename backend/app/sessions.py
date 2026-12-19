@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .audit import append_audit
 from .db import write_transaction
-from .models import OperatorSession, UserIdentity, utcnow
+from .models import OperatorSession, SessionGeneration, UserIdentity, utcnow
 from .operators import OperatorRole, require_membership
 
 IDLE = timedelta(minutes=30)
@@ -59,10 +59,18 @@ def _issue(db, user_id, organization_id, role, now, expires_at):
     return secrets
 
 
-def issue_after_verification(db: Session, *, issuer: str, subject: str,
+def login_generation(db: Session, organization_id: str) -> int:
+    return db.scalar(select(SessionGeneration.generation).where(
+        SessionGeneration.organization_id == organization_id,
+    )) or 0
+
+
+def issue_after_verification(db: Session, *, issuer: str, subject: str, generation: int,
                              organization_id: str, role: OperatorRole) -> SessionSecrets:
     """Only call after independent OIDC validation. Never bind this directly to request data."""
     with write_transaction(db):
+        if type(generation) is not int or generation != login_generation(db, organization_id):
+            raise HTTPException(401, "Login expired")
         user_id = db.scalar(select(UserIdentity.id).where(
             UserIdentity.issuer == issuer, UserIdentity.subject == subject,
         ))

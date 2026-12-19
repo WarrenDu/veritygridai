@@ -612,7 +612,7 @@ PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to 
 
 Human accounts are dormant infrastructure. No route accepts a user ID, provider subject or browser session as authentication. Existing operator tokens and agent credentials continue to work independently. An account can have one exact role per organization. An admin cannot approve a refund using the admin role.
 
-Back up the database before upgrading. Run `alembic upgrade head` from `backend` before starting the application on PostgreSQL or an Alembic-managed SQLite database. Revision `0008` adds identities and memberships. Revision `0009` adds an empty server-side session table. Downgrading to `0008` discards all human sessions. Downgrading to `0007` drops human identities and memberships. For a local SQLite database managed by the app, start the backend to upgrade its schema to version 8. Do not mix schema management methods.
+Back up the database before upgrading. Run `alembic upgrade head` from `backend` before starting the application on PostgreSQL or an Alembic-managed SQLite database. Revision `0008` adds identities and memberships. Revision `0009` adds an empty server-side session table. Revision `0010` adds emergency login generation counters. Downgrading to `0009` discards those counters. Drain old workers and expire pending OIDC transactions before rolling back. Downgrading to `0008` discards all human sessions. Downgrading to `0007` drops human identities and memberships. For a local SQLite database managed by the app, start the backend to upgrade its schema to version 9. Do not mix schema management methods.
 
 ### Initial human administrator
 
@@ -623,6 +623,12 @@ python -m app.identities --organization example-org --confirm-organization examp
 ```
 
 This creates an active identity, its first admin membership and an audit event together. It never creates an organization, sets a password or issues a credential. The command rejects an existing identity or any previous admin membership, including a disabled one. It cannot promote a reviewer, add an existing user to another organization or recover a disabled administrator. No automatic provisioning occurs on startup. Login and account recovery remain outside 12.1.
+
+## Emergency browser session recovery (12.2)
+
+The public gateway keeps browser sign-in disabled. To preview human session recovery on a trusted host, set `VERITYGRID_DATABASE_URL` securely and run `python -m app.session_recovery --organization example-org` from backend. Review the [incident procedure](IMPLEMENTATION_PLAN.md#phase-122---emergency-browser-session-recovery) before applying. Recovery invalidates pending logins and revokes existing browser sessions. It leaves operator tokens and agent credentials unchanged.
+
+The gateway container uses `python -m app.server` to omit query strings from access logs. Use the same launcher locally for these protections. Forwarded headers are ignored by default. Review the [gateway settings](IMPLEMENTATION_PLAN.md#gateway-launch-settings) before enabling proxy trust.
 
 ## Deployment operator identities
 
