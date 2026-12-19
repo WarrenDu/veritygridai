@@ -1,0 +1,124 @@
+"""Read-only local checks for operator onboarding, navigation and role isolation."""
+import os
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def exercise(browser, width):
+    page = browser.new_page(viewport={"width": width, "height": 850})
+    page.set_default_timeout(8000)
+    admin = os.environ["VERITYGRID_DEMO_ADMIN_TOKEN"]
+    reviewer = os.environ["VERITYGRID_DEMO_REVIEWER_TOKEN"]
+    if len(admin) < 32 or len(reviewer) < 32 or admin == reviewer:
+        raise ValueError("Configure distinct local demo admin and reviewer tokens")
+    errors, requests = [], []
+    page.on("pageerror", lambda error: errors.append(type(error).__name__))
+
+    def read_only(route):
+        if route.request.method != "GET":
+            errors.append("unexpected write")
+            return route.abort()
+        if admin in route.request.url or reviewer in route.request.url:
+            errors.append("credential in request URL")
+            return route.abort()
+        requests.append(route.request.method)
+        route.continue_()
+
+    page.route("**/api/**", read_only)
+    page.goto("http://127.0.0.1:3000/overview")
+    page.keyboard.press("Tab")
+    expect(page.get_by_text("Skip to main content")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("main")).to_be_focused()
+    organization = page.get_by_label("Organization ID")
+    token = page.locator('input[name="token"]')
+    submit = page.locator(".connection button")
+    alert = page.locator(".connection [role=alert]")
+    token.fill("pk_test_example")
+    submit.click()
+    expect(alert).to_contain_text("Stripe keys")
+    expect(alert).to_be_focused()
+    expect(token).to_have_value("")
+    organization.fill("a" * 64)
+    token.fill("invalid")
+    submit.click()
+    expect(alert).to_contain_text("credential")
+    expect(organization).to_have_value("")
+    assert not requests
+    organization.fill("demo-org")
+    token.fill(reviewer)
+    submit.click()
+    expect(alert).to_contain_text("rejected")
+    expect(alert).to_be_focused()
+    expect(alert).to_contain_text("fresh admin token")
+    assert token.input_value() == ""
+    token.fill(admin)
+    submit.click()
+    expect(page.locator(".metrics")).to_be_visible()
+    expect(page.get_by_role("main")).to_be_focused()
+    page.get_by_role("link", name="Review queue").click()
+    expect(page.get_by_label("Reviewer token")).to_be_visible()
+    assert token.input_value() == ""
+    token.fill(admin)
+    submit.click()
+    expect(alert).to_contain_text("rejected")
+    expect(alert).to_contain_text("fresh reviewer token")
+    assert token.input_value() == ""
+    token.fill(reviewer)
+    submit.click()
+    disconnect = page.get_by_role("button", name="Disconnect")
+    expect(disconnect).to_be_visible()
+    disconnect.click()
+    expect(organization).to_be_focused()
+    assert token.input_value() == ""
+    page.get_by_role("link", name="Open the admin overview").click()
+    expect(page.get_by_label("Admin token")).to_be_visible()
+    assert token.input_value() == ""
+    nav = page.get_by_role("navigation", name="Operator console")
+    for title in ["Overview", "Agents & policies", "Audit history", "Emergency controls", "Evaluations", "Approvals"]:
+        nav.get_by_role("link", name=title, exact=True).click()
+        expect(page).to_have_title(title + " | VerityGrid")
+        expect(nav.locator('[aria-current="page"]')).to_have_text(title)
+        expect(page.get_by_role("complementary", name="Access guide")).to_be_visible()
+        assert token.input_value() == ""
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), title
+        if title == "Evaluations":
+            # Exercise the explicit run action without sending a POST to the demo.
+            def simulate(route):
+                assert route.request.method == "POST"
+                route.fulfill(json={"dataset": "demo", "contract_id": "refund", "contract_version": 1,
+                                    "total": 0, "passed": 0, "failed": 0, "scenarios": []})
+
+            page.route("**/api/evaluations/synthetic-refund*", simulate, times=1)
+        if title != "Approvals":
+            token.fill(admin)
+            submit.click()
+            expect(disconnect).to_be_visible()
+            if title == "Audit history":
+                with page.expect_response("**/audit/records?*event=organization_refund_budget_changed") as result:
+                    page.get_by_label("Event type").select_option(label="Shared refund budget changed")
+                assert result.value.ok
+                page.get_by_role("button", name="Verify audit chain").click()
+                expect(page.get_by_role("status")).to_contain_text("Stored audit chain verified.")
+            if title == "Evaluations":
+                expect(page.get_by_label("Evaluation result")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), title
+            disconnect.click()
+            expect(organization).to_be_focused()
+    for secret in (admin, reviewer):
+        if secret in page.url or page.evaluate(
+            "value => [localStorage, sessionStorage].some(store => JSON.stringify(store).includes(value))",
+            secret,
+        ):
+            raise AssertionError("An operator credential persisted after disconnect")
+    assert not errors, errors
+    page.close()
+    print(f"Operator onboarding and role checks passed at {width}px")
+
+
+if __name__ == "__main__":
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome")
+        for width in (1440, 768, 375, 320):
+            exercise(browser, width)
+        browser.close()

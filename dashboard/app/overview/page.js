@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useReducer, useState } from "react";
-import { OperatorHeader } from "../operator";
+import { ConnectionForm, OperatorHeader } from "../operator";
 import { BudgetEditor, RefundHolds } from "./refunds";
 import { initial, readOverview, summarize, transition } from "./model.mjs";
 
@@ -13,16 +13,33 @@ const outcomes = [["allowed", "Allowed"], ["review", "Approval required"], ["blo
 function Activity({ activity, summary }) {
   const [selected, setSelected] = useState(null);
   const current = activity.find(day => day.date === selected) ?? activity.at(-1);
+  function moveDay(event, index) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const last = activity.length - 1;
+    let next;
+    switch (event.key) {
+      case "Home": next = 0; break;
+      case "End": next = last; break;
+      case "ArrowLeft": next = Math.max(0, index - 1); break;
+      case "ArrowRight": next = Math.min(last, index + 1); break;
+      default: return;
+    }
+    event.preventDefault();
+    setSelected(activity[next].date);
+    event.currentTarget.parentElement.children[next].focus();
+  }
   return <section className="panel trend">
     <h2>Verification activity</h2>
     <p>Each policy check counts once. A decision may not lead to a refund.</p>
     <div className="legend">{outcomes.map(([key, label]) =>
       <span key={key}><i className={key} />{label} <b>{summary[key]}</b></span>)}</div>
     {summary.total ? <>
-      <div className="day-scroll"><div className="days" style={{ minWidth: activity.length * 22 }}>
+      <div className="day-scroll"><div className="days" role="toolbar"
+        aria-label="Daily counts. Use left and right arrows to select a day." style={{ minWidth: activity.length * 28 }}>
         {activity.map((day, index) => {
           const label = dayLabel.format(new Date(day.date));
           return <button key={day.date} aria-pressed={day.date === current.date}
+            tabIndex={day.date === current.date ? 0 : -1} onKeyDown={event => moveDay(event, index)}
             aria-label={label + ": " + outcomes.map(([key, name]) => name + " " + day[key]).join(", ")}
             onClick={() => setSelected(day.date)}>
             <span className="column">{outcomes.map(([key]) => <span key={key} className={key}
@@ -46,7 +63,9 @@ function Budgets({ budget, children }) {
       return <div className="usage" key={period}>
         <strong>{period === "daily" ? "Today" : "This month"}</strong>
         <div><b>{money.format(spent)}</b> spent</div>
-        {limit !== null && <progress aria-label={period + " spent and reserved"} value={Math.min(used, Number(limit))} max={Number(limit)} />}
+        {limit !== null && <progress aria-label={period + " spent and reserved"}
+          aria-valuetext={money.format(used) + " of " + money.format(limit)}
+          value={Math.min(used, Number(limit))} max={Number(limit)} />}
         <p>{money.format(reserved)} reserved</p>
         <p>{limit === null ? "No shared limit" : money.format(remaining) + " left of " + money.format(limit)}</p>
       </div>;
@@ -70,26 +89,18 @@ export default function Overview() {
       dispatch({ type: "failure", error: err.message });
     }
   }
-  function connect(event) {
-    event.preventDefault();
-    const values = new FormData(event.currentTarget);
-    load({ organization: values.get("organization").trim(), token: values.get("token").trim() }, 7);
+  function connect(connection) {
+    load(connection, 7);
   }
   const summary = data && summarize(data.activity);
   return <>
     <OperatorHeader section="overview" session={session} busy={busy}
       onDisconnect={() => { setSession(null); setNotice(""); dispatch({ type: "disconnect" }); }} />
-    <main className="shell overview">
+    <main id="main" tabIndex={-1} className="shell overview">
       <div className="intro"><h1>Organization overview</h1>
         <p>{data ? "Updated " + new Date(data.budget.as_of).toLocaleString() : "Check policy decisions, pending approvals and refund spending."}</p>
       </div>
-      {!data ? <form className="panel connection" method="post" onSubmit={connect}>
-        <h2>Connect as administrator</h2>
-        <label>Organization ID<input name="organization" defaultValue="demo-org" required /></label>
-        <label>Admin token<input name="token" type="password" autoComplete="off" required /></label>
-        {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "Connecting…" : "View overview"}</button>
-      </form> : <>
+      {!data ? <ConnectionForm action="View overview" busy={busy} error={error} onConnect={connect} /> : <>
         <div className="toolbar">
           <span className={data.execution_paused ? "paused-state" : "active-state"}>{data.execution_paused ? "Execution paused" : "Execution enabled"}</span>
           <div className="filters">{[7, 30].map(n => <button key={n} disabled={busy}

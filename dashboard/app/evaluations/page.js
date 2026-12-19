@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { OperatorHeader } from "../operator";
+import { ConnectionForm, OperatorHeader } from "../operator";
 import { filterScenarios, runRefundEvaluation } from "./api.mjs";
 
 function Outcome({ value }) {
@@ -33,17 +33,6 @@ export default function EvaluationsPage() {
     }
   }
 
-  function connect(event) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const connection = { organization: fields.get("organization").trim(), token: fields.get("token").trim() };
-    if (!connection.organization || !connection.token) {
-      setError("Enter an organization ID and admin token.");
-      return;
-    }
-    run(connection);
-  }
-
   function disconnect() {
     setSession(null);
     setReport(null);
@@ -54,17 +43,11 @@ export default function EvaluationsPage() {
 
   return <>
     <OperatorHeader section="evaluations" session={session} busy={busy} onDisconnect={disconnect} />
-    <main className="shell">
+    <main id="main" tabIndex={-1} className="shell">
       <div className="intro"><h1>Refund evaluations</h1>
         <p>Run the synthetic suite to check whether the verifier returns the expected status and reason for each scenario.</p>
       </div>
-      {!session ? <form className="panel connection" method="post" onSubmit={connect}>
-        <h2>Run as an administrator</h2>
-        <label>Organization ID<input name="organization" defaultValue="demo-org" required /></label>
-        <label>Admin token<input name="token" type="password" autoComplete="off" required /></label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "Running…" : "Run evaluation"}</button>
-      </form> : <>
+      {!session ? <ConnectionForm action="Run evaluation" busy={busy} error={error} onConnect={run} /> : <>
         <div className="toolbar evaluation-toolbar">
           {report && <div className="evaluation-meta">
             <span>Dataset <code>{report.dataset}</code></span>

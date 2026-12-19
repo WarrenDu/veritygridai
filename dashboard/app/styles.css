@@ -231,3 +231,18 @@ legend { font-weight: 600; }
   .metrics > div { padding: .85rem; }
   .overview .filters { margin-left: 0; }
 }
+
+.skip-link { position: fixed; z-index: 10; top: .75rem; left: .75rem; transform: translateY(-180%); padding: .75rem 1rem; background: white; color: var(--brand); border-radius: 6px; }
+.skip-link:focus { transform: none; }
+.sign-in { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 370px); gap: clamp(2rem, 6vw, 5rem); align-items: start; }
+.sign-in .connection { min-width: 0; }
+.sign-in input { min-width: 0; }
+#token-help { margin-top: -.75rem; font-size: .9rem; color: var(--muted); }
+.access-guide { display: grid; gap: 1rem; color: var(--muted); padding-block: 1.5rem; }
+.access-guide h2 { color: var(--ink); }
+.access-guide a { color: var(--brand); font-weight: 600; text-underline-offset: .2em; }
+.access-guide code { overflow-wrap: anywhere; color: var(--ink); font-size: .95rem; }
+@media (max-width: 760px) {
+  .sign-in { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .sign-in .connection { max-width: none; padding: 1.1rem; }
+}

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { gatewayRequest } from "../gateway.mjs";
-import { OperatorHeader } from "../operator";
+import { ConnectionForm, OperatorHeader } from "../operator";
 import BudgetSummary from "./budget-summary";
 import PolicyEditor from "./policy-editor";
 
@@ -39,12 +39,8 @@ export default function AgentsPage() {
     setOffset(start);
   }
 
-  function connect(event) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const connection = { organization: fields.get("organization").trim(), token: fields.get("token").trim() };
+  function connect(connection) {
     run(async () => {
-      if (!connection.organization || !connection.token) throw new Error("Enter an organization ID and admin token.");
       await loadAgents(connection, 0);
       setSession(connection);
     });
@@ -99,15 +95,9 @@ export default function AgentsPage() {
 
   return <>
     <OperatorHeader section="agents" session={session} busy={busy} onDisconnect={disconnect} />
-    <main className="shell">
+    <main id="main" tabIndex={-1} className="shell">
       <div className="intro"><h1>Agents &amp; policies</h1><p>Manage agent access and the rules that govern protected actions.</p></div>
-      {!session ? <form className="panel connection" method="post" onSubmit={connect}>
-        <h2>Connect as an administrator</h2>
-        <label>Organization ID<input name="organization" defaultValue="demo-org" required /></label>
-        <label>Admin token<input name="token" type="password" autoComplete="off" required /></label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "Connecting…" : "Load agents"}</button>
-      </form> : <>
+      {!session ? <ConnectionForm action="Load agents" busy={busy} error={error} onConnect={connect} /> : <>
         <div className="toolbar">
           <button disabled={busy} onClick={() => run(() => loadAgents(session, offset))}>Refresh agents</button>
           <button className="primary" disabled={busy} onClick={() => { choose(null); setRegistering(true); }}>Register agent</button>
