@@ -138,6 +138,8 @@ Treat the configured issuer, endpoint URLs, public key set, client credentials, 
 
 Before enabling HTTP routes, suppress callback query strings and secrets in access logs, configure trusted HTTPS termination, bound login attempts, plan signing key rollover, reject mixed credentials across the dashboard and verify logout, cookie expiry and recovery in real browsers. The local fixture establishes protocol behavior only.
 
+The isolated dashboard preview derives organization and role exclusively from the server session and rechecks active membership inside the transaction for every summary. Reads do not renew idle expiry. Responses prohibit caching, omit administrator counts for reviewers and clear invalid session cookies. A disabled account may still see a previously rendered summary until refresh or navigation. The preview authorizes no operational changes. Chrome tests with a simulated provider cover logout and disablement. Production HTTPS, provider recovery and deployment logging still require review.
+
 ## Limitations
 
 Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.

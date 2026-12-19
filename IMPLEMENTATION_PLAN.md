@@ -121,3 +121,9 @@ Only the test app mounts the router. Do not mount it in production until the rem
 - Use an opaque, high-entropy session identifier from an established library. Store only its digest with the user ID, selected organization, issue time, idle and absolute expiry and revocation time in PostgreSQL. Prefer same-origin HTTPS with a host-only Secure, HttpOnly, SameSite=Lax cookie. Use CSRF protection and Origin validation on mutations. Never send provider tokens to dashboard storage.
 - Rotate the session on login, tenant switch and privilege change. Revoke it on logout or account disablement. Reject expired, ambiguous or unavailable authentication. Check current membership on every request and again under the existing write lock for protected changes. Do not cache grants in the cookie. Preserve the independent bearer and agent paths.
 - Review tenant-binding, identity-provider trust, individual audit attribution and emergency recovery first. Then test a local provider fixture, session theft and fixation, revocation, stale membership and CSRF before exposing login.
+
+## Phase 12.2 - Isolated dashboard sign-in preview
+
+The dashboard at `/sign-in` checks for a same-origin session adapter. Without it, the page offers the existing operator token links. Only the isolated test application mounts the adapter. The read-only view shows unexpired pending approvals for the current organization and active agent totals for administrators. Existing operational pages still require operator tokens.
+
+Run the built dashboard on loopback port 3000. From `backend` with the test extra, Playwright and Chrome installed, set `VERITYGRID_BROWSER_DASHBOARD_PORT=3000` and run `python -m pytest -q tests/test_oidc.py -k browser_login`. The fixture starts its own HTTPS server with a temporary certificate, redirects between two loopback hostnames and mocks the signed token exchange. Only the test browser ignores certificate errors. The dashboard workflow exercises this path.

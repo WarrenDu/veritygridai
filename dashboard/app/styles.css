@@ -269,3 +269,8 @@ legend { font-weight: 600; }
   .security-grid { grid-template-columns: minmax(0, 1fr); }
   .security .toolbar span { width: 100%; }
 }
+
+.login-shell { width: min(440px, calc(100% - 2rem)); margin: 8vh auto; overflow-wrap: anywhere; }
+body:has(.login-shell) { padding-left: 0; }
+.login-shell select { font: inherit; padding: .7rem; border: 1px solid #bfcbd8; border-radius: 7px; }
+.login-shell a { color: var(--brand); }
