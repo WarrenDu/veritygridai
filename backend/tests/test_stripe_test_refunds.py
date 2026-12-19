@@ -4,7 +4,9 @@ from decimal import Decimal
 import httpx
 import pytest
 
+from app import stripe_sandbox_check as sandbox
 from app.downstream import DownstreamUnavailable
+from app.stripe_sandbox_check import check_aged
 from app.stripe_test_refunds import StripeTestRefundAdapter, main
 
 
@@ -195,6 +197,185 @@ def test_aged_refund_check_requires_provider_timestamp_and_never_posts(stripe, m
     main(["--check-aged", "--json"])
     assert json.loads(capsys.readouterr().out)["check"] == "aged_lookup"
     assert all(method == "GET" for method, *_ in requests)
+
+
+def test_saved_aged_check_never_initializes_a_payment(stripe, monkeypatch, tmp_path):
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: pytest.fail("Unexpected payment"))
+    _, requests, _ = stripe
+    path = tmp_path / "visa4242.json"
+    with pytest.raises(ValueError, match="missing"):
+        check_aged("", tmp_path)
+    assert not path.exists()
+    monkeypatch.setattr("time.time", lambda: 1800000000)
+    for data in ({}, {"charge": "ch_fixture", "receipt": "re_fixture", "created": 1800000000 - 86399}):
+        path.write_text(json.dumps(data))
+        with pytest.raises(ValueError, match="invalid original|Too early"):
+            check_aged("", tmp_path)
+        assert json.loads(path.read_text()) == data
+    assert not requests
+
+
+@pytest.mark.parametrize("change", [{}, {"id": "re_other"}, {"created": 1800000000 - 86401}])
+def test_saved_aged_check_binds_original_receipt(stripe, monkeypatch, tmp_path, change):
+    from uuid import NAMESPACE_URL, uuid5
+
+    _, requests, replies = stripe
+    monkeypatch.setattr("time.time", lambda: 1800000000)
+    original = {"charge": "ch_fixture", "receipt": "re_fixture", "created": 1800000000 - 86400,
+                "idempotency": 1800000000 - 86399}
+    path = tmp_path / "visa4242.json"
+    path.write_text(json.dumps(original))
+    operation = str(uuid5(NAMESPACE_URL, "veritygrid/stripe-probe/ch_fixture"))
+    charged = {**CHARGE, "amount_refunded": 1}
+    refund = {**REFUND, "amount": 1, "metadata": {"veritygrid_operation": operation},
+              "created": original["created"], **change}
+    replies.extend([charged, page(refund), charged])
+    if change:
+        with pytest.raises(ValueError, match="differs"):
+            check_aged("sk_test_fixture", tmp_path)
+        assert json.loads(path.read_text()) == original
+    else:
+        check_aged("sk_test_fixture", tmp_path)
+        assert json.loads(path.read_text()) == {**original, "aged_lookup": 1800000000}
+    assert len(requests) == 3 and all(method == "GET" for method, *_ in requests)
+
+
+@pytest.fixture
+def saved_probe(tmp_path, monkeypatch):
+    from uuid import NAMESPACE_URL, uuid5
+
+    monkeypatch.setattr(sandbox.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("VERITYGRID_STRIPE_TEST_KEY", raising=False)
+    monkeypatch.setattr(sandbox, "getpass", lambda *_: pytest.fail("Unexpected key prompt"))
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: pytest.fail("Unexpected payment"))
+    monkeypatch.setattr("time.time", lambda: 1800000000)
+    path = tmp_path / ".veritygrid" / "sandbox" / "visa4242.json"
+    path.parent.mkdir(parents=True)
+    original = {"charge": "ch_fixture", "receipt": "re_fixture", "created": 1800000000 - 86400}
+    path.write_text(json.dumps(original))
+    operation = str(uuid5(NAMESPACE_URL, "veritygrid/stripe-probe/ch_fixture"))
+    refund = {**REFUND, "amount": 1, "metadata": {"veritygrid_operation": operation}, "created": original["created"]}
+    return path, {**CHARGE, "amount_refunded": 1}, refund
+
+
+def test_status_is_local_and_does_not_reveal_receipt_or_prompt(saved_probe, stripe, monkeypatch, capsys):
+    path, _, _ = saved_probe
+    _, requests, _ = stripe
+    before = path.read_bytes()
+    monkeypatch.setattr("time.time", lambda: 1799999999)
+    sandbox.main(["--status"])
+    assert "Eligible at" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="Too early"):
+        sandbox.main(["--check-aged"])
+    monkeypatch.setattr("time.time", lambda: 1800000000)
+    sandbox.main(["--status"])
+    output = capsys.readouterr().out
+    assert "Eligible now" in output and "fixture" not in output
+    assert path.read_bytes() == before and not requests
+
+
+def test_private_prompt_and_aged_repeat_preserve_first_verified_time(saved_probe, stripe, monkeypatch, capsys):
+    path, charged, refund = saved_probe
+    _, requests, replies = stripe
+    monkeypatch.setattr(sandbox.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sandbox, "getpass", lambda prompt: "sk_test_fixture")
+    replies.extend([charged, page(refund), charged] * 2)
+    sandbox.main(["--check-aged"])
+    monkeypatch.setattr("time.time", lambda: 1800000100)
+    sandbox.main([])
+    sandbox.main(["--status"])
+    output = capsys.readouterr().out
+    assert "Aged lookup recorded" in output and "fixture" not in output
+    assert json.loads(path.read_text())["aged_lookup"] == 1800000000
+    assert len(requests) == 6 and all(method == "GET" for method, *_ in requests)
+
+
+@pytest.mark.parametrize("age", [3600, 86400])
+def test_default_repeat_cannot_replace_the_original_timestamp(saved_probe, stripe, monkeypatch, age):
+    path, charged, refund = saved_probe
+    _, requests, replies = stripe
+    before = path.read_bytes()
+    monkeypatch.setattr("time.time", lambda: refund["created"] + age)
+    replies.extend([charged, page({**refund, "created": refund["created"] - 1}), charged])
+    with pytest.raises(ValueError, match="differs"):
+        sandbox.run("sk_test_fixture", path.parent)
+    assert path.read_bytes() == before and all(method == "GET" for method, *_ in requests)
+
+
+def test_aged_lookup_preserves_record_on_provider_error_or_concurrent_change(saved_probe, stripe):
+    path, charged, refund = saved_probe
+    _, requests, replies = stripe
+    before = path.read_bytes()
+    replies.append(httpx.Response(503))
+    with pytest.raises(DownstreamUnavailable, match="503"):
+        check_aged("sk_test_fixture", path.parent)
+    assert path.read_bytes() == before
+
+    def concurrent_update(headers, options):
+        path.write_bytes(before + b"\n")
+        return page(refund)
+
+    replies.extend([charged, concurrent_update, charged])
+    with pytest.raises(ValueError, match="changed during verification"):
+        check_aged("sk_test_fixture", path.parent)
+    assert path.read_bytes() == before + b"\n"
+    assert list(path.parent.iterdir()) == [path]
+    assert all(method == "GET" for method, *_ in requests)
+
+
+def test_key_prompt_stops_before_echo_fallback(saved_probe, stripe, monkeypatch):
+    import warnings
+
+    def unsafe_prompt(prompt):
+        warnings.warn("Cannot hide input", sandbox.GetPassWarning)
+        pytest.fail("Should stop before reading visible input")
+
+    monkeypatch.setattr(sandbox.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sandbox, "getpass", unsafe_prompt)
+    with pytest.raises(SystemExit, match="Cannot hide input"):
+        sandbox.main(["--check-aged"])
+    assert not stripe[1]
+
+
+def test_interrupted_refund_recovers_with_reads_only(saved_probe, stripe):
+    path, charged, refund = saved_probe
+    _, requests, replies = stripe
+    pending = {"charge": "ch_fixture", "attempted": refund["created"]}
+    path.write_text(json.dumps(pending))
+    replies.extend([charged, page(refund), charged])
+    sandbox.run("sk_test_fixture", path.parent)
+    assert json.loads(path.read_text()) == {
+        **pending, "receipt": refund["id"], "created": refund["created"], "lookup": 1800000000,
+    }
+    assert [method for method, *_ in requests] == ["GET"] * 3
+
+
+@pytest.mark.parametrize("created", [None, 1800000001])
+def test_interrupted_lookup_requires_a_valid_provider_time(saved_probe, stripe, created):
+    path, charged, refund = saved_probe
+    _, requests, replies = stripe
+    pending = {"charge": "ch_fixture", "attempted": refund["created"]}
+    path.write_text(json.dumps(pending))
+    replies.extend([charged, page({**refund, "created": created}), charged])
+    with pytest.raises(DownstreamUnavailable, match="timestamp"):
+        sandbox.run("sk_test_fixture", path.parent)
+    assert json.loads(path.read_text()) == pending
+    assert all(method == "GET" for method, *_ in requests)
+
+
+def test_incomplete_original_never_starts_payment_or_refund(saved_probe, stripe):
+    path, _, _ = saved_probe
+    for field in ("charge", "receipt", "created"):
+        data = {"charge": "ch_fixture", "receipt": "re_fixture", "created": 1799913600}
+        del data[field]
+        path.write_text(json.dumps(data))
+        with pytest.raises(ValueError, match="invalid original"):
+            sandbox.run("sk_test_fixture", path.parent)
+        assert json.loads(path.read_text()) == data
+    path.write_text(json.dumps({"attempted": 1799913600}))
+    with pytest.raises(ValueError, match="Missing original charge"):
+        sandbox.run("sk_test_fixture", path.parent)
+    assert not stripe[1]
 
 
 def test_contract_probe_checks_one_cent_and_can_reconcile_without_post(stripe, probe_env, capsys):

@@ -351,7 +351,23 @@ The adapter keeps operator replay disabled because [Stripe v1 idempotency keys c
 
 #### Check an older refund or a delayed failure
 
-Once the 4242 refund is at least 24 hours old, run `python -m app.stripe_test_refunds --check-aged` with the same charge configured. This uses only GET requests and checks the provider's creation timestamp against the local clock. A pass demonstrates lookup after 24 hours. It cannot establish whether Stripe has deleted a particular idempotency key.
+If you used the payment helper, run the following from `backend`. **Keep the flag on each command.** Running the helper without a flag can create a new payment.
+
+```powershell
+python -m app.stripe_sandbox_check --status
+```
+
+This reads `~/.veritygrid/sandbox/visa4242.json` locally and displays the 24-hour eligibility time or the first successful aged lookup. It never requests credentials or contacts Stripe. Restore the original record if it is missing.
+
+Once eligible, verify the original refund in a private terminal.
+
+```powershell
+python -m app.stripe_sandbox_check --check-aged
+```
+
+This checks eligibility again before prompting for a test key if `VERITYGRID_STRIPE_TEST_KEY` is unset. It uses only GET requests. The one-cent refund must match the saved charge, operation, receipt ID and creation timestamp. A successful check records `aged_lookup` in the private file. Keep this file out of source control.
+
+For a manually configured charge, once the 4242 refund is at least 24 hours old, run `python -m app.stripe_test_refunds --check-aged` with the same charge configured. This uses only GET requests and checks the provider's creation timestamp against the local clock. A pass demonstrates lookup after 24 hours. It cannot establish whether Stripe has deleted a particular idempotency key.
 
 For a delayed failure, set `VERITYGRID_STRIPE_TEST_CHARGE` to a separate, fresh, captured USD charge made with Stripe's [asynchronous failure fixture](https://docs.stripe.com/testing#refunds) ending in 5126. **The first command creates one test refund.** Keep the printed refund ID. After a few minutes, use the second command with that ID.
 
