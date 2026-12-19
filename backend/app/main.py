@@ -28,6 +28,8 @@ from .models import (
     ExecutionIntent,
     Organization,
     OrganizationControl,
+    OrganizationMembership,
+    UserIdentity,
     Policy,
     RegisteredTool,
     StripeTestEvent,
@@ -82,8 +84,14 @@ def reject_public_demo_credentials(db: Session) -> None:
 
 def initialize_sqlite_schema(db: Session) -> None:
     version = db.scalar(text("PRAGMA user_version"))
-    if version >= 6:
+    if version >= 7:
         return
+    if version in range(1, 7):
+        for table in (UserIdentity.__table__, OrganizationMembership.__table__):
+            table.create(bind=db.connection(), checkfirst=True)
+        if version == 6:
+            db.execute(text("PRAGMA user_version = 7"))
+            return
     if inspect(db.connection()).has_table("organization_controls"):
         columns = {c["name"] for c in inspect(db.connection()).get_columns("organization_controls")}
         for column in ("daily_refund_limit", "monthly_refund_limit"):
@@ -103,7 +111,7 @@ def initialize_sqlite_schema(db: Session) -> None:
                 db.execute(text(f"ALTER TABLE {table} ADD COLUMN monitor_attempts INTEGER NOT NULL DEFAULT 0"))
             if "next_check_at" not in columns:
                 db.execute(text(f"ALTER TABLE {table} ADD COLUMN next_check_at DATETIME"))
-        db.execute(text("PRAGMA user_version = 6"))
+        db.execute(text("PRAGMA user_version = 7"))
         return
     # Initialize legacy SQLite files once. A missing control after this upgrade
     # must remain missing so it cannot silently reset a paused organization.
@@ -115,7 +123,7 @@ def initialize_sqlite_schema(db: Session) -> None:
         ["organization_id", "execution_paused", "version", "updated_at"],
         select(Organization.id, literal(False), literal(1), literal(utcnow())).where(~existing_control),
     ))
-    db.execute(text("PRAGMA user_version = 6"))
+    db.execute(text("PRAGMA user_version = 7"))
 
 
 def create_organization(db: Session, organization_id: str, name: str) -> Organization:

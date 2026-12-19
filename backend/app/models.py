@@ -22,6 +22,31 @@ class Organization(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class UserIdentity(Base):
+    __tablename__ = "user_identities"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_text)
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint("issuer", "subject", name="uq_user_issuer_subject"),
+        CheckConstraint("length(trim(issuer)) BETWEEN 1 AND 512 AND issuer = trim(issuer)", name="ck_user_issuer"),
+        CheckConstraint("length(trim(subject)) BETWEEN 1 AND 255 AND subject = trim(subject)", name="ck_user_subject"),
+    )
+
+
+class OrganizationMembership(Base):
+    __tablename__ = "organization_memberships"
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("user_identities.id"), primary_key=True, index=True)
+    role: Mapped[str] = mapped_column(String(8))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("role IN ('ADMIN', 'REVIEWER')", name="ck_membership_role"),)
+
+
 class OrganizationControl(Base):
     __tablename__ = "organization_controls"
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), primary_key=True)
