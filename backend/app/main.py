@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 import bcrypt
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials
@@ -14,7 +14,8 @@ from redis.retry import Retry
 from sqlalchemy import insert, inspect, literal, select, text
 from sqlalchemy.orm import Session
 
-from .audit import append_audit, verify_audit_chain
+from .audit import append_audit, verified_audit_head
+from .audit_checkpoints import checkpoint_summary
 from .config import settings
 from .credentials import issue_grant
 from .db import Base, SessionLocal, engine, get_db, get_write_db, lock_writes
@@ -320,11 +321,17 @@ def execute(
 
 @app.get("/api/v1/audit/verify")
 def audit_verify(
-    organization_id: str, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
-    db: Session = Depends(get_db),
+    organization_id: str, response: Response, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db), include_checkpoint: bool = False,
 ) -> dict:
     require_operator(organization_id, "ADMIN", auth)
-    return {"organization_id": organization_id, "valid": verify_audit_chain(db, organization_id)}
+    response.headers["Cache-Control"] = "no-store"
+    head = verified_audit_head(db, organization_id)
+    result = {"organization_id": organization_id, "valid": head is not None,
+              "verified_records": head[0] if head is not None else None}
+    if include_checkpoint:
+        result["checkpoint"] = checkpoint_summary(db, organization_id)
+    return result
 
 
 @app.get("/api/v1/metrics")

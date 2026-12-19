@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -98,6 +98,43 @@ def _read_verification_key(path: Path) -> Ed25519PublicKey:
     if not isinstance(key, Ed25519PublicKey):
         raise CheckpointError("An Ed25519 public key is required")
     return key
+
+
+class CheckpointSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    public_key: Path
+    checkpoint: Path
+    minimum_sequence: int = Field(strict=True, gt=0)
+
+
+_sources = TypeAdapter(dict[str, object])
+
+
+def checkpoint_summary(db: Session, organization_id: str) -> dict:
+    """Compare an independently supplied checkpoint without exposing file paths or key material."""
+    raw = os.environ.get("VERITYGRID_AUDIT_CHECKPOINTS")
+    if not raw:
+        return {"status": "not_configured"}
+    try:
+        sources = _sources.validate_json(raw)
+        if organization_id not in sources:
+            return {"status": "not_configured"}
+        source = CheckpointSource.model_validate(sources[organization_id])
+        if not source.public_key.is_absolute() or not source.checkpoint.is_absolute():
+            return {"status": "unavailable"}
+        key = _read_verification_key(source.public_key)
+        checkpoint = SignedCheckpoint.model_validate_json(source.checkpoint.read_bytes())
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        return {"status": "unavailable"}
+    if checkpoint.body.sequence < source.minimum_sequence:
+        return {"status": "failed"}
+    try:
+        verify_checkpoint(db, organization_id, checkpoint, key)
+    except CheckpointError:
+        return {"status": "failed"}
+    return {"status": "verified", "sequence": checkpoint.body.sequence,
+            "signed_at": checkpoint.body.created_at.isoformat()}
 
 
 def _write_checkpoint(path: Path, checkpoint: SignedCheckpoint) -> None:

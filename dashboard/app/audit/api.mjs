@@ -12,6 +12,8 @@ export async function readAuditPage(session, afterSequence = 0, event = "") {
   };
 }
 
-export function verifyAuditChain(session) {
-  return gatewayRequest(session, "audit/verify");
+export function verifyAuditChain(session, { includeCheckpoint = false } = {}) {
+  return gatewayRequest(session, "audit/verify", {
+    query: includeCheckpoint ? { include_checkpoint: true } : {},
+  });
 }

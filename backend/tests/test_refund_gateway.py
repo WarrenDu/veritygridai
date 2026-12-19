@@ -243,6 +243,73 @@ def test_refund_requires_approval_before_execution(monkeypatch):
         dispatch.assert_called_once()
 
 
+def test_audit_summary_requires_tenant_admin_and_distinguishes_empty_history(monkeypatch):
+    with client() as api:
+        path = "/api/v1/audit/verify?organization_id="
+        for headers in ({}, REVIEWER):
+            assert api.get(path + "demo-org", headers=headers).status_code == 401
+        assert api.get(path + "another-org", headers=ADMIN).status_code == 401
+        response = api.get(path + "demo-org", headers=ADMIN)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {"organization_id": "demo-org", "valid": True, "verified_records": 0}
+        monkeypatch.setattr(main_module, "verified_audit_head", lambda *_: None)
+        assert api.get(path + "demo-org", headers=ADMIN).json() == {
+            "organization_id": "demo-org", "valid": False, "verified_records": None,
+        }
+
+
+def test_checkpoint_is_opt_in_and_admin_only(monkeypatch):
+    calls = []
+
+    def check(db, organization_id):
+        calls.append(organization_id)
+        return {"status": "not_configured"}
+
+    monkeypatch.setattr(main_module, "checkpoint_summary", check)
+    with client() as api:
+        path = "/api/v1/audit/verify?organization_id=demo-org"
+        assert "checkpoint" not in api.get(path, headers=ADMIN).json()
+        path += "&include_checkpoint=true"
+        assert api.get(path, headers=REVIEWER).status_code == 401
+        assert api.get(path.replace("demo-org", "another-org"), headers=ADMIN).status_code == 401
+        assert not calls
+        assert api.get(path, headers=ADMIN).json()["checkpoint"] == {"status": "not_configured"}
+        assert calls == ["demo-org"]
+
+
+def test_admin_compares_signed_prefix_separately_from_current_chain(tmp_path, monkeypatch):
+    import json
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from app.audit import append_audit
+    from app.audit_checkpoints import create_checkpoint
+
+    key = Ed25519PrivateKey.generate()
+    public = tmp_path / "public.pem"
+    public.write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+    path = tmp_path / "signed.json"
+    monkeypatch.setenv("VERITYGRID_AUDIT_CHECKPOINTS", json.dumps({
+        "demo-org": {"public_key": str(public), "checkpoint": str(path), "minimum_sequence": 1},
+    }))
+    with client() as api:
+        with main_module.SessionLocal.begin() as session:
+            append_audit(session, "demo-org", {"event": "first"})
+            checkpoint = create_checkpoint(session, "demo-org", key)
+            path.write_text(checkpoint.model_dump_json())
+            append_audit(session, "demo-org", {"event": "later"})
+        url = "/api/v1/audit/verify?organization_id=demo-org&include_checkpoint=true"
+        response = api.get(url, headers=ADMIN)
+        assert response.json() == {
+            "organization_id": "demo-org", "valid": True, "verified_records": 2,
+            "checkpoint": {"status": "verified", "sequence": 1, "signed_at": checkpoint.body.created_at.isoformat()},
+        }
+        other = Ed25519PrivateKey.generate().public_key()
+        public.write_bytes(other.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+        result = api.get(url, headers=ADMIN).json()
+        assert result["valid"] is True
+        assert result["checkpoint"] == {"status": "failed"}
+
+
 def test_audit_chain_is_valid():
     with client() as test_client:
         test_client.post("/api/v1/verify", headers={"Authorization": "Bearer demo-permitted-key-123456"}, json={
@@ -254,6 +321,7 @@ def test_audit_chain_is_valid():
         })
         response = test_client.get("/api/v1/audit/verify", params={"organization_id": "demo-org"}, headers=ADMIN)
         assert response.json()["valid"] is True
+        assert response.json()["verified_records"] == 1
 
 def refund_payload(agent="permitted", amount="50.00", **overrides):
     return {
