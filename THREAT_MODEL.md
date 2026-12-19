@@ -106,6 +106,14 @@ The synthetic refund task verifier requires an organization admin token. It reso
 
 Use a dedicated demo ledger and a trusted, worker-owned metrics directory. The textfile exposes aggregate counts and a completion time. Restrict exporter access to monitoring infrastructure. Keep adapter credentials in a root-only environment file and restrict journal access. An attacker with write access to the metrics directory can hide a stalled worker. A recent heartbeat confirms a completed pass only. Provider evidence is still required to resolve holds.
 
+## Phase 9 deployment boundary
+
+Treat the Docker host, Docker socket, Compose environment, CI runner and Terraform state as privileged. Containers can expose environment values to host administrators. Keep secrets out of build contexts, logs, state, user data and frontend bundles. The local deployment override uses runtime environment injection and separate volumes. Never share a development database with staging. Keep both HTTP ports on loopback behind an authenticated tunnel. Redis and PostgreSQL remain on the internal network.
+
+The optional EC2 template requires IMDSv2, denies inbound connections, allows outbound HTTPS and restricts secret reads to one secret. Outbound HTTPS can still exfiltrate data. A compromised host can access the database, runtime secret and local monitoring together. Keep checkpoint signing keys, trusted checkpoints, backups and notification receivers independent. An EC2 status alarm cannot detect a stalled reconciliation worker.
+
+Require protected-environment review and main-only release restrictions before enabling OIDC. Restrict the deployment document to verified immutable artifacts. The release role cannot provision infrastructure. A budget alert cannot prevent spending. No live-payment integration or cloud deployment is authorized by these files.
+
 ## Limitations
 
 Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.

@@ -6,5 +6,15 @@ node_modules/
 dashboard/.next/
 dashboard/AGENTS.md
 .env
+.env.*
+!.env.example
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.tfplan
+*.pem
+*.key
+crash.log
 backend/veritygrid.db
 refund-sandbox.db*

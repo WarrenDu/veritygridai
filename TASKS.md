@@ -80,3 +80,13 @@
 - [x] Deploy supervised monitoring and verify alert delivery and recovery before enabling real payments.
   - On 2026-12-19 UTC the Ubuntu demo VM recorded overdue review at 00:34:07 and a stale worker at 00:41:07. A failed database read returned exit code 1 without refreshing the heartbeat. Restarting the timer cleared both alerts at 00:41:17–18. All four notifications survived a guest reboot.
   - This covers the [synthetic demo and its private inbox](deploy/refund-monitor/README.md). Live payments remain disabled. Independent outage detection and off-host notifications are still needed before real payments.
+
+## Phase 9 — AWS deployment foundations
+
+- [x] Build and smoke-test non-root backend and dashboard images with private PostgreSQL and Redis, persistent volumes and a migration gate.
+- [x] Validate deployment identities and isolate demo credentials. Exercise both Compose configurations locally.
+- [x] Format and validate disabled-by-default staging Terraform with backend initialization disabled.
+- [x] Prepare manual CI checks, image scanning and a disabled OIDC release job. Preserve GHCR publishing.
+- [x] Document architecture, pricing assumptions, zero-cost boundaries and cleanup.
+- [ ] After budget approval, review state protection, AMI, IAM, SSM release document, image provenance, backups and external alerting.
+- [ ] Only after explicit authorization, deploy and verify AWS staging, restore, rollback, teardown and final billing.

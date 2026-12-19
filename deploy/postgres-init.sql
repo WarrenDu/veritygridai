@@ -1,0 +1,4 @@
+\getenv app_password VG_DB_PASSWORD
+CREATE ROLE veritygrid LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'app_password';
+GRANT CONNECT ON DATABASE veritygrid TO veritygrid;
+GRANT USAGE, CREATE ON SCHEMA public TO veritygrid;

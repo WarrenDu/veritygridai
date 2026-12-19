@@ -8,3 +8,7 @@
 !migrations/**
 **/__pycache__/
 **/*.pyc
+**/.env*
+**/*.pem
+**/*.key
+**/*.db*

@@ -11,6 +11,7 @@ const dashboardRoutes = [
 ];
 
 export default {
+  output: "standalone",
   async headers() {
     return dashboardRoutes.map(({ source }) => ({
       source: `/api/${source}`, headers: [{ key: "Cache-Control", value: "no-store" }],

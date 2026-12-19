@@ -1,13 +1,78 @@
+name: veritygrid-dev
+x-api: &api
+  build: ./backend
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  networks: [data]
+x-db: &db
+  VERITYGRID_DATABASE_URL: postgresql+psycopg://veritygrid:${VG_DB_PASSWORD:-local-demo-only}@postgres:5432/veritygrid
+
 services:
-  backend:
-    build:
-      context: ./backend
-    ports:
-      - "127.0.0.1:8000:8000"
+  postgres:
+    image: postgres:17-alpine
     environment:
+      POSTGRES_DB: veritygrid
+      POSTGRES_PASSWORD: ${VG_BOOTSTRAP_PASSWORD:-local-bootstrap-only}
+      VG_DB_PASSWORD: ${VG_DB_PASSWORD:-local-demo-only}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sql:/docker-entrypoint-initdb.d/01-role.sql:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U veritygrid -d veritygrid"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDISCLI_AUTH: ${VG_REDIS_PASSWORD:-local-cache-only}
+    command: ["sh", "-ec", 'exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$$REDISCLI_AUTH"']
+    volumes: [cache:/data]
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  migrate:
+    <<: *api
+    environment: *db
+    command: ["alembic", "upgrade", "head"]
+    healthcheck: {disable: true}
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  backend:
+    <<: *api
+    networks: [web, data]
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    environment:
+      <<: *db
       VERITYGRID_DEMO_REVIEWER_TOKEN: ${VERITYGRID_DEMO_REVIEWER_TOKEN:-}
       VERITYGRID_DEMO_ADMIN_TOKEN: ${VERITYGRID_DEMO_ADMIN_TOKEN:-}
       VERITYGRID_OPERATOR_IDENTITIES: ${VERITYGRID_OPERATOR_IDENTITIES:-}
-      VERITYGRID_REDIS_URL: ${VERITYGRID_REDIS_URL:-}
+      VERITYGRID_REDIS_URL: ${VERITYGRID_REDIS_URL:-redis://:${VG_REDIS_PASSWORD:-local-cache-only}@redis:6379/0}
       VERITYGRID_RATE_LIMIT_REQUESTS: ${VERITYGRID_RATE_LIMIT_REQUESTS:-60}
       VERITYGRID_RATE_LIMIT_WINDOW_SECONDS: ${VERITYGRID_RATE_LIMIT_WINDOW_SECONDS:-60}
+
+  dashboard:
+    build: ./dashboard
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      backend: {condition: service_healthy}
+    networks: [web]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+networks:
+  web: {}
+  data: {internal: true}
+volumes:
+  database: {}
+  cache: {}
