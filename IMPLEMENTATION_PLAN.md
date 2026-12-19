@@ -46,3 +46,9 @@ Add independently stored, signed audit checkpoints and verification. Add durable
 ## Phase 8 — AI Ecosystem Integrations
 
 Build the MCP gateway and OpenAI, Anthropic, local model, and external tool adapters. Enable real side-effecting external tools only after downstream reliability and reconciliation are in place.
+
+## Phase 9 — AWS deployment foundations
+
+Run the existing gateway and dashboard locally with PostgreSQL, Redis, migrations and non-root containers. Keep demo and deployment data separate. Validate the opt-in single-host Terraform module and build pipeline without cloud access. Preserve GHCR publishing and keep the manual OIDC release disabled.
+
+The [deployment guide](infrastructure/README.md) defines the cost boundary and release prerequisites. A funded, independently approved staging exercise must still verify IAM, host bootstrap, backups, restore, rollout, rollback, monitoring and teardown. No AWS deployment has occurred.

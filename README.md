@@ -570,7 +570,9 @@ The MVP is fail-closed for unknown identities, tools, and policies. Model output
 
 ## Local Docker deployment
 
-Set both operator environment variables and run `docker compose up --build`. Compose publishes the backend on local loopback. Its SQLite database lives in the container filesystem and is lost when the container is removed. Reviewer and admin endpoints default to disabled without their respective tokens. This deployment uses public synthetic agent fixtures and is suitable for local development only. See [THREAT_MODEL.md](THREAT_MODEL.md) for limitations and trust boundaries.
+Run `docker compose up --build -d --wait` from the repository root with Compose v2. The dashboard listens on [localhost:3000](http://localhost:3000) and the gateway on [127.0.0.1:8000](http://127.0.0.1:8000/health). PostgreSQL and Redis use private networking and persistent volumes. Alembic must finish before the backend starts. The standalone backend image still defaults to SQLite under `/data`.
+
+The default stack uses public synthetic fixtures. Operator actions require the corresponding demo tokens. Use a fresh project and the hardened override for deployment identities. See the [Phase 9 guide](infrastructure/README.md) for local setup, credentials, tests, architecture, costs and future teardown. AWS is disabled and has not been deployed.
 
 ## PostgreSQL
 
@@ -627,6 +629,8 @@ The Phase 1 suite passed all 10 tests on Windows with Python 3.12. It checks all
 The write dependency commits before FastAPI sends the response. [FastAPI dependency scopes](https://fastapi.tiangolo.com/advanced/advanced-dependencies/#dependencies-with-yield-and-scope)
 
 ## GitHub CI/CD
+
+The [manual foundation checks](.github/workflows/foundations.yml) add dashboard tests, Compose smoke tests, Trivy scans and backend-disabled Terraform validation. The AWS release job is disabled in source. Verify runner and package allowances before using hosted CI under a zero-cost budget.
 
 The [Backend CI/CD workflow](https://github.com/WarrenDu/veritygridai/actions/workflows/backend.yml) runs the backend and SDK tests on pushes and pull requests. After tests pass on a push to `main`, it builds the backend image, smoke-tests `/health` in a local container, and publishes that image to GitHub Container Registry.
 

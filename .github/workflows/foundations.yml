@@ -1,0 +1,95 @@
+name: Deployment foundation checks
+
+# Manual to avoid additional automatic hosted-runner usage.
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infrastructure
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.14.6
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform validate
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: vgcheck
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci && npm test
+        working-directory: dashboard
+      - run: python3 deploy/refund-monitor/test_inbox.py
+      - run: docker compose up --build --detach --wait --wait-timeout 150
+      - name: Verify services and authorization
+        run: |
+          curl -fsS http://127.0.0.1:8000/health
+          curl -fsS http://127.0.0.1:3000/ >/dev/null
+          test "$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:3000/api/agents?organization_id=demo-org')" = 401
+          for service in backend dashboard; do
+            test "$(docker compose exec -T "$service" id -u)" -gt 0
+          done
+          docker compose exec -T backend alembic check
+      - name: Scan backend
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: vgcheck-backend:latest
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: true
+      - name: Scan dashboard
+        if: success() || failure()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: vgcheck-dashboard:latest
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: true
+      - if: always()
+        run: docker compose down --volumes
+
+  # Requires a reviewed code change, a protected environment and separate funding approval.
+  release:
+    if: ${{ false && github.ref == 'refs/heads/main' }}
+    needs: [terraform, containers]
+    environment: aws-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.STAGING_ROLE_ARN }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ vars.STAGING_ACCOUNT_ID }}
+      - name: Request the approved SSM release document on the staging host
+        env:
+          INSTANCE: ${{ vars.STAGING_INSTANCE_ID }}
+        run: |
+          set -eu
+          id=$(aws ssm send-command --document-name VerityGridStagingRelease \
+            --instance-ids "$INSTANCE" --parameters "Revision=$GITHUB_SHA" \
+            --query Command.CommandId --output text)
+          aws ssm wait command-executed --command-id "$id" --instance-id "$INSTANCE"

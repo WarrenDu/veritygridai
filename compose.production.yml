@@ -1,0 +1,32 @@
+name: veritygrid-production
+services:
+  postgres:
+    # Validate credentials before the first persistent database initialization.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        for value in "$$POSTGRES_PASSWORD" "$$VG_DB_PASSWORD"; do
+          case "$$value" in *[!a-fA-F0-9]*) exit 1 ;; esac
+          test "$${#value}" -ge 32 && test "$${#value}" -le 128 || exit 1
+        done
+        test "$$POSTGRES_PASSWORD" != "$$VG_DB_PASSWORD"
+        exec docker-entrypoint.sh postgres
+    environment:
+      POSTGRES_PASSWORD: ${VG_BOOTSTRAP_PASSWORD:?set a separate bootstrap password}
+      VG_DB_PASSWORD: ${VG_DB_PASSWORD:?set a random hex database password}
+    restart: unless-stopped
+  redis:
+    environment:
+      REDISCLI_AUTH: ${VG_REDIS_PASSWORD:?set a separate random hex cache password}
+    restart: unless-stopped
+  backend:
+    restart: unless-stopped
+    environment:
+      VERITYGRID_MODE: production
+      VERITYGRID_REDIS_URL: redis://:${VG_REDIS_PASSWORD:?set a separate random hex cache password}@redis:6379/0
+      VERITYGRID_OPERATOR_IDENTITIES: ${VERITYGRID_OPERATOR_IDENTITIES:?deployment identities required}
+      VERITYGRID_DEMO_ADMIN_TOKEN: ""
+      VERITYGRID_DEMO_REVIEWER_TOKEN: ""
+  dashboard:
+    restart: unless-stopped

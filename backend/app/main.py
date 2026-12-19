@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -126,6 +127,10 @@ def create_organization(db: Session, organization_id: str, name: str) -> Organiz
 
 def startup() -> None:
     operators = deployment_operators()
+    if os.getenv("VERITYGRID_MODE") == "production" and not any(
+        identity.role == "ADMIN" and identity.expires_at > utcnow() for identity in operators or ()
+    ):
+        raise ValueError("Production requires an unexpired administrator identity")
     db = SessionLocal()
     try:
         lock_writes(db)

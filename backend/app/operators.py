@@ -43,7 +43,10 @@ def parse_operator_identities(raw: str) -> tuple[OperatorIdentity, ...]:
 
 def deployment_operators() -> tuple[OperatorIdentity, ...] | None:
     raw = os.environ.get("VERITYGRID_OPERATOR_IDENTITIES")
-    return parse_operator_identities(raw) if raw else None
+    identities = parse_operator_identities(raw) if raw else None
+    if os.getenv("VERITYGRID_MODE") == "production" and not identities:
+        raise ValueError("Production requires operator identities")
+    return identities
 
 
 def require_operator(
