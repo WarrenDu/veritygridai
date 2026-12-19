@@ -91,6 +91,15 @@ def _expiry(row):
 
 
 @contextmanager
+def session_scope(db: Session, token: str):
+    """Resolve read-only dashboard scope from the cookie without extending idle time."""
+    with write_transaction(db):
+        row = _resolve(db, token, utcnow())
+        require_membership(db, user_id=row.user_id, organization_id=row.organization_id, role=row.role)
+        yield row.organization_id, row.role
+
+
+@contextmanager
 def authorized_session(db: Session, *, token: str, organization_id: str, role: OperatorRole,
                        method: str, proof: MutationProof | None = None):
     """Authorize and execute in the same serialized transaction. Pass the actual HTTP method."""

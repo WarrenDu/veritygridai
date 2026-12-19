@@ -52,7 +52,7 @@ def flow(identity_store, provider, signing_key):
     def exchange(request):
         assert str(request.url) == ISSUER + "/token" and request.method == "POST"
         body = parse_qs(request.content.decode())
-        assert body["code"] == ["fixture-code"] and body["redirect_uri"] == [provider.callback]
+        assert body["code"] == ["fixture-code"] and body["redirect_uri"] == [login.provider.callback]
         assert create_s256_code_challenge(body["code_verifier"][0]) == params["code_challenge"][0]
         calls.append(True)
         now = int(time())
@@ -105,6 +105,8 @@ def test_invalid_or_unknown_claims_create_no_session(identity_store, flow, chang
 
 
 def test_cookie_login_logout_on_isolated_app(identity_store, flow):
+    from datetime import timedelta
+    from app.models import Agent, ApprovalRequest, utcnow
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from app.main import app
@@ -126,7 +128,23 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
         assert browser.get(callback + "&iss=https://other.example").status_code == 400
         assert not calls
         response = browser.get(callback)
-        assert response.status_code == 303 and response.headers["location"] == ORIGIN + "/"
+        assert response.status_code == 303 and response.headers["location"] == ORIGIN + "/sign-in"
+        with identity_store.begin() as db:
+            idle = db.scalar(select(OperatorSession.idle_until))
+            for org, active in [("a", True), ("a", False), ("b", True)]:
+                db.add(Agent(organization_id=org, name="fixture", credential_hash="unused", active=active))
+            for org, minutes, status in [("a", 5, "PENDING"), ("b", 5, "PENDING"),
+                                         ("a", -5, "PENDING"), ("a", 5, "APPROVED")]:
+                db.add(ApprovalRequest(organization_id=org, agent_id="fixture", session_id="fixture",
+                                       tool_name="fixture", action_parameters={}, action_fingerprint="x" * 64,
+                                       policy_version="1", status=status, expires_at=utcnow() + timedelta(minutes=minutes)))
+        summary = browser.get("/auth/session?organization=b&role=REVIEWER")
+        assert summary.headers["cache-control"] == "no-store"
+        assert summary.json() == {"authenticated": True, "organization": "a", "role": "ADMIN",
+                                  "pending": 1, "agents": 1}
+        with identity_store() as db:
+            assert db.scalar(select(OperatorSession.idle_until)) == idle
+        assert browser.get("/auth/session", headers={"authorization": "Bearer other"}).status_code == 400
         assert response.headers["cache-control"] == "no-store"
         cookie = next(c for c in response.headers.get_list("set-cookie") if c.startswith(SESSION + "="))
         assert all(flag in cookie for flag in ["HttpOnly", "Secure", "SameSite=lax", "Path=/"])
@@ -172,3 +190,110 @@ def test_redis_consumes_login_once(identity_store, flow):
         with pytest.raises(HTTPException):
             login.finish(db, browser=browser, state=state, code="fixture-code")
         assert len(calls) == 1
+
+
+@pytest.fixture
+def preview_origin(flow, identity_store, tmp_path):
+    """Loopback HTTPS only. Never forward browser credentials to the Next.js server."""
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+    import socket
+    from threading import Thread
+    from time import sleep
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi import FastAPI
+    from fastapi.responses import RedirectResponse, Response
+    import httpx
+    import uvicorn
+
+    from app.oidc_browser import browser_router
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+            .not_valid_after(now + timedelta(hours=1)).sign(key, hashes.SHA256()))
+    pem = tmp_path / "loopback.pem"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        origin = f"https://127.0.0.1:{port}"
+        login = flow[0]
+        login.provider = replace(login.provider, origin=origin,
+                                 authorization_endpoint=f"https://localhost:{port}/authorize")
+        isolated = FastAPI()
+        isolated.include_router(browser_router(login, identity_store))
+
+        @isolated.get("/authorize")
+        def authorize(state: str):
+            return RedirectResponse(login.provider.callback + "?code=fixture-code&state=" + state, 303)
+
+        dashboard = "http://127.0.0.1:" + str(int(getenv("VERITYGRID_BROWSER_DASHBOARD_PORT")))
+
+        @isolated.get("/{path:path}")
+        def assets(path: str):
+            if path != "sign-in" and not path.startswith("_next/static/"):
+                raise HTTPException(404)
+            res = httpx.get(dashboard + "/" + path, trust_env=False)
+            return Response(res.content, status_code=res.status_code, media_type=res.headers.get("content-type"))
+
+        server = uvicorn.Server(uvicorn.Config(isolated, ssl_certfile=str(pem),
+                                               access_log=False, log_level="critical"))
+        worker = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        worker.start()
+        try:
+            for _ in range(200):
+                if server.started or not worker.is_alive():
+                    break
+                sleep(0.025)
+            assert server.started
+            yield origin
+        finally:
+            server.should_exit = True
+            worker.join(timeout=5)
+
+
+@pytest.mark.skipif(not getenv("VERITYGRID_BROWSER_DASHBOARD_PORT"), reason="requires local Next.js and Chrome")
+def test_browser_login(preview_origin, identity_store):
+    from playwright.sync_api import expect, sync_playwright
+    from app.models import OrganizationMembership
+    from app.oidc_browser import SESSION, CSRF
+
+    with identity_store.begin() as db:
+        user = db.scalar(select(OrganizationMembership.user_id))
+        db.add(OrganizationMembership(user_id=user, organization_id="b", role="REVIEWER"))
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome")
+        page = browser.new_page(ignore_https_errors=True)
+        page.set_default_timeout(10000)
+        page.goto(preview_origin + "/sign-in")
+        for width, org, role in [(1440, "a", "ADMIN"), (375, "b", "REVIEWER")]:
+            page.set_viewport_size({"width": width, "height": 820})
+            page.get_by_label("Organization ID").fill(org)
+            page.get_by_label("Role").select_option(role)
+            page.get_by_text("Continue to sign in").click()
+            expect(page.locator("h2")).to_have_text(org)
+            assert SESSION not in page.evaluate("document.cookie")
+            assert CSRF in page.evaluate("document.cookie")
+            page.reload()
+            expect(page.get_by_text("Pending approvals")).to_be_visible()
+            expect(page.get_by_text("Active agents")).to_have_count(int(role == "ADMIN"))
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            if role == "ADMIN":
+                page.get_by_text("Sign out", exact=True).click()
+                expect(page.get_by_text("Signed out.")).to_be_visible()
+            else:
+                with identity_store() as db:
+                    identities.set_account_active(db, user_id=user, active=False)
+                page.get_by_text("Refresh", exact=True).click()
+                expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
+            assert not {SESSION, CSRF}.intersection(c["name"] for c in page.context.cookies())
+        browser.close()

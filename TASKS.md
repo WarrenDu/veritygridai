@@ -117,5 +117,6 @@
 - [x] 12.2 Add internal server-side sessions with tenant binding, idle and absolute expiry, rotation, revocation and mutation checks.
 - [x] 12.2 Exercise a fixed-provider OpenID Connect flow with a local signed fixture, one-time Redis transactions, state, nonce, PKCE and callback validation.
 - [x] 12.2 Test secure cookie issuance and CSRF-protected logout on an isolated test application.
+- [x] 12.2 Exercise a read-only dashboard sign-in preview, role-scoped counts, logout and account disablement in desktop and mobile Chrome layouts with a loopback provider.
 - [ ] 12.2 Review provider configuration, signing key rotation, callback log redaction, rate limits and recovery before mounting the browser router.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
