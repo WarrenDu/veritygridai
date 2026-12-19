@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 
 from .models import Agent, ApprovalRequest, utcnow
 from .oidc import LOGIN_TTL, LoginFlow
+from .rate_limit import LoginRateLimiter
 from .sessions import ABSOLUTE, MutationProof, revoke_or_switch, session_scope
 
 FLOW = "__Host-vg-flow"
@@ -19,7 +20,7 @@ def _cookie(response, name, value, seconds):
                         samesite="lax", path="/")
 
 
-def browser_router(login: LoginFlow, session_factory) -> APIRouter:
+def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimiter) -> APIRouter:
     router = APIRouter(prefix="/auth")
     origin = login.provider.origin
 
@@ -28,6 +29,15 @@ def browser_router(login: LoginFlow, session_factory) -> APIRouter:
             raise HTTPException(400, "Conflicting authentication")
         if request.method == "POST" and request.headers.getlist("origin") != [origin]:
             raise HTTPException(403, "Invalid origin")
+
+    def check_quota(request, operation):
+        if not request.client or not request.client.host:
+            raise HTTPException(503, "Login unavailable", headers=HEADERS)
+        try:
+            limiter.check(request.client.host, operation)
+        except HTTPException as exc:
+            exc.headers = {**HEADERS, **(exc.headers or {})}
+            raise
 
     @router.get("/session")
     def status(request: Request):
@@ -58,6 +68,7 @@ def browser_router(login: LoginFlow, session_factory) -> APIRouter:
     @router.post("/login")
     def start(request: Request, organization: str, role: str):
         check_request(request)
+        check_quota(request, "start")
         if SESSION in request.cookies:
             raise HTTPException(409, "Sign out first")
         try:
@@ -70,7 +81,16 @@ def browser_router(login: LoginFlow, session_factory) -> APIRouter:
 
     @router.get("/callback")
     def callback(request: Request):
+        try:
+            return complete_callback(request)
+        except HTTPException as exc:
+            # Error pages also need referrer protection while the URL contains the code.
+            exc.headers = {**HEADERS, **(exc.headers or {})}
+            raise
+
+    def complete_callback(request):
         check_request(request)
+        check_quota(request, "callback")
         params = request.query_params
         if (SESSION in request.cookies or "error" in params
                 or any(len(params.getlist(name)) != 1 for name in ("code", "state"))

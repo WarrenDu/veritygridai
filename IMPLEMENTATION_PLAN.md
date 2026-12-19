@@ -127,3 +127,16 @@ Only the test app mounts the router. Do not mount it in production until the rem
 The dashboard at `/sign-in` checks for a same-origin session adapter. Without it, the page offers the existing operator token links. Only the isolated test application mounts the adapter. The read-only view shows unexpired pending approvals for the current organization and active agent totals for administrators. Existing operational pages still require operator tokens.
 
 Run the built dashboard on loopback port 3000. From `backend` with the test extra, Playwright and Chrome installed, set `VERITYGRID_BROWSER_DASHBOARD_PORT=3000` and run `python -m pytest -q tests/test_oidc.py -k browser_login`. The fixture starts its own HTTPS server with a temporary certificate, redirects between two loopback hostnames and mocks the signed token exchange. Only the test browser ignores certificate errors. The dashboard workflow exercises this path.
+
+## Phase 12.2 - Provider hardening and recovery rehearsal
+
+The isolated router requires a `LoginRateLimiter`. Use a shared Redis instance across replicas. The test fixture allows ten login starts and ten callbacks per peer per minute in separate windows. Set deployment values after evaluating shared networks and distributed traffic. A quota rejection returns 429 and Retry-After. A Redis failure returns 503 and blocks authentication. Session inspection and logout remain independent of the login quota.
+
+### Planned signing key rollover
+
+1. Verify the issuer, client, exact HTTPS endpoints and new public verification key through an independent trusted channel. Require a distinct key ID. The adapter accepts only public RSA keys of at least 2048 bits for RS256.
+2. Construct a fresh provider with both public keys and roll it out to every replica before the issuer switches. Exercise a pre-enrolled test identity with the new key. The adapter never fetches keys from token headers.
+3. After the issuer stops using the old key and outstanding exchanges and old token lifetimes have elapsed, deploy a new snapshot containing only the new key. Confirm the old key is rejected. An endpoint change invalidates pending exchanges and requires a fresh login.
+4. For suspected compromise, suspend sign-in immediately, retire the compromised key on every replica and revoke affected server sessions before reopening. Removing a key alone leaves existing sessions valid. A deployment-wide revocation and recovery drill is still pending.
+
+Run `python -m pytest -q tests/test_oidc.py tests/test_rate_limit.py` from backend. The shared quota tests require an isolated VERITYGRID_TEST_REDIS_URL. The Chrome setup above also exercises callback throttling with changing forwarding headers.

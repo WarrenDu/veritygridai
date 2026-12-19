@@ -1,5 +1,5 @@
 """Single-provider OIDC integration for review. No routes installed on the gateway."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import re
@@ -10,7 +10,7 @@ from authlib.integrations.httpx_client import OAuth2Client
 from authlib.oidc.core import CodeIDToken
 from fastapi import HTTPException
 from joserfc import jwt
-from joserfc.jwk import KeySet
+from joserfc.jwk import KeySet, RSAKey
 from sqlalchemy.orm import Session
 
 from .sessions import SessionSecrets, issue_after_verification
@@ -27,16 +27,41 @@ class Provider:
     token_endpoint: str
     origin: str
     public_keys: KeySet
+    _verification_keys: KeySet = field(init=False, compare=False)
 
     def __post_init__(self):
         for value in (self.issuer, self.authorization_endpoint, self.token_endpoint, self.origin):
+            if not isinstance(value, str) or not value.isascii():
+                raise ValueError("Expected an ASCII HTTPS provider URL")
             url = urlsplit(value)
             if (url.scheme != "https" or not url.hostname or url.username is not None
+                    or url.port == 0 or url.netloc.endswith(":") or "%" in url.netloc
                     or "#" in value or "?" in value or chr(92) in value or not value.isprintable()
                     or any(c.isspace() for c in value)):
                 raise ValueError("Expected a fixed HTTPS provider URL")
-        if self.origin != "https://" + urlsplit(self.origin).netloc or not self.client_id or not self.client_secret:
+        if (self.origin != "https://" + urlsplit(self.origin).netloc
+                or any(not isinstance(v, str) or not v.strip() or not v.isprintable()
+                       for v in (self.client_id, self.client_secret))):
             raise ValueError("Invalid client configuration")
+
+        # Pin a snapshot so changes to the supplied JWKS cannot silently expand trust.
+        if not isinstance(self.public_keys, KeySet) or not self.public_keys:
+            raise ValueError("Expected trusted provider signing keys")
+        pinned = {}
+        for key in self.public_keys:
+            if (not isinstance(key, RSAKey) or key.is_private or key.public_key.key_size < 2048
+                    or not isinstance(key.kid, str) or not key.kid.strip() or key.kid in pinned
+                    or key.get("alg", "RS256") != "RS256" or key.get("use", "sig") != "sig"
+                    or key.get("key_ops", ["verify"]) != ["verify"]):
+                raise ValueError("Expected unique public RS256 verification keys")
+            pinned[key.kid] = RSAKey.import_key(key.as_dict(private=False))
+        object.__setattr__(self, "_verification_keys", KeySet(list(pinned.values())))
+
+    def verify_signature(self, token):
+        signed = jwt.decode(token, self._verification_keys, algorithms=["RS256"])
+        if not isinstance(signed.header.get("kid"), str) or not signed.header["kid"].strip():
+            raise ValueError("Missing signing key identifier")
+        return signed
 
     @property
     def callback(self):
@@ -72,6 +97,7 @@ class LoginFlow:
             url, _ = client.create_authorization_url(p.authorization_endpoint, state=state,
                                                      nonce=nonce, code_verifier=verifier)
         data = dict(issuer=p.issuer, client=p.client_id, callback=p.callback, nonce=nonce,
+                    authorize=p.authorization_endpoint, token=p.token_endpoint,
                     verifier=verifier, organization=organization, role=role)
         if not self.store.set(_transaction_key(state, browser), json.dumps(data), nx=True, ex=LOGIN_TTL):
             raise HTTPException(503, "Login unavailable")
@@ -83,13 +109,14 @@ class LoginFlow:
             raise HTTPException(400, "Invalid login transaction")
         p = self.provider
         data = json.loads(raw)
-        if (data["issuer"], data["client"], data["callback"]) != (p.issuer, p.client_id, p.callback):
+        if (data["issuer"], data["client"], data["callback"], data.get("authorize"), data.get("token")) != (
+                p.issuer, p.client_id, p.callback, p.authorization_endpoint, p.token_endpoint):
             raise HTTPException(400, "Login configuration changed")
         try:
             with self._client() as client:
                 token = client.fetch_token(p.token_endpoint, code=code, grant_type="authorization_code",
                                            code_verifier=data["verifier"])
-            signed = jwt.decode(token["id_token"], p.public_keys, algorithms=["RS256"])
+            signed = p.verify_signature(token["id_token"])
             claims = CodeIDToken(signed.claims, signed.header, options={
                 "iss": {"value": p.issuer}, "aud": {"value": p.client_id},
             }, params={"nonce": data["nonce"], "client_id": p.client_id, "access_token": token["access_token"]})

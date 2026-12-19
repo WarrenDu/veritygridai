@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from redis import Redis
 from redis.exceptions import ConnectionError
 
-from app.rate_limit import RateLimiter
+from app.rate_limit import LoginRateLimiter, RateLimiter
 
 
 def test_rate_limiter_rejects_requests_when_redis_is_unavailable():
@@ -49,3 +49,19 @@ def test_rate_limiter_shares_quota_across_clients_and_expires():
         while not request(0):
             assert monotonic() < deadline, "Quota did not reset after its window"
             sleep(0.05)
+
+
+@pytest.mark.skipif(not getenv("VERITYGRID_TEST_REDIS_URL"), reason="Requires Redis")
+def test_login_quota_shared_across_workers_and_separate_from_agent_quota():
+    peer = uuid4().hex
+    with Redis.from_url(getenv("VERITYGRID_TEST_REDIS_URL")) as redis:
+        first = LoginRateLimiter(redis, 1, 60)
+        second = LoginRateLimiter(redis, 1, 60)
+        first.check(peer, "start")
+        with pytest.raises(HTTPException) as error:
+            second.check(peer, "start")
+        assert error.value.status_code == 429
+        assert 0 < int(error.value.headers["Retry-After"]) <= 60
+        second.check(peer, "callback")
+        second.check(peer + "-other", "start")
+        RateLimiter(redis, 1, 60).check(peer, peer, "execute")
