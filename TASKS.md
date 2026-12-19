@@ -90,3 +90,11 @@
 - [x] Document architecture, pricing assumptions, zero-cost boundaries and cleanup.
 - [ ] After budget approval, review state protection, AMI, IAM, SSM release document, image provenance, backups and external alerting.
 - [ ] Only after explicit authorization, deploy and verify AWS staging, restore, rollback, teardown and final billing.
+
+## Phase 10 — Product experience and dashboard
+
+- [x] Add responsive operator navigation and a tenant-scoped overview at `/overview` without changing the reviewer queue URL.
+- [x] Show 7- and 30-day UTC verification counts, current approval backlog, active agents, pause state and shared refund budget usage.
+- [x] Exercise tenant isolation, role checks, expired approvals, date windows, refresh failures and desktop/mobile browser flows.
+- [ ] Add admin editing of shared budget limits and a read-only refund reconciliation view.
+- [ ] Improve onboarding and accessibility, then test cross-page operator workflows.

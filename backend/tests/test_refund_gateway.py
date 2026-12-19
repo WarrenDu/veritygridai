@@ -1856,6 +1856,47 @@ def test_shared_budget_serializes_different_agents(period):
         assert api.put(url, headers=ADMIN, json=change).json()[period]["limit"] is None
 
 
+def test_operator_overview_is_admin_only_and_tenant_scoped():
+    from datetime import timedelta
+    from app.models import VerificationDecision, ApprovalRequest, utcnow
+
+    url = "/api/v1/organizations/demo-org/overview"
+    with client() as api:
+        for headers in ({}, REVIEWER):
+            assert api.get(url, headers=headers).status_code == 401
+        assert api.get(url.replace("demo-org", "other"), headers=ADMIN).status_code == 401
+        assert api.get(url + "?days=365", headers=ADMIN).status_code == 422
+        initial = api.get(url, headers=ADMIN)
+        assert initial.status_code == 200
+        assert initial.headers["cache-control"] == "no-store"
+        assert len(initial.json()["activity"]) == 7
+        assert initial.json()["active_agents"] == 3
+        assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "SUCCEEDED"
+        api.post("/api/v1/execute", json=refund_payload("approval", "120.00", idempotency_key="review"))
+        with db.SessionLocal.begin() as session:
+            for org, age in [("other", 0), ("demo-org", 7), ("demo-org", 6)]:
+                session.add(VerificationDecision(
+                    organization_id=org, agent_id="agent-permitted", session_id="private", tool_name="issue_refund",
+                    action_parameters={}, decision="BLOCK", reason_codes=[], explanation="private",
+                    policy_version="test", latency_ms=1, created_at=utcnow() - timedelta(days=age),
+                ))
+        response = api.get(url, headers=ADMIN)
+        assert "private" not in response.text
+        overview = response.json()
+        assert overview["pending_approvals"] == 1
+        assert overview["activity"][0]["blocked"] == 1
+        assert sum(day["blocked"] for day in overview["activity"]) == 1
+        assert overview["activity"][-1]["allowed"] == 1
+        assert overview["activity"][-1]["review"] == 1
+        assert float(overview["budget"]["daily"]["spent"]) == 50
+        with db.SessionLocal.begin() as session:
+            session.query(ApprovalRequest).one().expires_at = utcnow() - timedelta(seconds=1)
+        longer = api.get(url + "?days=30", headers=ADMIN).json()
+        assert longer["pending_approvals"] == 0
+        assert len(longer["activity"]) == 30
+        assert sum(day["blocked"] for day in longer["activity"]) == 2
+
+
 def test_shared_budget_counts_another_agents_hold(monkeypatch, tmp_path):
     from decimal import Decimal
 

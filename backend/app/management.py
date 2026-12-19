@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from secrets import token_urlsafe
 from typing import Annotated, Any, Literal
@@ -264,6 +264,61 @@ def shared_snapshot(db: Session, control: OrganizationControl) -> SharedBudget:
 def organization_budget(organization_id: str, auth: Auth, db: ReadDB) -> SharedBudget:
     require_operator(organization_id, "ADMIN", auth)
     return shared_snapshot(db, require_control(db, organization_id))
+
+
+class ActivityDay(BaseModel):
+    date: date
+    allowed: int = 0
+    blocked: int = 0
+    review: int = 0
+
+
+class OperatorOverview(BaseModel):
+    activity: list[ActivityDay]
+    active_agents: int
+    pending_approvals: int
+    execution_paused: bool
+    budget: SharedBudget
+
+
+@router.get("/organizations/{organization_id}/overview")
+def operator_overview(
+    organization_id: str, auth: Auth, db: ReadDB, response: Response, days: int = 7,
+) -> OperatorOverview:
+    require_operator(organization_id, "ADMIN", auth)
+    if days not in (7, 30):
+        raise HTTPException(422, "Choose 7 or 30 UTC days")
+    response.headers["Cache-Control"] = "no-store"
+    control = require_control(db, organization_id)
+    budget = shared_snapshot(db, control)
+    now = budget.as_of
+    first = now.date() - timedelta(days=days - 1)
+    day = func.date(VerificationDecision.created_at)
+    decision = VerificationDecision.decision
+    counts = db.execute(select(day, decision, func.count()).where(
+        VerificationDecision.organization_id == organization_id,
+        VerificationDecision.created_at >= utc_midnight(first),
+        VerificationDecision.created_at <= now,
+    ).group_by(day, decision))
+    totals = {(str(day_key), result): count for day_key, result, count in counts}
+    activity = []
+    for offset in range(days):
+        current = first + timedelta(days=offset)
+        activity.append(ActivityDay(
+            date=current, allowed=totals.get((str(current), "ALLOW"), 0),
+            blocked=totals.get((str(current), "BLOCK"), 0),
+            review=totals.get((str(current), "REQUIRE_APPROVAL"), 0),
+        ))
+    return OperatorOverview(
+        activity=activity, budget=budget, execution_paused=control.execution_paused,
+        active_agents=db.scalar(select(func.count()).select_from(Agent).where(
+            Agent.organization_id == organization_id, Agent.active.is_(True), Agent.disabled_at.is_(None),
+        )),
+        pending_approvals=db.scalar(select(func.count()).select_from(ApprovalRequest).where(
+            ApprovalRequest.organization_id == organization_id, ApprovalRequest.status == "PENDING",
+            ApprovalRequest.expires_at > now,
+        )),
+    )
 
 
 @router.put("/organizations/{organization_id}/budget")

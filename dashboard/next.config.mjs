@@ -5,7 +5,7 @@ const dashboardRoutes = [
   { source: "audit/:operation(records|verify)", destination: "audit/:operation" },
   { source: "evaluations/synthetic-refund" },
   {
-    source: "organizations/:organization/:operation(controls|pause|resume)",
+    source: "organizations/:organization/:operation(controls|pause|resume|overview)",
     destination: "organizations/:organization/:operation",
   },
 ];
