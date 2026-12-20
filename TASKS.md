@@ -122,5 +122,6 @@
 - [x] 12.2 Require separate login and callback quotas in the isolated adapter. Test shared Redis limits, outages and spoofed forwarding headers.
 - [x] 12.2 Add trusted-host emergency session revocation and invalidate in-flight logins by organization or deployment. Test recovery rollback and fresh sign-in.
 - [x] 12.2 Strip gateway access-log query strings and restrict optional proxy trust to explicit IP addresses in the container launcher.
+- [x] 12.2 Exercise real Keycloak authorization codes, role denial, scoped and deployment-wide recovery, audit verification and query suppression over private SSH on the demo VM.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before mounting the browser router.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.

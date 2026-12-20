@@ -1,1 +1,2 @@
 deploy/refund-monitor/*.sh text eol=lf
+backend/tests/provider_rehearsal/*.sh text eol=lf
