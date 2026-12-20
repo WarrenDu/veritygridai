@@ -129,3 +129,10 @@
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before mounting the browser router.
 - [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
+
+### 12.3 - Reviewer onboarding
+
+- [x] Stage verified issuer and subject pairs on a trusted host without creating active accounts or memberships.
+- [x] Require a same-organization human admin session and mutation proof for internal approval, rejection and reviewer disablement.
+- [x] Test concurrent decisions, cross-tenant denial, session invalidation, audit rollback and migration compatibility.
+- [ ] Review pending-request expiry, operator attribution and the administrator review interface before exposing any management routes.

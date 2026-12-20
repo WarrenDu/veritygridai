@@ -47,6 +47,16 @@ class OrganizationMembership(Base):
     __table_args__ = (CheckConstraint("role IN ('ADMIN', 'REVIEWER')", name="ck_membership_role"),)
 
 
+class PendingReviewer(Base):
+    __tablename__ = "pending_reviewers"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_text)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_pending_reviewer_identity"),)
+
+
 class SessionGeneration(Base):
     __tablename__ = "session_generations"
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), primary_key=True)

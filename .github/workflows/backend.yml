@@ -60,7 +60,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install ".[test]"
-      - run: python -m pytest -q tests/test_refund_gateway.py tests/test_rate_limit.py tests/test_identities.py tests/test_sessions.py tests/test_oidc.py
+      - run: python -m pytest -q tests/test_refund_gateway.py tests/test_rate_limit.py tests/test_identities.py tests/test_reviewers.py tests/test_sessions.py tests/test_oidc.py
 
   publish:
     needs: [pytest, postgres]

@@ -7,7 +7,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .audit import append_audit
 from .db import SessionLocal, write_transaction
-from .models import OperatorSession, Organization, SessionGeneration, utcnow
+from .models import OperatorSession, Organization, utcnow
+from .sessions import invalidate_pending_logins
 
 
 def recover(db, *, organization_id: str | None, apply: bool) -> tuple[int, int]:
@@ -27,11 +28,7 @@ def recover(db, *, organization_id: str | None, apply: bool) -> tuple[int, int]:
             total += count
             if not apply:
                 continue
-            generation = db.get(SessionGeneration, org, populate_existing=True)
-            if generation is None:
-                db.add(SessionGeneration(organization_id=org, generation=1))
-            else:
-                generation.generation += 1
+            invalidate_pending_logins(db, org)
             db.execute(update(OperatorSession).where(*criteria).values(revoked_at=now))
             append_audit(db, org, {
                 "event": "emergency_session_revocation",

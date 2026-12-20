@@ -612,7 +612,7 @@ PostgreSQL serializes gateway writes with a transaction-scoped advisory lock to 
 
 Human accounts are dormant infrastructure. No route accepts a user ID, provider subject or browser session as authentication. Existing operator tokens and agent credentials continue to work independently. An account can have one exact role per organization. An admin cannot approve a refund using the admin role.
 
-Back up the database before upgrading. Run `alembic upgrade head` from `backend` before starting the application on PostgreSQL or an Alembic-managed SQLite database. Revision `0008` adds identities and memberships. Revision `0009` adds an empty server-side session table. Revision `0010` adds emergency login generation counters. Downgrading to `0009` discards those counters. Drain old workers and expire pending OIDC transactions before rolling back. Downgrading to `0008` discards all human sessions. Downgrading to `0007` drops human identities and memberships. For a local SQLite database managed by the app, start the backend to upgrade its schema to version 9. Do not mix schema management methods.
+Back up the database before upgrading. Run `alembic upgrade head` from `backend` before starting the application on PostgreSQL or an Alembic-managed SQLite database. Revision `0008` adds identities and memberships. Revision `0009` adds an empty server-side session table. Revision `0010` adds emergency login generation counters. Revision `0011` adds pending reviewer requests. Downgrading to `0010` discards unresolved requests and retains approved memberships. Downgrading to `0009` discards those counters. Drain old workers and expire pending OIDC transactions before rolling back. Downgrading to `0008` discards all human sessions. Downgrading to `0007` drops human identities and memberships. For a local SQLite database managed by the app, start the backend to upgrade its schema to version 10. Do not mix schema management methods.
 
 ### Initial human administrator
 
@@ -633,6 +633,16 @@ From `backend` with the `oidc` extra installed, run `python -m app.oidc_prefligh
 The public gateway keeps browser sign-in disabled. To preview human session recovery on a trusted host, set `VERITYGRID_DATABASE_URL` securely and run `python -m app.session_recovery --organization example-org` from backend. Review the [incident procedure](IMPLEMENTATION_PLAN.md#phase-122---emergency-browser-session-recovery) before applying. Recovery invalidates pending logins and revokes existing browser sessions. It leaves operator tokens and agent credentials unchanged.
 
 The gateway container uses `python -m app.server` to omit query strings from access logs. Use the same launcher locally for these protections. Forwarded headers are ignored by default. Review the [gateway settings](IMPLEMENTATION_PLAN.md#gateway-launch-settings) before enabling proxy trust.
+
+## Reviewer onboarding preview (12.3)
+
+On a trusted host with an explicitly configured `VERITYGRID_DATABASE_URL`, a database operator can stage an independently verified, previously unenrolled identity for an organization that already has an active human administrator. From backend, replace the example values and enter the exact provider subject at the hidden prompt.
+
+```powershell
+python -m app.reviewers --organization example-org --confirm-organization example-org --issuer https://login.example.org
+```
+
+Staging grants no access. Retain the request ID for an independent review. The decision and disablement functions are internal and tested with authenticated administrator sessions. There is no public approval route or dashboard control yet. Use only an isolated review database while validating this workflow. Run `python -m pytest -q tests/test_reviewers.py` to exercise the complete lifecycle with temporary identities.
 
 ## Deployment operator identities
 
