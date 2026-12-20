@@ -66,6 +66,11 @@ def main():
         expect(queue.locator("time")).to_have_count(1)
         assert len(admin_status.value.json()["reviewer_requests"]["items"]) == 1
         assert "synthetic-reviewer" not in admin_status.value.text()
+        queue.get_by_text("Approve", exact=True).click()
+        queue.get_by_label("Provider subject").fill("synthetic-reviewer")
+        queue.get_by_text("Confirm approval").click()
+        expect(admin.get_by_text("Reviewer access granted.")).to_be_visible()
+        expect(queue.get_by_text("No pending requests.")).to_be_visible()
         check_cookies(admin)
         assert "__Host-vg-session" not in admin.evaluate("document.cookie")
         reviewer = start(browser, "beta", "REVIEWER")

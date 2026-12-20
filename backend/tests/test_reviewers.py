@@ -46,9 +46,9 @@ def test_staging_and_approval_require_fresh_login(identity_store, admins, staged
     for invalid in [other, {**other, "organization_id": "a"}, {**admin, "proof": None},
                     {**admin, "proof": sessions.MutationProof(admin["proof"].csrf, ISSUER, ORIGIN)}]:
         with identity_store() as db, pytest.raises(HTTPException):
-            reviewers.decide(db, **invalid, request_id=staged, approve=True)
+            reviewers.decide(db, **invalid, request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
     with identity_store() as db:
-        uid = reviewers.decide(db, **admin, request_id=staged, approve=True)
+        uid = reviewers.decide(db, **admin, request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
         assert db.get(PendingReviewer, staged) is None
         assert db.get(OrganizationMembership, ("a", uid)).role == "REVIEWER"
         assert sessions.login_generation(db, "b") == 0
@@ -60,7 +60,7 @@ def test_staging_and_approval_require_fresh_login(identity_store, admins, staged
         assert SUBJECT not in str(events) and admin["token"] not in str(events)
         assert verify_audit_chain(db, "a")
     with identity_store() as db, pytest.raises(HTTPException):
-        reviewers.decide(db, **admin, request_id=staged, approve=True)
+        reviewers.decide(db, **admin, request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
     for org, role, generation in [("a", "REVIEWER", 0), ("a", "ADMIN", 1), ("b", "REVIEWER", 0)]:
         with pytest.raises(HTTPException):
             login(identity_store, org, SUBJECT, role, generation)
@@ -68,7 +68,7 @@ def test_staging_and_approval_require_fresh_login(identity_store, admins, staged
     with identity_store() as db:
         second = reviewers.stage(db, organization_id="a", issuer=ISSUER, subject="another")
         with pytest.raises(HTTPException):
-            reviewers.decide(db, **reviewer, request_id=second, approve=True)
+            reviewers.decide(db, **reviewer, request_id=second, approve=True, verified_identity=(ISSUER, "another"))
         assert reviewers.decide(db, **admin, request_id=second, approve=False) is None
         assert db.scalar(select(UserIdentity.id).where(UserIdentity.subject == "another")) is None
 
@@ -76,7 +76,7 @@ def test_staging_and_approval_require_fresh_login(identity_store, admins, staged
 def test_disable_revokes_only_target_membership(identity_store, admins, staged):
     admin, other = admins
     with identity_store() as db:
-        uid = reviewers.decide(db, **admin, request_id=staged, approve=True)
+        uid = reviewers.decide(db, **admin, request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
     with identity_store.begin() as db:
         db.add(OrganizationMembership(organization_id="b", user_id=uid, role="REVIEWER"))
         owner = db.scalar(select(UserIdentity.id).where(UserIdentity.subject == "a"))
@@ -103,7 +103,7 @@ def test_audit_failure_preserves_pending_request(identity_store, admins, staged,
 
     monkeypatch.setattr(reviewers, "append_audit", fail)
     with identity_store() as db, pytest.raises(RuntimeError):
-        reviewers.decide(db, **admins[0], request_id=staged, approve=True)
+        reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
     with identity_store() as db:
         assert db.get(PendingReviewer, staged) is not None
         assert db.scalar(select(UserIdentity.id).where(UserIdentity.subject == SUBJECT)) is None
@@ -117,7 +117,7 @@ def test_concurrent_decisions_have_one_winner(identity_store, admins, staged):
         with identity_store() as db:
             ready.wait(timeout=10)
             try:
-                return reviewers.decide(db, **admins[0], request_id=staged, approve=True)
+                return reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
             except HTTPException as exc:
                 assert exc.status_code == 404
                 return None
@@ -152,7 +152,7 @@ def test_disabled_admin_cannot_approve_or_receive_new_requests(identity_store, a
         admin = db.scalar(select(OrganizationMembership).where(OrganizationMembership.organization_id == "a"))
         admin.disabled_at = utcnow()
     with identity_store() as db, pytest.raises(HTTPException):
-        reviewers.decide(db, **admins[0], request_id=staged, approve=True)
+        reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
     with identity_store() as db, pytest.raises(ValueError):
         reviewers.stage(db, organization_id="a", issuer=ISSUER, subject="new")
     with identity_store() as db:
@@ -161,7 +161,7 @@ def test_disabled_admin_cannot_approve_or_receive_new_requests(identity_store, a
 
 def test_disable_audit_failure_keeps_reviewer_session_valid(identity_store, admins, staged, monkeypatch):
     with identity_store() as db:
-        uid = reviewers.decide(db, **admins[0], request_id=staged, approve=True)
+        uid = reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
     reviewer = login(identity_store, "a", SUBJECT, "REVIEWER", 1)
 
     def fail(*args, **kwargs):
@@ -188,11 +188,11 @@ def test_review_window_is_enforced_at_decision(identity_store, admins, staged, m
         db.get(PendingReviewer, staged).created_at = now - age
     with identity_store() as db:
         if allowed:
-            assert reviewers.decide(db, **admins[0], request_id=staged, approve=True)
+            assert reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
         else:
             for approve in (True, False):
                 with pytest.raises(HTTPException) as error:
-                    reviewers.decide(db, **admins[0], request_id=staged, approve=approve)
+                    reviewers.decide(db, **admins[0], request_id=staged, approve=approve, verified_identity=(ISSUER, SUBJECT))
                 assert error.value.status_code == 404
             assert db.get(PendingReviewer, staged) is not None
             assert sessions.login_generation(db, "a") == 0

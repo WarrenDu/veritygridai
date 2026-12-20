@@ -281,3 +281,6 @@ body:has(.login-shell) { padding-left: 0; }
 .reviewer-queue li + li { margin-top: .75rem; }
 .reviewer-queue code { overflow-wrap: anywhere; font-size: .85rem; }
 .reviewer-queue p { font-size: .85rem; color: var(--muted); }
+.reviewer-queue form { display: grid; gap: .65rem; }
+.reviewer-queue input { min-width: 0; width: 100%; }
+.decision-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
