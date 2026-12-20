@@ -138,5 +138,5 @@
 - [x] Limit pending reviewer decisions to 24 hours, record the staging host account and support audited cleanup of expired requests.
 - [x] Show up to five active requests and deadlines in the isolated admin preview. Exclude candidate identities and hide the queue from reviewers.
 - [x] Support confirmed approval and rejection in the isolated administrator dashboard with exact provider identity matching for grants and a fresh queue after each decision.
-- [ ] Rehearse scoped reviewer disablement and immediate session revocation from the private dashboard.
+- [x] Rehearse scoped reviewer disablement and immediate session revocation from the private dashboard.
 - [ ] Review the proposed 24-hour window, host attribution, cleanup schedule and independent identity verification before exposing administrator decision routes.

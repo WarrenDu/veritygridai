@@ -22,8 +22,8 @@ def start(browser, org, role):
     return page
 
 
-def complete(page, password):
-    page.locator("#username").fill("operator")
+def complete(page, password, username="operator"):
+    page.locator("#username").fill(username)
     page.locator("#password").fill(password)
     page.locator("#kc-login").click()
 
@@ -51,7 +51,9 @@ def main():
     if not __debug__:
         raise RuntimeError("Rehearsal requires Python assertions")
     password = sys.stdin.readline().strip()
-    if not password:
+    subject = sys.stdin.readline().strip()
+    candidate_password = sys.stdin.readline().strip()
+    if not password or not subject or not candidate_password:
         raise RuntimeError("Missing synthetic password")
     with sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome", args=[
@@ -65,12 +67,27 @@ def main():
         expect(queue.get_by_role("listitem")).to_have_count(1)
         expect(queue.locator("time")).to_have_count(1)
         assert len(admin_status.value.json()["reviewer_requests"]["items"]) == 1
-        assert "synthetic-reviewer" not in admin_status.value.text()
+        assert subject not in admin_status.value.text()
         queue.get_by_text("Approve", exact=True).click()
-        queue.get_by_label("Provider subject").fill("synthetic-reviewer")
+        queue.get_by_label("Provider subject").fill(subject)
         queue.get_by_text("Confirm approval").click()
         expect(admin.get_by_text("Reviewer access granted.")).to_be_visible()
         expect(queue.get_by_text("No pending requests.")).to_be_visible()
+        candidate = start(browser, "alpha", "REVIEWER")
+        complete(candidate, candidate_password, "candidate")
+        expect(candidate.get_by_text("Pending approvals")).to_be_visible()
+        expect(candidate.get_by_label("Reviewer user ID")).to_have_count(0)
+        print("GRANTED", flush=True)
+        user_id = sys.stdin.readline().strip()
+        admin.get_by_label("Reviewer user ID").fill(user_id)
+        admin.get_by_text("Review disablement", exact=True).click()
+        admin.get_by_text("Confirm disablement", exact=True).click()
+        expect(admin.get_by_text("Reviewer disabled.", exact=False)).to_be_visible()
+        expect_revoked(candidate)
+        denied_candidate = start(browser, "alpha", "REVIEWER")
+        with denied_candidate.expect_response(lambda r: r.url.startswith(ORIGIN + "/auth/callback?")) as denied_login:
+            complete(denied_candidate, candidate_password, "candidate")
+        assert denied_login.value.status == 403
         check_cookies(admin)
         assert "__Host-vg-session" not in admin.evaluate("document.cookie")
         reviewer = start(browser, "beta", "REVIEWER")

@@ -14,6 +14,7 @@ export default function SignIn() {
   const [role, setRole] = useState("REVIEWER");
   const [selection, setSelection] = useState(null);
   const subject = useRef(null);
+  const reviewerId = useRef(null);
   const request = useRef(null);
   const channel = useRef(null);
   const signingOut = useRef(false);
@@ -89,27 +90,30 @@ export default function SignIn() {
       await refresh("Session changed. Review the request again.");
       return;
     }
-    const { request_id, decision } = selection;
-    const payload = { organization: state.organization, request_id, decision };
-    if (decision === "approve") payload.subject = subject.current.value;
+    const disabling = selection.decision === "disable";
+    const payload = { organization: state.organization, ...selection };
+    if (selection.decision === "approve") payload.subject = subject.current.value;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setSelection(null);
     setState(null);
     setMessage("");
-    let notice = "Decision could not be confirmed. Check the queue before trying again.";
+    let notice = disabling ? "Disablement could not be confirmed. Check the audit record before retrying." :
+      "Decision could not be confirmed. Check the queue before trying again.";
     try {
-      const response = await fetch("/auth/reviewers/decision", {
+      const response = await fetch(disabling ? "/auth/reviewers/disable" : "/auth/reviewers/decision", {
         method: "POST", cache: "no-store", redirect: "error", signal: controller.signal,
         headers: { "Content-Type": "application/json", "X-CSRF-Token": state.proof },
         body: JSON.stringify(payload),
       });
       if (response.status === 204) {
-        notice = decision === "approve" ? "Reviewer access granted." : "Request rejected.";
+        notice = disabling ? "Reviewer disabled. Sessions revoked in this organization." :
+          selection.decision === "approve" ? "Reviewer access granted." : "Request rejected.";
         channel.current?.postMessage("queue-changed");
       } else if (response.status === 404) {
-        notice = "Request unavailable or identity did not match. Verify the details before retrying.";
+        notice = disabling ? "Active reviewer unavailable. Check the organization and user ID." :
+          "Request unavailable or identity did not match. Verify the details before retrying.";
       }
     } catch {
       // A lost response may follow a committed decision. Never replay it.
@@ -185,6 +189,30 @@ export default function SignIn() {
                 </li>
               ))}</ol>}
             {state.reviewer_requests.has_more && <p>Showing the five earliest deadlines.</p>}
+          </section>
+        )}
+        {state.role === "ADMIN" && (
+          <section className="reviewer-queue" aria-label="Disable reviewer">
+            <h3>Disable reviewer</h3>
+            {selection?.decision === "disable" ?
+              <form key="confirm-disable" method="post" onSubmit={submitDecision}>
+                <code>{selection.user_id}</code>
+                <p>Disable this reviewer in <strong>{state.organization}</strong> and revoke all their sessions here?
+                  Their access in other organizations stays unchanged. This dashboard cannot undo the change.</p>
+                <div className="decision-actions">
+                  <button type="submit">Confirm disablement</button>
+                  <button type="button" onClick={() => setSelection(null)}>Cancel</button>
+                </div>
+              </form> :
+              <form method="post" autoComplete="off" onSubmit={event => {
+                event.preventDefault();
+                setSelection({ decision: "disable", user_id: reviewerId.current.value });
+              }}>
+                <p>Verify the user ID against the reviewer approval audit record for {state.organization}.</p>
+                <label>Reviewer user ID<input ref={reviewerId} required maxLength={36} spellCheck={false} autoComplete="off"
+                  pattern="[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}" /></label>
+                <button type="submit">Review disablement</button>
+              </form>}
           </section>
         )}
         <button onClick={() => refresh()}>Refresh</button>

@@ -126,6 +126,8 @@ expect_phase() {
     fi
 }
 cat "$work/password" >&"$input"
+expect_phase GRANTED
+"${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --grant-id" </dev/null >&"$input"
 expect_phase READY
 "${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --organization alpha --confirm-revoke org/alpha" </dev/null
 echo RECOVERED >&"$input"
@@ -155,9 +157,10 @@ expect_phase RESET_ALL
 echo RECOVERED >&"$input"
 expect_phase PASSED
 wait "$driver"
-"${vm[@]}" "cd '$remote' && grep -q '127.0.0.2.*GET /auth/callback HTTP/.*429' access.log && ! grep -Eq 'code=|state=|nonce=|session_state=|synthetic-reviewer' access.log server.log" </dev/null
+"${vm[@]}" "cd '$remote' && grep -q '127.0.0.2.*GET /auth/callback HTTP/.*429' access.log && ! grep -Eq 'code=|state=|nonce=|session_state=' access.log server.log" </dev/null
 docker logs "$proxy" >"$work/proxy.log" 2>&1
 grep -q '127.0.0.2 GET /auth/callback 429' "$work/proxy.log"
 grep -q 'GET /auth/callback 303' "$work/proxy.log"
-if grep -Eq 'log-canary|code=|state=|nonce=|session_state=|synthetic-reviewer' "$work/proxy.log"; then exit 1; fi
-echo "PASS - Nginx, signing key rollover, idle and absolute expiry, Keycloak, scoped and global recovery, role denial, logout, audit chains and query suppression"
+if grep -Eq 'log-canary|code=|state=|nonce=|session_state=' "$work/proxy.log"; then exit 1; fi
+if grep -Fq -f "$work/password" "$work/proxy.log"; then exit 1; fi
+echo "PASS - reviewer disablement, Nginx, signing key rollover, idle and absolute expiry, Keycloak, scoped and global recovery, role denial, logout, audit chains and query suppression"

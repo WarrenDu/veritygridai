@@ -7,6 +7,8 @@ from uuid import uuid4
 subject = str(uuid4())
 password = token_urlsafe(32)
 secret = token_urlsafe(32)
+reviewer_subject = str(uuid4())
+reviewer_password = token_urlsafe(32)
 realm = {
     "realm": "rehearsal", "enabled": True, "registrationAllowed": False,
     "users": [{
@@ -14,6 +16,11 @@ realm = {
         "firstName": "Demo", "lastName": "Operator", "email": "operator@example.invalid",
         "emailVerified": True,
         "credentials": [{"type": "password", "value": password, "temporary": False}],
+    }, {
+        "id": reviewer_subject, "username": "candidate", "enabled": True,
+        "firstName": "Demo", "lastName": "Reviewer", "email": "candidate@example.invalid",
+        "emailVerified": True,
+        "credentials": [{"type": "password", "value": reviewer_password, "temporary": False}],
     }],
     "clients": [{
         "clientId": "dashboard", "protocol": "openid-connect", "secret": secret,
@@ -23,5 +30,5 @@ realm = {
     }],
 }
 Path("rehearsal-realm.json").write_text(json.dumps(realm))
-Path("client.json").write_text(json.dumps({"subject": subject, "secret": secret}))
-Path("password").write_text(password + "\n")
+Path("client.json").write_text(json.dumps({"subject": subject, "secret": secret, "reviewer": reviewer_subject}))
+Path("password").write_text(f"{password}\n{reviewer_subject}\n{reviewer_password}\n")

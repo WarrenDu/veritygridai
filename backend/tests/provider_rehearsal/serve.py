@@ -28,6 +28,12 @@ from app.server import server_options
 def main():
     if os.environ.get("VERITYGRID_DATABASE_URL") != "sqlite:///rehearsal.db":
         raise RuntimeError("A disposable rehearsal database is required")
+    if sys.argv[1:] == ["--grant-id"]:
+        with SessionLocal() as db:
+            events = db.query(AuditRecord).filter_by(organization_id="alpha")
+            grant, = [r.payload for r in events if r.payload["event"] == "reviewer_approved"]
+            print(grant["user_id"])
+        return
     if sys.argv[1:] == ["--age-sessions"]:
         # Only the disposable database is modified. Never alter a system clock.
         with SessionLocal.begin() as db:
@@ -54,6 +60,14 @@ def main():
             events = db.query(AuditRecord).filter_by(organization_id="alpha")
             if [r.payload["user_id"] for r in events if r.payload["event"] == "reviewer_approved"] != [grant.user_id]:
                 raise RuntimeError("Reviewer grant audit mismatch")
+            subject = json.loads(Path("client.json").read_text())["reviewer"]
+            for path in ("access.log", "server.log"):
+                logs = Path(path).read_text()
+                if subject in logs or grant.user_id in logs:
+                    raise RuntimeError("Reviewer identifier in logs")
+            disabled, = [r.payload for r in events if r.payload["event"] == "reviewer_disabled"]
+            if grant.disabled_at is None or disabled["user_id"] != grant.user_id or disabled["revoked_count"] != 1:
+                raise RuntimeError("Reviewer disablement audit mismatch")
             if db.query(OperatorSession).filter_by(revoked_at=None).count():
                 raise RuntimeError("Unrevoked browser session")
         return
@@ -76,7 +90,7 @@ def main():
         db.add_all(Organization(id=name, name=name) for name in ("alpha", "beta"))
     with SessionLocal() as db:
         user = bootstrap_admin(db, organization_id="alpha", issuer=settings.issuer, subject=client["subject"])
-        stage(db, organization_id="alpha", issuer=settings.issuer, subject="synthetic-reviewer")
+        stage(db, organization_id="alpha", issuer=settings.issuer, subject=client["reviewer"])
     with SessionLocal.begin() as db:
         db.add(OrganizationMembership(organization_id="beta", user_id=user, role="REVIEWER"))
 
