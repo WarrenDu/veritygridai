@@ -158,11 +158,11 @@ Use `python -m app.server` from backend or the gateway container's default comma
 
 ## Phase 12.2 - Private Keycloak rehearsal
 
-The opt-in rehearsal runs the isolated adapter in a temporary Python environment on a Linux VM. A disposable Keycloak realm performs the real authorization code exchange. The host runs the dashboard, Keycloak and Redis on loopback. SSH carries the traffic between host and VM. The isolated server pins the test certificate, checks the issuer and exact endpoint URLs, and loads the realm's RS256 verification keys once. Chrome accepts only the additional temporary certificate key for this drill. Existing deployment databases and identity providers are outside its scope.
+The opt-in rehearsal runs the isolated adapter in a temporary Python environment on a Linux VM. Two disposable Keycloak instances import the same synthetic realm and generate independent signing keys. Nginx presents a fixed issuer and dashboard origin. The host runs Nginx, the dashboard, Keycloak and Redis on loopback. SSH carries the traffic between host and VM. The isolated server pins the test certificate, checks the issuer and exact endpoint URLs, and loads the realm's RS256 verification keys once. Chrome accepts only the additional temporary certificate key for this drill. Existing deployment databases and identity providers are outside its scope.
 
 ### Repeat the drill
 
-Use a trusted single-user Linux test host with Bash, Docker, OpenSSL, curl, Git, Python 3, Chrome and Playwright. The VM needs Python 3.11 or newer with venv, GNU timeout, pip package access, a pinned SSH host key and authorized loopback forwarding in both directions. Reserve local ports 13101, 16379, 18443 and 18444 on both machines. Use an SSH destination that limits remote forwarding to loopback. Leave other users off these hosts during the run. Use a clean checkout and build the dashboard from the same revision.
+Use a trusted single-user Linux test host with Bash, Docker, OpenSSL, curl, Git, Python 3, Chrome and Playwright. The VM needs Python 3.11 or newer with venv, GNU timeout, pip package access, a pinned SSH host key and authorized loopback forwarding in both directions. Use Linux Docker host networking for the loopback Nginx container. Reserve ports 13101, 16379 and 18443 through 18447 on the host, and 13101, 16379, 18443, 18444 and 18447 on the VM. Use an SSH destination that limits remote forwarding to loopback. Leave other users off these hosts during the run. Use a clean checkout and build the dashboard from the same revision.
 
 From the repository root run the following with your test VM alias in place of `demo-vm`. Set `BROWSER_PYTHON` to a Python executable with Playwright installed if it differs from `python3`.
 
@@ -175,4 +175,10 @@ The runner creates a private temporary workspace and realm with random credentia
 
 A passing run verifies current and pending login invalidation for alpha, continued beta access, fresh authentication, logout, denial of beta administrator access, deployment-wide revocation, both audit chains and callback query suppression. The runner stops temporary services and removes its test directories on exit. After an interrupted SSH connection, check the VM for remaining test processes and temporary files. Never reuse test keys or realm settings.
 
-The demo drill uses direct TLS over SSH. Repeat proxy trust, quota sizing, key rollover, session expiry and recovery checks against the intended deployment before enabling public sign-in.
+### Proxy, expiry and signing key checks
+
+- Nginx terminates browser TLS and verifies TLS on the next hop. It overwrites forwarding headers and logs only the peer, method, path and status. Sixteen invalid callbacks from one loopback peer supply different claimed addresses. The gateway must throttle request sixteen and continue to serve Chrome on a different peer. The drill checks both proxy and gateway logs for query markers.
+- Chrome checks the session and CSRF cookies for Secure, SameSite, host, path, eight-hour lifetime and expected JavaScript visibility. The VM ages two disposable database rows to simulate the 30-minute idle and eight-hour absolute deadlines without changing host clocks. Chrome must receive a signed-out response and lose both cookies on refresh. Expired rows still count as unrevoked records during the final reset.
+- The fixture preloads both public keys from fixed TLS endpoints. After sign-in with the original signer, Nginx switches to the standby. The runner checks its public key and completes another login during overlap. A test-only signal swaps the verifier to the standby key alone. Returning to the original signer must now produce a 401 without a session. The standby must still permit a fresh login. This simulates key rollover using separate disposable instances. It does not exercise an in-place production key manager or a cluster rollout.
+
+Before enabling public sign-in, repeat the checks with the intended issuer, proxy topology, certificate chain, quotas, application replicas and telemetry. The local fixture assumes exclusive loopback access and cannot establish production readiness on its own.

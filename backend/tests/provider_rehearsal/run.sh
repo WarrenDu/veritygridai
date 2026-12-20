@@ -36,54 +36,116 @@ pin=$(openssl x509 -in "$work/cert.pem" -pubkey -noout | openssl pkey -pubin -ou
 tar -C "$work" -cf - key.pem cert.pem client.json | "${vm[@]}" "cd '$remote' && umask 077 && tar xf -"
 # The private parent directory remains mode 0700. Only these individual files are mounted.
 chmod 644 "$work"/{key.pem,cert.pem,rehearsal-realm.json}
-containers+=("$(docker run --rm -d -p 127.0.0.1:18443:8443 \
+for port in 18446 18447; do
+    containers+=("$(docker run --rm -d -p "127.0.0.1:$port:8443" \
+        -v "$work/key.pem:/tmp/key.pem:ro" -v "$work/cert.pem:/tmp/cert.pem:ro" \
+        -v "$work/rehearsal-realm.json:/opt/keycloak/data/import/rehearsal-realm.json:ro" \
+        quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 \
+        start-dev --import-realm --http-enabled=false --hostname=https://localhost:18443 \
+        --https-certificate-file=/tmp/cert.pem --https-certificate-key-file=/tmp/key.pem)")
+done
+mkdir "$work/issuer"
+chmod 755 "$work/issuer"
+proxy=""
+certs=/realms/rehearsal/protocol/openid-connect/certs
+select_signer() {
+    echo "proxy_pass https://127.0.0.1:$1;" >"$work/issuer/upstream.conf"
+    chmod 644 "$work/issuer/upstream.conf"
+    if [[ -n ${proxy:-} ]]; then
+        docker exec "$proxy" nginx -s reload
+        for i in {1..30}; do
+            if curl -fs --max-time 3 --cacert "$work/cert.pem" "https://localhost:18443$certs" |
+                python3 -c 'import json, sys
+def signing_keys(data):
+    return {(k["kid"], k["n"]) for k in data["keys"] if k.get("use") == "sig" and k.get("alg") == "RS256"}
+expected = signing_keys(json.load(open(sys.argv[1])))
+sys.exit(0 if expected and signing_keys(json.load(sys.stdin)) == expected else 1)' "$work/$1.json"; then
+                return 0
+            fi
+            sleep 0.2
+        done
+        return 1
+    fi
+}
+select_signer 18446
+proxy=$(docker run --rm -d --network host \
+    -v "$(realpath "$fixture/nginx.conf"):/etc/nginx/nginx.conf:ro" \
     -v "$work/key.pem:/tmp/key.pem:ro" -v "$work/cert.pem:/tmp/cert.pem:ro" \
-    -v "$work/rehearsal-realm.json:/opt/keycloak/data/import/rehearsal-realm.json:ro" \
-    quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 \
-    start-dev --import-realm --http-enabled=false --hostname=https://localhost:18443 \
-    --https-certificate-file=/tmp/cert.pem --https-certificate-key-file=/tmp/key.pem)")
+    -v "$work/issuer:/tmp/issuer:ro" \
+    nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce)
+containers+=("$proxy")
 containers+=("$(docker run --rm -d -p 127.0.0.1:16379:6379 redis:7-alpine redis-server --save "" --appendonly no)")
 containers+=("$(docker run --rm -d -p 127.0.0.1:13101:3000 "${DASHBOARD_IMAGE:?Set DASHBOARD_IMAGE to a local dashboard build}")")
 git ls-files -z -- backend/app backend/migrations backend/alembic.ini backend/pyproject.toml >"$work/inputs"
 tar -cf - --null -T "$work/inputs" backend/tests/provider_rehearsal/serve.py |
     "${vm[@]}" "cd '$remote' && tar xf - --strip-components=1 && python3 -m venv venv && venv/bin/pip install --disable-pip-version-check -q '.[oidc]'"
-for i in {1..90}; do
-    if curl -fs --max-time 3 --cacert "$work/cert.pem" https://localhost:18443/realms/rehearsal/.well-known/openid-configuration >/dev/null; then break; fi
-    sleep 1
+for port in 18446 18447; do
+    curl --retry 40 --retry-all-errors --retry-delay 1 --max-time 4 -fs --cacert "$work/cert.pem" \
+        "https://localhost:$port$certs" -o "$work/$port.json"
 done
 curl -fsS --cacert "$work/cert.pem" https://localhost:18443/realms/rehearsal/.well-known/openid-configuration >/dev/null
 echo "Keycloak discovery verified"
 env_cmd="cd '$remote' && export VERITYGRID_DATABASE_URL=sqlite:///rehearsal.db PYTHONPATH=. &&"
 ssh -n -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
-    -L 127.0.0.1:18444:127.0.0.1:18444 -R 127.0.0.1:18443:127.0.0.1:18443 \
-    -R 127.0.0.1:16379:127.0.0.1:16379 -R 127.0.0.1:13101:127.0.0.1:13101 "$@" \
+    -L 127.0.0.1:18445:127.0.0.1:18444 -R 127.0.0.1:18443:127.0.0.1:18443 \
+    -R 127.0.0.1:18447:127.0.0.1:18447 -R 127.0.0.1:16379:127.0.0.1:16379 -R 127.0.0.1:13101:127.0.0.1:13101 "$@" \
     "$env_cmd umask 077 && venv/bin/alembic upgrade head && exec timeout 300 venv/bin/python tests/provider_rehearsal/serve.py >access.log 2>server.log" &
 tunnel=$!
 for i in {1..60}; do
-    if curl -fs --max-time 3 --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null 2>&1; then break; fi
+    if curl -fs --max-time 3 --cacert "$work/cert.pem" https://127.0.0.1:18445/auth/session >/dev/null 2>&1; then break; fi
     if ! kill -0 "$tunnel" 2>/dev/null; then
         "${vm[@]}" "cd '$remote' && grep -Eo '^[[:alnum:].]+(Error|Exception):' server.log | tail -3" </dev/null
         exit 1
     fi
     sleep 1
 done
-curl -fsS --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null
+curl -fsS --cacert "$work/cert.pem" https://127.0.0.1:18445/auth/session >/dev/null
 echo "Isolated HTTPS gateway ready"
+curl -fs --retry 10 --retry-connrefused --retry-delay 1 --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null
+# One real peer, sixteen different spoofed identities. Leave Chrome's bucket untouched.
+for i in {1..16}; do
+    status=$(curl -sS --interface 127.0.0.2 --cacert "$work/cert.pem" -o /dev/null -w '%{http_code}' \
+        -H "X-Forwarded-For: 192.0.2.$i" -H "X-Forwarded-Proto: http" \
+        "https://127.0.0.1:18444/auth/callback?code=log-canary-$i")
+    if (( i <= 15 )); then [[ "$status" == 400 ]]; else [[ "$status" == 429 ]]; fi
+done
+echo "Proxy quota enforced for the actual peer"
 coproc DRIVER { "${BROWSER_PYTHON:-python3}" -u "$fixture/browser.py" "$pin"; }
 driver=$DRIVER_PID
 input=${DRIVER[1]}
 output=${DRIVER[0]}
+expect_phase() {
+    local marker
+    if ! read -r -t 100 marker <&"$output" || [[ "${marker%$'\r'}" != "$1" ]]; then
+        echo "Browser did not reach $1" >&2
+        return 1
+    fi
+}
 cat "$work/password" >&"$input"
-read -r -t 100 marker <&"$output"
-[[ "${marker%$'\r'}" == READY ]]
+expect_phase READY
 "${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --organization alpha --confirm-revoke org/alpha" </dev/null
 echo RECOVERED >&"$input"
-read -r -t 100 marker <&"$output"
-[[ "${marker%$'\r'}" == RESET_ALL ]]
+expect_phase AGE
+"${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --age-sessions" </dev/null
+echo AGED >&"$input"
+expect_phase SWITCH
+select_signer 18447
+echo STANDBY >&"$input"
+expect_phase RETIRE
+"${vm[@]}" "cd '$remote' && pid=\$(cat server.pid) && test \"\$(readlink /proc/\$pid/cwd)\" = '$remote' && kill -USR1 \"\$pid\" && timeout 5 sh -c 'until test -f retired; do sleep 0.1; done'" </dev/null
+select_signer 18446
+echo ORIGINAL >&"$input"
+expect_phase RESTORE
+select_signer 18447
+echo STANDBY >&"$input"
+expect_phase RESET_ALL
 "${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --all-organizations --confirm-revoke all-organizations && venv/bin/python tests/provider_rehearsal/serve.py --verify" </dev/null
 echo RECOVERED >&"$input"
-read -r -t 100 marker <&"$output"
-[[ "${marker%$'\r'}" == PASSED ]]
+expect_phase PASSED
 wait "$driver"
-"${vm[@]}" "cd '$remote' && grep -q 'GET /auth/callback HTTP/' access.log && ! grep -Eq 'code=|state=|nonce=|session_state=' access.log server.log" </dev/null
-echo "PASS - Keycloak, scoped and global recovery, role denial, logout, audit chains and query suppression"
+"${vm[@]}" "cd '$remote' && grep -q '127.0.0.2.*GET /auth/callback HTTP/.*429' access.log && ! grep -Eq 'code=|state=|nonce=|session_state=' access.log server.log" </dev/null
+docker logs "$proxy" >"$work/proxy.log" 2>&1
+grep -q '127.0.0.2 GET /auth/callback 429' "$work/proxy.log"
+grep -q 'GET /auth/callback 303' "$work/proxy.log"
+if grep -Eq 'log-canary|code=|state=|nonce=|session_state=' "$work/proxy.log"; then exit 1; fi
+echo "PASS - Nginx, signing key rollover, idle and absolute expiry, Keycloak, scoped and global recovery, role denial, logout, audit chains and query suppression"

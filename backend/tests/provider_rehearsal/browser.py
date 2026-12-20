@@ -1,6 +1,7 @@
 """Chrome driver. Exchange only phase markers with the trusted host over pipes."""
 import sys
 import traceback
+from time import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -27,12 +28,23 @@ def complete(page, password):
     page.locator("#kc-login").click()
 
 
+def check_cookies(page):
+    cookies = {c["name"]: c for c in page.context.cookies(ORIGIN)}
+    assert "__Host-vg-flow" not in cookies
+    for name in ("__Host-vg-session", "__Host-vg-csrf"):
+        cookie = cookies[name]
+        assert cookie["secure"] and cookie["sameSite"] == "Lax"
+        assert cookie["domain"] == "127.0.0.1" and cookie["path"] == "/"
+        assert cookie["httpOnly"] == (name == "__Host-vg-session")
+        assert abs(cookie["expires"] - time() - 8 * 3600) < 60
+
+
 def expect_revoked(page):
     with page.expect_response(ORIGIN + "/auth/session") as check:
         page.reload()
     assert check.value.json() == {"authenticated": False, "expired": True}
     expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
-    assert "__Host-vg-session" not in {c["name"] for c in page.context.cookies()}
+    assert not any(c["name"].startswith("__Host-vg-") for c in page.context.cookies(ORIGIN))
 
 
 def main():
@@ -48,6 +60,7 @@ def main():
         admin = start(browser, "alpha", "ADMIN")
         complete(admin, password)
         expect(admin.get_by_text("Active agents")).to_be_visible()
+        check_cookies(admin)
         assert "__Host-vg-session" not in admin.evaluate("document.cookie")
         reviewer = start(browser, "beta", "REVIEWER")
         complete(reviewer, password)
@@ -74,10 +87,43 @@ def main():
             complete(denied, password)
         assert denied_result.value.status == 403
         assert "__Host-vg-session" not in {c["name"] for c in denied.context.cookies()}
+        idle = start(browser, "alpha", "ADMIN")
+        complete(idle, password)
+        expect(idle.get_by_text("Active agents")).to_be_visible()
+        check_cookies(idle)
+        check_cookies(reviewer)
+        print("AGE", flush=True)
+        if sys.stdin.readline().strip() != "AGED":
+            raise RuntimeError("Session aging failed")
+        expect_revoked(idle)
+        expect_revoked(reviewer)
+        print("SWITCH", flush=True)
+        if sys.stdin.readline().strip() != "STANDBY":
+            raise RuntimeError("Standby provider unavailable")
+        overlap = start(browser, "beta", "REVIEWER")
+        complete(overlap, password)
+        expect(overlap.get_by_text("Pending approvals")).to_be_visible()
+        overlap.get_by_text("Sign out", exact=True).click()
+        expect(overlap.get_by_text("Signed out.")).to_be_visible()
+        print("RETIRE", flush=True)
+        if sys.stdin.readline().strip() != "ORIGINAL":
+            raise RuntimeError("Signing key retirement failed")
+        old = start(browser, "alpha", "ADMIN")
+        with old.expect_response(lambda r: r.url.startswith(ORIGIN + "/auth/callback?")) as rejected:
+            complete(old, password)
+        assert rejected.value.status == 401
+        assert rejected.value.json()["detail"] == "Provider authentication failed"
+        assert "__Host-vg-session" not in {c["name"] for c in old.context.cookies()}
+        print("RESTORE", flush=True)
+        if sys.stdin.readline().strip() != "STANDBY":
+            raise RuntimeError("Standby provider unavailable")
+        replacement = start(browser, "beta", "REVIEWER")
+        complete(replacement, password)
+        expect(replacement.get_by_text("Pending approvals")).to_be_visible()
         print("RESET_ALL", flush=True)
         if sys.stdin.readline().strip() != "RECOVERED":
             raise RuntimeError("Deployment recovery did not complete")
-        expect_revoked(reviewer)
+        expect_revoked(replacement)
         browser.close()
         print("PASSED", flush=True)
 
