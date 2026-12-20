@@ -123,5 +123,7 @@
 - [x] 12.2 Add trusted-host emergency session revocation and invalidate in-flight logins by organization or deployment. Test recovery rollback and fresh sign-in.
 - [x] 12.2 Strip gateway access-log query strings and restrict optional proxy trust to explicit IP addresses in the container launcher.
 - [x] 12.2 Exercise real Keycloak authorization codes, role denial, scoped and deployment-wide recovery, audit verification and query suppression over private SSH on the demo VM.
+- [x] 12.2 Verify Nginx forwarding, per-peer quotas, query suppression, browser cookie flags and simulated idle and absolute expiry on the private demo.
+- [x] 12.2 Rehearse signing key overlap, retirement and fresh sign-in with two independent Keycloak signers behind a fixed issuer.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before mounting the browser router.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
