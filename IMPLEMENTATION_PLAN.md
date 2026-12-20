@@ -212,3 +212,11 @@ Use a trusted, access-controlled JSON file. The example uses illustrative values
 4. Check the exit status and review unadvertised pins. Each advertised RS256 signing key must match an approved key ID and public key thumbprint. Additional local pins permit staged rotation but remain trusted until explicitly removed. Investigate unexpected differences. Repeat the check before and after retirement.
 
 The private rehearsal provisions its own test-only pins from two direct TLS connections before switching the proxy. Its server and CLI share the same configuration. Successful preflight cannot confirm the registered callback, credential validity, ingress behavior, deployment logging or quota capacity. Keep the deployment review open until those checks and recovery have passed on the intended environment.
+
+## Phase 12.3 - Internal reviewer onboarding
+
+Revision `0011` stores a pending request separately from identities and memberships. The trusted-host staging command requires an active human admin in the target organization. One issuer and subject pair can have at most one pending request. The bootstrap command also checks this reservation. Deploy the migration before updated workers, and avoid running older identity maintenance tools during enrollment.
+
+The internal decision function binds the request ID to the organization authorized by the administrator session. Rejection consumes the request. Approval creates a new active identity and one REVIEWER membership, consumes the request and records the human audit actor under one write lock. Approval advances the organization's login generation to force a fresh authorization flow. Other in-flight logins for that organization must restart, while established sessions remain valid.
+
+Disabling a reviewer revokes that user's sessions in the selected organization. It cannot disable an administrator, transfer a membership, promote a user or reactivate a disabled grant. Account-wide disablement remains a separate host operation. Existing identities cannot be enrolled through this first workflow. Review request retention and the authenticated decision interface before rollout.

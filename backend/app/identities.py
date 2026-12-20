@@ -9,18 +9,26 @@ from sqlalchemy.orm import Session
 
 from .audit import append_audit
 from .db import SessionLocal, write_transaction
-from .models import OperatorSession, Organization, OrganizationMembership, UserIdentity, utcnow
+from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
 
 
-def bootstrap_admin(db: Session, *, organization_id: str, issuer: str, subject: str) -> str:
-    """Create the first human administrator only. Caller controls the database host."""
+def validate_identity(issuer: str, subject: str) -> None:
     parsed = urlsplit(issuer)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
             or "?" in issuer or "#" in issuer or len(issuer) > 512
             or any(c.isspace() for c in issuer) or not issuer.isprintable()
             or not 1 <= len(subject) <= 255 or subject != subject.strip() or not subject.isprintable()):
         raise ValueError("Expected an HTTPS issuer and a nonblank subject.")
+
+
+def bootstrap_admin(db: Session, *, organization_id: str, issuer: str, subject: str) -> str:
+    """Create the first human administrator only. Caller controls the database host."""
+    validate_identity(issuer, subject)
     with write_transaction(db):
+        if db.scalar(select(PendingReviewer.id).where(
+            PendingReviewer.issuer == issuer, PendingReviewer.subject == subject,
+        )) is not None:
+            raise ValueError("Pending reviewer cannot be bootstrapped as administrator.")
         if db.get(Organization, organization_id) is None:
             raise ValueError("Unknown organization.")
         existing = db.scalar(select(OrganizationMembership.user_id).where(

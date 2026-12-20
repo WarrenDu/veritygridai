@@ -66,6 +66,15 @@ def login_generation(db: Session, organization_id: str) -> int:
     )) or 0
 
 
+def invalidate_pending_logins(db: Session, organization_id: str) -> None:
+    """Called only inside the serialized grant or recovery transaction."""
+    row = db.get(SessionGeneration, organization_id, populate_existing=True)
+    if row is None:
+        db.add(SessionGeneration(organization_id=organization_id, generation=1))
+    else:
+        row.generation += 1
+
+
 def issue_after_verification(db: Session, *, issuer: str, subject: str, generation: int,
                              organization_id: str, role: OperatorRole) -> SessionSecrets:
     """Only call after independent OIDC validation. Never bind this directly to request data."""

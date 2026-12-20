@@ -35,6 +35,11 @@ def test_migrate_existing_org_and_round_trip(gateway_database):
         assert conn.scalar(select(UserIdentity.id)) is None
         assert inspect(conn).has_table("session_generations")
         if engine.dialect.name == "sqlite":
+            assert conn.scalar(text("PRAGMA user_version")) == 10
+        assert inspect(conn).has_table("pending_reviewers")
+        command.downgrade(config, "0010")
+        assert not inspect(conn).has_table("pending_reviewers")
+        if engine.dialect.name == "sqlite":
             assert conn.scalar(text("PRAGMA user_version")) == 9
         command.downgrade(config, "0009")
         assert not inspect(conn).has_table("session_generations")
@@ -48,7 +53,7 @@ def test_migrate_existing_org_and_round_trip(gateway_database):
         command.check(config)
 
 
-@pytest.mark.parametrize("version", [6, 8])
+@pytest.mark.parametrize("version", [6, 8, 9])
 def test_legacy_sqlite_creates_identity_tables_once(gateway_database, version):
     if gateway_database.dialect.name != "sqlite":
         pytest.skip("SQLite startup only")
@@ -59,10 +64,11 @@ def test_legacy_sqlite_creates_identity_tables_once(gateway_database, version):
         db.add(UserIdentity(issuer=ISSUER, subject="pending"))
         db.flush()
         initialize_sqlite_schema(db)
-        assert db.scalar(text("PRAGMA user_version")) == 9
+        assert db.scalar(text("PRAGMA user_version")) == 10
         assert db.scalar(select(UserIdentity.subject)) == "pending"
         assert inspect(db.connection()).has_table("organization_memberships")
         assert inspect(db.connection()).has_table("session_generations")
+        assert inspect(db.connection()).has_table("pending_reviewers")
 
 
 def test_membership_integrity(identity_store):

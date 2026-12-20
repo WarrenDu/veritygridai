@@ -148,6 +148,12 @@ The opt-in Keycloak rehearsal uses a disposable provider, temporary TLS trust, s
 
 The read-only preflight trusts local configuration and the selected CA bundle. Never accept these files from an untrusted request. Offline review makes no provider calls. The optional network check requests only the configured issuer's discovery document and exact key endpoint, with redirects and environment proxy settings disabled. It sends no client credentials and clears cookies between requests. Unapproved signing keys fail the check. Locally pinned but unadvertised keys remain usable during overlap and must be retired explicitly. Demo-generated pins are restricted to the disposable rehearsal.
 
+## Reviewer onboarding under review
+
+Trusted operators must independently verify the exact provider issuer and subject. The staging command cannot establish ownership of a provider identity. Protect the pending table and backups as identity data. The audit record contains the request ID and system actor for staging, then the verified admin actor and local ID for approval. Keep a host log of the responsible operator. Pending requests have no automatic expiry and persist until a decision or downgrade. Review stale requests before any rollout.
+
+The internal service accepts an administrator session and mutation proof. The integration must supply the trusted origin from deployment configuration. It never accepts a caller-selected grant role. All decisions recheck the active administrator membership under the write lock. Approval, rejection and scoped disablement fail atomically with audit writes. There is no public enrollment or management endpoint.
+
 ## Limitations
 
 Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.

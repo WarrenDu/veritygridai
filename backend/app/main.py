@@ -30,6 +30,7 @@ from .models import (
     OrganizationControl,
     OrganizationMembership,
     OperatorSession,
+    PendingReviewer,
     SessionGeneration,
     UserIdentity,
     Policy,
@@ -86,14 +87,14 @@ def reject_public_demo_credentials(db: Session) -> None:
 
 def initialize_sqlite_schema(db: Session) -> None:
     version = db.scalar(text("PRAGMA user_version"))
-    if version >= 9:
+    if version >= 10:
         return
-    if version in range(1, 9):
+    if version in range(1, 10):
         for table in (UserIdentity.__table__, OrganizationMembership.__table__, OperatorSession.__table__,
-                      SessionGeneration.__table__):
+                      SessionGeneration.__table__, PendingReviewer.__table__):
             table.create(bind=db.connection(), checkfirst=True)
         if version >= 6:
-            db.execute(text("PRAGMA user_version = 9"))
+            db.execute(text("PRAGMA user_version = 10"))
             return
     if inspect(db.connection()).has_table("organization_controls"):
         columns = {c["name"] for c in inspect(db.connection()).get_columns("organization_controls")}
@@ -114,7 +115,7 @@ def initialize_sqlite_schema(db: Session) -> None:
                 db.execute(text(f"ALTER TABLE {table} ADD COLUMN monitor_attempts INTEGER NOT NULL DEFAULT 0"))
             if "next_check_at" not in columns:
                 db.execute(text(f"ALTER TABLE {table} ADD COLUMN next_check_at DATETIME"))
-        db.execute(text("PRAGMA user_version = 9"))
+        db.execute(text("PRAGMA user_version = 10"))
         return
     # Initialize legacy SQLite files once. A missing control after this upgrade
     # must remain missing so it cannot silently reset a paused organization.
@@ -126,7 +127,7 @@ def initialize_sqlite_schema(db: Session) -> None:
         ["organization_id", "execution_paused", "version", "updated_at"],
         select(Organization.id, literal(False), literal(1), literal(utcnow())).where(~existing_control),
     ))
-    db.execute(text("PRAGMA user_version = 9"))
+    db.execute(text("PRAGMA user_version = 10"))
 
 
 def create_organization(db: Session, organization_id: str, name: str) -> Organization:
