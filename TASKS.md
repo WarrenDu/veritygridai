@@ -135,4 +135,6 @@
 - [x] Stage verified issuer and subject pairs on a trusted host without creating active accounts or memberships.
 - [x] Require a same-organization human admin session and mutation proof for internal approval, rejection and reviewer disablement.
 - [x] Test concurrent decisions, cross-tenant denial, session invalidation, audit rollback and migration compatibility.
-- [ ] Review pending-request expiry, operator attribution and the administrator review interface before exposing any management routes.
+- [x] Limit pending reviewer decisions to 24 hours, record the staging host account and support audited cleanup of expired requests.
+- [x] Show up to five active requests and deadlines in the isolated admin preview. Exclude candidate identities and hide the queue from reviewers.
+- [ ] Review the proposed 24-hour window, host attribution, cleanup schedule and independent identity verification before exposing administrator decision routes.

@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from .models import Agent, ApprovalRequest, utcnow
 from .oidc import LOGIN_TTL, LoginFlow
 from .rate_limit import LoginRateLimiter
+from .reviewers import pending_summary
 from .sessions import ABSOLUTE, MutationProof, revoke_or_switch, session_scope
 
 FLOW = "__Host-vg-flow"
@@ -68,6 +69,7 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
                     ApprovalRequest.expires_at > utcnow(),
                 ))
                 if role == "ADMIN":
+                    result["reviewer_requests"] = pending_summary(db, org)
                     result["agents"] = db.scalar(select(func.count()).select_from(Agent).where(
                         Agent.organization_id == org, Agent.active.is_(True), Agent.disabled_at.is_(None),
                     ))

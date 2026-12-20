@@ -274,3 +274,10 @@ legend { font-weight: 600; }
 body:has(.login-shell) { padding-left: 0; }
 .login-shell select { font: inherit; padding: .7rem; border: 1px solid #bfcbd8; border-radius: 7px; }
 .login-shell a { color: var(--brand); }
+
+.reviewer-queue { border-top: 1px solid var(--line); padding-top: 1rem; min-width: 0; }
+.reviewer-queue h3 { margin: 0 0 .6rem; font-size: 1rem; }
+.reviewer-queue ol { list-style: none; margin: 0; padding: 0; }
+.reviewer-queue li + li { margin-top: .75rem; }
+.reviewer-queue code { overflow-wrap: anywhere; font-size: .85rem; }
+.reviewer-queue p { font-size: .85rem; color: var(--muted); }

@@ -642,7 +642,18 @@ On a trusted host with an explicitly configured `VERITYGRID_DATABASE_URL`, a dat
 python -m app.reviewers --organization example-org --confirm-organization example-org --issuer https://login.example.org
 ```
 
-Staging grants no access. Retain the request ID for an independent review. The decision and disablement functions are internal and tested with authenticated administrator sessions. There is no public approval route or dashboard control yet. Use only an isolated review database while validating this workflow. Run `python -m pytest -q tests/test_reviewers.py` to exercise the complete lifecycle with temporary identities.
+Staging grants no access. Retain the request ID for an independent review. The isolated administrator preview shows up to five request IDs and deadlines, earliest first. A request becomes ineligible exactly 24 hours after staging. This applies to existing rows as well. Expired records still reserve the identity until cleanup. The decision and disablement functions are internal and tested with authenticated administrator sessions. There is no public approval route or dashboard control yet. Use only an isolated review database while validating this workflow. Run `python -m pytest -q tests/test_reviewers.py` to exercise the complete lifecycle with temporary identities.
+
+### Expired reviewer requests
+
+From the trusted backend host, preview one organization's expired batch and then remove it if appropriate. Use the same explicit database selection as staging.
+
+```powershell
+python -m app.reviewers --organization example-org --confirm-organization example-org --preview-expired
+python -m app.reviewers --organization example-org --confirm-organization example-org --expire
+```
+
+Each run handles at most 100 records. The preview makes no changes. Cleanup rechecks expiry under the write lock and records one audit event per removed request. Repeat the preview until the remaining count is zero. No automatic cleanup job is installed. Independently verify the identity again before restaging.
 
 ## Deployment operator identities
 

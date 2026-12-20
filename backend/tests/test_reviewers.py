@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
 
 from fastapi import HTTPException
@@ -171,3 +172,106 @@ def test_disable_audit_failure_keeps_reviewer_session_valid(identity_store, admi
         reviewers.disable(db, **admins[0], user_id=uid)
     with identity_store() as db, sessions.session_scope(db, reviewer["token"]) as scope:
         assert scope[:2] == ("a", "REVIEWER")
+
+
+@pytest.mark.parametrize("age,allowed", [
+    (timedelta(seconds=-1), False),
+    (timedelta(0), True),
+    (timedelta(hours=24, microseconds=-1), True),
+    (timedelta(hours=24), False),
+    (timedelta(hours=25), False),
+])
+def test_review_window_is_enforced_at_decision(identity_store, admins, staged, monkeypatch, age, allowed):
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(reviewers, "utcnow", lambda: now)
+    with identity_store.begin() as db:
+        db.get(PendingReviewer, staged).created_at = now - age
+    with identity_store() as db:
+        if allowed:
+            assert reviewers.decide(db, **admins[0], request_id=staged, approve=True)
+        else:
+            for approve in (True, False):
+                with pytest.raises(HTTPException) as error:
+                    reviewers.decide(db, **admins[0], request_id=staged, approve=approve)
+                assert error.value.status_code == 404
+            assert db.get(PendingReviewer, staged) is not None
+            assert sessions.login_generation(db, "a") == 0
+            assert db.scalar(select(UserIdentity.id).where(UserIdentity.subject == SUBJECT)) is None
+
+
+def test_queue_is_bounded_scoped_and_minimized(identity_store, admins, monkeypatch):
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(reviewers, "utcnow", lambda: now)
+    with identity_store.begin() as db:
+        for index in range(7):
+            db.add(PendingReviewer(id=f"item-{index}", organization_id="a", issuer=ISSUER,
+                                   subject=f"sensitive-{index}", created_at=now - timedelta(hours=index)))
+        for org, hours in [("a", 24), ("a", -1), ("b", 12)]:
+            db.add(PendingReviewer(organization_id=org, issuer=ISSUER, subject=f"hidden-{hours}",
+                                   created_at=now - timedelta(hours=hours)))
+    with identity_store() as db:
+        summary = reviewers.pending_summary(db, "a")
+        assert summary == {"items": [
+            {"request_id": f"item-{i}", "expires_at": (now + timedelta(hours=24-i)).isoformat()}
+            for i in range(6, 1, -1)
+        ], "has_more": True}
+        assert len(reviewers.pending_summary(db, "b")["items"]) == 1
+
+
+def test_expiry_cleanup_confirmation_audit_and_restage(identity_store, admins, monkeypatch, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    monkeypatch.setenv("USERNAME", "untrusted-override")
+    monkeypatch.setenv("USER", "untrusted-override")
+    with identity_store() as db:
+        first = reviewers.stage(db, organization_id="a", issuer=ISSUER, subject=SUBJECT)
+        other = reviewers.stage(db, organization_id="b", issuer=ISSUER, subject="other")
+    now = utcnow()
+    monkeypatch.setattr(reviewers, "utcnow", lambda: now)
+    with identity_store.begin() as db:
+        for key in (first, other):
+            db.get(PendingReviewer, key).created_at = now - reviewers.REVIEW_WINDOW
+    args = ["--organization", "a", "--confirm-organization"]
+    with pytest.raises(SystemExit):
+        reviewers.main(args + ["b", "--expire"])
+    reviewers.main(args + ["a", "--preview-expired"])
+    assert "Eligible = 1" in capsys.readouterr().out
+    with identity_store() as db:
+        assert db.get(PendingReviewer, first) is not None
+    reviewers.main(args + ["a", "--expire"])
+    assert "Removed = 1" in capsys.readouterr().out
+    with identity_store() as db:
+        assert reviewers.expire(db, organization_id="a", apply=True) == 0
+        assert reviewers.stage(db, organization_id="a", issuer=ISSUER, subject=SUBJECT) != first
+        assert db.get(PendingReviewer, other) is not None
+        events = [e for e in db.scalars(select(AuditRecord.payload).order_by(AuditRecord.sequence))
+                  if e.get("request_id") == first]
+        assert [e["event"] for e in events] == ["reviewer_staged", "reviewer_expired"]
+        assert all(e["operator_id"].startswith("host:") for e in events)
+        assert "untrusted-override" not in str(events) and SUBJECT not in str(events)
+        assert verify_audit_chain(db, "a") and verify_audit_chain(db, "b")
+
+
+def test_cleanup_batch_rolls_back_with_audit_failure(identity_store, admins, monkeypatch):
+    with identity_store.begin() as db:
+        for index in range(3):
+            db.add(PendingReviewer(organization_id="a", issuer=ISSUER, subject=str(index),
+                                   created_at=utcnow() - timedelta(days=2)))
+    original = reviewers.append_audit
+    attempts = []
+
+    def fail_second(*args, **kwargs):
+        attempts.append(True)
+        if len(attempts) == 2:
+            raise RuntimeError("audit unavailable")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(reviewers, "CLEANUP_LIMIT", 2)
+    monkeypatch.setattr(reviewers, "append_audit", fail_second)
+    with identity_store() as db, pytest.raises(RuntimeError):
+        reviewers.expire(db, organization_id="a", apply=True)
+    monkeypatch.setattr(reviewers, "append_audit", original)
+    with identity_store() as db:
+        assert reviewers.expire(db, organization_id="a", apply=True) == 2
+        assert reviewers.expire(db, organization_id="a", apply=True) == 1
+        assert verify_audit_chain(db, "a")

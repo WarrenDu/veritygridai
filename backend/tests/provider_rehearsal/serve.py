@@ -21,6 +21,7 @@ from app.oidc import LoginFlow
 from app.oidc_preflight import check_provider, load_settings
 from app.oidc_browser import browser_router
 from app.rate_limit import LoginRateLimiter
+from app.reviewers import stage
 from app.server import server_options
 
 
@@ -71,6 +72,7 @@ def main():
         db.add_all(Organization(id=name, name=name) for name in ("alpha", "beta"))
     with SessionLocal() as db:
         user = bootstrap_admin(db, organization_id="alpha", issuer=settings.issuer, subject=client["subject"])
+        stage(db, organization_id="alpha", issuer=settings.issuer, subject="synthetic-reviewer")
     with SessionLocal.begin() as db:
         db.add(OrganizationMembership(organization_id="beta", user_id=user, role="REVIEWER"))
 
