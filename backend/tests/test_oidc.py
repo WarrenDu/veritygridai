@@ -189,6 +189,63 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
                 pytest.fail("Logged-out session was accepted")
 
 
+def test_private_reviewer_decisions(identity_store, flow):
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.models import AuditRecord, OrganizationMembership, UserIdentity
+    from app.oidc_browser import CSRF, SESSION, browser_router
+    from app.reviewers import stage
+
+    login, args, _, _ = flow
+    with identity_store() as db:
+        admin = login.finish(db, **args)
+        candidate = stage(db, organization_id="a", issuer=ISSUER, subject="private-candidate")
+        other = stage(db, organization_id="a", issuer="https://other.example", subject="private-candidate")
+    isolated = FastAPI()
+    isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 12, 60)))
+    path = "/auth/reviewers/decision"
+    headers = {"origin": ORIGIN, "x-csrf-token": admin.csrf}
+    approval = dict(organization="a", request_id=candidate, decision="approve", subject="private-candidate")
+    rejection = dict(organization="a", request_id=other, decision="reject")
+    with TestClient(isolated, base_url=ORIGIN) as browser:
+        browser.cookies.update({SESSION: admin.token, CSRF: admin.csrf})
+        for bad, code in [
+            ({"origin": ORIGIN}, 403), ({**headers, "origin": "https://evil.example"}, 403),
+            ({**headers, "authorization": "Bearer mixed"}, 400),
+            ([*headers.items(), ("x-csrf-token", admin.csrf)], 403),
+        ]:
+            assert browser.post(path, headers=bad, json=approval).status_code == code
+        for changes, code in [
+            ({"role": "ADMIN"}, 400), ({"subject": None}, 400), ({"decision": "reject"}, 400),
+            ({"organization": "b"}, 403), ({"request_id": other}, 404), ({"subject": "PRIVATE-candidate"}, 404),
+        ]:
+            response = browser.post(path, headers=headers, json={**approval, **changes})
+            assert response.status_code == code and response.headers["cache-control"] == "no-store"
+            assert "candidate" not in response.text
+        duplicate = b'{"decision":"reject",' + json.dumps(approval).encode()[1:]
+        for body, code in [(duplicate, 400), (b"x" * 4097, 413)]:
+            assert browser.post(path, headers={**headers, "content-type": "application/json"},
+                                content=body).status_code == code
+        response = browser.post(path, headers=headers, json=approval)
+        assert response.status_code == 204 and not response.content
+        assert browser.post(path, headers=headers, json=approval).status_code == 404
+        with identity_store() as db:
+            reviewer = sessions.issue_after_verification(db, generation=1, organization_id="a", role="REVIEWER",
+                                                         issuer=ISSUER, subject="private-candidate")
+        browser.cookies.update({SESSION: reviewer.token, CSRF: reviewer.csrf})
+        assert browser.post(path, headers={**headers, "x-csrf-token": reviewer.csrf}, json=rejection).status_code == 403
+        browser.cookies.update({SESSION: admin.token, CSRF: admin.csrf})
+        assert browser.post(path, headers=headers, json=rejection).status_code == 204
+        assert browser.post(path, headers=headers, json=rejection).status_code == 429
+        assert browser.get("/auth/session").json()["reviewer_requests"]["items"] == []
+    with identity_store() as db:
+        user = db.scalars(select(UserIdentity).where(UserIdentity.subject == "private-candidate")).one()
+        assert user.issuer == ISSUER
+        assert db.scalars(select(OrganizationMembership.role).where(OrganizationMembership.user_id == user.id)).one() == "REVIEWER"
+        assert "private-candidate" not in str(db.scalars(select(AuditRecord.payload)).all())
+
+
 def test_untrusted_signer_cannot_issue_session(identity_store, flow):
 
     login, args, _, _ = flow
@@ -289,6 +346,7 @@ def preview_origin(flow, identity_store, tmp_path):
             assert server.started
             yield origin
             logs = access.getvalue()
+            assert "private-candidate" not in logs
             assert "GET /auth/callback HTTP/" in logs
             assert "fixture-code" not in logs and "state=" not in logs and "nonce=" not in logs
         finally:
@@ -342,6 +400,41 @@ def test_browser_login(preview_origin, identity_store):
                 page.set_viewport_size({"width": 375, "height": 820})
                 expect(page.get_by_text(request_id, exact=True)).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.get_by_role("button", name="Approve", exact=True).click()
+                page.get_by_label("Provider subject").fill("wrong")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.get_by_text("Confirm approval").click()
+                expect(page.get_by_text("Request unavailable", exact=False)).to_be_visible()
+                page.get_by_role("button", name="Approve", exact=True).click()
+                expect(page.get_by_label("Provider subject")).to_have_value("")
+                page.get_by_label("Provider subject").fill("private-candidate")
+                page.get_by_text("Confirm approval").click()
+                expect(page.get_by_text("Reviewer access granted.")).to_be_visible()
+                expect(page.get_by_text("No pending requests.")).to_be_visible()
+                with identity_store() as db:
+                    stage(db, organization_id="a", issuer=ISSUER, subject="second-candidate")
+                page.get_by_text("Refresh", exact=True).click()
+                page.get_by_text("Reject", exact=True).click()
+                page.get_by_text("Cancel", exact=True).click()
+                page.get_by_text("Reject", exact=True).click()
+                page.get_by_text("Confirm rejection").click()
+                expect(page.get_by_text("Request rejected.")).to_be_visible()
+                with identity_store() as db:
+                    stage(db, organization_id="a", issuer=ISSUER, subject="lost-response")
+                page.get_by_text("Refresh", exact=True).click()
+                page.get_by_text("Reject", exact=True).click()
+                attempts = []
+
+                def lose_response(route):
+                    attempts.append(route.fetch().status)
+                    route.abort()
+
+                page.route("**/auth/reviewers/decision", lose_response)
+                page.get_by_text("Confirm rejection").click()
+                expect(page.get_by_text("Decision could not be confirmed.", exact=False)).to_be_visible()
+                expect(page.get_by_text("No pending requests.")).to_be_visible()
+                assert attempts == [204]
+                page.unroute("**/auth/reviewers/decision", lose_response)
                 page.set_viewport_size({"width": width, "height": 820})
                 peer = page.context.new_page()
                 peer.goto(preview_origin + "/sign-in")

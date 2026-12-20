@@ -12,18 +12,22 @@ export default function SignIn() {
   const [message, setMessage] = useState("");
   const [org, setOrg] = useState("");
   const [role, setRole] = useState("REVIEWER");
+  const [selection, setSelection] = useState(null);
+  const subject = useRef(null);
   const request = useRef(null);
   const channel = useRef(null);
   const signingOut = useRef(false);
 
-  async function refresh() {
+  async function refresh(notice = "") {
+    const proof = csrf();
     if (signingOut.current) return;
     const started = performance.now();
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setState(null);
-    setMessage("");
+    setSelection(null);
+    setMessage(notice);
     try {
       const response = await fetch("/auth/session", {
         cache: "no-store", redirect: "error", signal: controller.signal,
@@ -33,6 +37,8 @@ export default function SignIn() {
       if (typeof data.authenticated !== "boolean") throw new Error();
       if (data.authenticated) {
         if (!Number.isSafeInteger(data.expires_in_ms) || data.expires_in_ms <= 0) throw new Error();
+        if (proof !== csrf()) throw new Error();
+        data.proof = proof;
         data.deadline = started + data.expires_in_ms;
         if (data.deadline <= performance.now()) {
           // A slow response can arrive after our conservative deadline. Keep the
@@ -68,7 +74,7 @@ export default function SignIn() {
 
   useEffect(() => {
     if (!state?.authenticated) return;
-    const timeout = window.setTimeout(refresh, Math.max(0, state.deadline - performance.now()));
+    const timeout = window.setTimeout(() => refresh(), Math.max(0, state.deadline - performance.now()));
     const recheck = () => { if (document.visibilityState === "visible") refresh(); };
     document.addEventListener("visibilitychange", recheck);
     return () => {
@@ -76,6 +82,40 @@ export default function SignIn() {
       document.removeEventListener("visibilitychange", recheck);
     };
   }, [state]);
+
+  async function submitDecision(event) {
+    event.preventDefault();
+    if (!state.proof || csrf() !== state.proof || performance.now() >= state.deadline) {
+      await refresh("Session changed. Review the request again.");
+      return;
+    }
+    const { request_id, decision } = selection;
+    const payload = { organization: state.organization, request_id, decision };
+    if (decision === "approve") payload.subject = subject.current.value;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setSelection(null);
+    setState(null);
+    setMessage("");
+    let notice = "Decision could not be confirmed. Check the queue before trying again.";
+    try {
+      const response = await fetch("/auth/reviewers/decision", {
+        method: "POST", cache: "no-store", redirect: "error", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": state.proof },
+        body: JSON.stringify(payload),
+      });
+      if (response.status === 204) {
+        notice = decision === "approve" ? "Reviewer access granted." : "Request rejected.";
+        channel.current?.postMessage("queue-changed");
+      } else if (response.status === 404) {
+        notice = "Request unavailable or identity did not match. Verify the details before retrying.";
+      }
+    } catch {
+      // A lost response may follow a committed decision. Never replay it.
+    }
+    if (!controller.signal.aborted) await refresh(notice);
+  }
 
   async function logout() {
     signingOut.current = true;
@@ -110,12 +150,12 @@ export default function SignIn() {
       <section className="panel connection">
         <h2>Organization sign-in unavailable</h2>
         <p>Check with your administrator or use your existing operator token.</p>
-        <button onClick={refresh}>Check session</button>
+        <button onClick={() => refresh()}>Check session</button>
         <Link href="/overview">Admin token sign-in</Link><Link href="/">Reviewer token sign-in</Link>
       </section> : state.authenticated ?
       <section className="panel connection">
         <h2>{state.organization}</h2>
-        <p>{state.role === "ADMIN" ? "Administrator" : "Reviewer"} - Read-only preview</p>
+        <p>{state.role === "ADMIN" ? "Administrator preview" : "Reviewer - Read-only preview"}</p>
         <p>Pending approvals <strong>{state.pending}</strong></p>
         {state.role === "ADMIN" && <p>Active agents <strong>{state.agents}</strong></p>}
         {state.role === "ADMIN" && state.reviewer_requests && (
@@ -126,12 +166,28 @@ export default function SignIn() {
                 <li key={item.request_id}>
                   <code>{item.request_id}</code>
                   <p>Expires <time dateTime={item.expires_at}>{new Date(item.expires_at).toLocaleString()}</time></p>
+                  {selection?.request_id === item.request_id ?
+                    <form method="post" key={selection.decision} onSubmit={submitDecision} autoComplete="off">
+                      {selection.decision === "approve" ? <>
+                        <p>Grant reviewer access to {state.organization}. Verify the request ID and subject through a trusted, independent source.</p>
+                        <label>Provider subject<input ref={subject} type="password" required maxLength={255}
+                          autoComplete="off" spellCheck={false} /></label>
+                      </> : <p>Reject this request for {state.organization}? This consumes the request without granting access.</p>}
+                      <div className="decision-actions">
+                        <button type="submit">{selection.decision === "approve" ? "Confirm approval" : "Confirm rejection"}</button>
+                        <button type="button" onClick={() => setSelection(null)}>Cancel</button>
+                      </div>
+                    </form> :
+                    <div className="decision-actions">
+                      <button onClick={() => setSelection({ request_id: item.request_id, decision: "approve" })}>Approve</button>
+                      <button onClick={() => setSelection({ request_id: item.request_id, decision: "reject" })}>Reject</button>
+                    </div>}
                 </li>
               ))}</ol>}
             {state.reviewer_requests.has_more && <p>Showing the five earliest deadlines.</p>}
           </section>
         )}
-        <button onClick={refresh}>Refresh</button>
+        <button onClick={() => refresh()}>Refresh</button>
         <button className="primary" onClick={logout}>Sign out</button>
       </section> :
       <form className="panel connection" method="post"

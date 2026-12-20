@@ -102,7 +102,7 @@ def stage(db: Session, *, organization_id: str, issuer: str, subject: str) -> st
 
 
 def decide(db: Session, *, token: str, proof: MutationProof, organization_id: str,
-           request_id: str, approve: bool) -> str | None:
+           request_id: str, approve: bool, verified_identity: tuple[str, str] | None = None) -> str | None:
     """Consume a staged request once. The caller cannot select a role or substitute a subject."""
     if type(approve) is not bool:
         raise ValueError("Expected an explicit decision.")
@@ -111,7 +111,7 @@ def decide(db: Session, *, token: str, proof: MutationProof, organization_id: st
         request = db.scalar(select(PendingReviewer).where(
             PendingReviewer.id == request_id, PendingReviewer.organization_id == organization_id, *_eligible(utcnow()),
         ).execution_options(populate_existing=True))
-        if request is None:
+        if request is None or (approve and verified_identity != (request.issuer, request.subject)):
             raise HTTPException(404, "Reviewer request unavailable")
         payload = {"event": "reviewer_rejected", "request_id": request.id}
         user_id = None

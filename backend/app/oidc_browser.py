@@ -1,15 +1,18 @@
 """Review-only browser adapter. Never mounted by app.main."""
+import json
+from uuid import UUID
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from .models import Agent, ApprovalRequest, utcnow
 from .oidc import LOGIN_TTL, LoginFlow
 from .rate_limit import LoginRateLimiter
-from .reviewers import pending_summary
+from .reviewers import decide, pending_summary
 from .sessions import ABSOLUTE, MutationProof, revoke_or_switch, session_scope
 
 FLOW = "__Host-vg-flow"
@@ -128,15 +131,73 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
         _cookie(response, CSRF, secrets.csrf, int(ABSOLUTE.total_seconds()))
         return response
 
-    @router.post("/logout")
-    def logout(request: Request):
+    def mutation_proof(request):
         check_request(request)
         proofs = request.headers.getlist("x-csrf-token")
         if len(proofs) != 1 or proofs[0] != request.cookies.get(CSRF):
-            raise HTTPException(403, "Invalid logout proof", headers=HEADERS)
+            raise HTTPException(403, "Invalid mutation proof", headers=HEADERS)
+        return MutationProof(proofs[0], request.headers["origin"], origin)
+
+    async def decision_input(request: Request):
+        try:
+            proof = mutation_proof(request)
+        except HTTPException as exc:
+            exc.headers = HEADERS
+            raise
+        check_quota(request, "reviewer-decision")
+        if request.query_params or request.headers.getlist("content-type") != ["application/json"]:
+            raise HTTPException(400, "Expected a JSON decision", headers=HEADERS)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 4096:
+                raise HTTPException(413, "Decision too large", headers=HEADERS)
+            body.extend(chunk)
+
+        def unique_fields(pairs):
+            if len(dict(pairs)) != len(pairs):
+                raise ValueError
+            return dict(pairs)
+
+        # Avoid reflecting sensitive input in framework validation errors.
+        try:
+            data = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
+            if not isinstance(data, dict) or not all(isinstance(v, str) and v.isprintable() and v for v in data.values()):
+                raise ValueError
+            fields = {"organization", "request_id", "decision"}
+            if data["decision"] == "approve":
+                fields.add("subject")
+                if len(data["subject"]) > 255:
+                    raise ValueError
+            elif data["decision"] != "reject":
+                raise ValueError
+            if (set(data) != fields or len(data["organization"]) > 36
+                    or str(UUID(data["request_id"])) != data["request_id"]):
+                raise ValueError
+        except (ValueError, KeyError, RecursionError):
+            raise HTTPException(400, "Invalid reviewer decision", headers=HEADERS) from None
+        return proof, data
+
+    @router.post("/reviewers/decision")
+    def reviewer_decision(request: Request, inputs=Depends(decision_input)):
+        proof, data = inputs
+        approve = data["decision"] == "approve"
+        try:
+            with session_factory() as db:
+                decide(db, token=request.cookies.get(SESSION, ""), proof=proof,
+                       organization_id=data["organization"], request_id=data["request_id"], approve=approve,
+                       verified_identity=(login.provider.issuer, data["subject"]) if approve else None)
+        except HTTPException as exc:
+            exc.headers = HEADERS
+            raise
+        except SQLAlchemyError:
+            raise HTTPException(503, "Decision unavailable", headers=HEADERS) from None
+        return Response(status_code=204, headers=HEADERS)
+
+    @router.post("/logout")
+    def logout(request: Request):
+        proof = mutation_proof(request)
         with session_factory() as db:
-            revoke_or_switch(db, token=request.cookies.get(SESSION, ""),
-                             proof=MutationProof(proofs[0], request.headers["origin"], origin))
+            revoke_or_switch(db, token=request.cookies.get(SESSION, ""), proof=proof)
         response = Response(status_code=204, headers=HEADERS)
         for name in (SESSION, CSRF, FLOW):
             _cookie(response, name, "", 0)

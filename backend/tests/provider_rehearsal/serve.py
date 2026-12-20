@@ -50,6 +50,10 @@ def main():
                           if row.payload["event"] == "emergency_session_revocation"]
                 if counts != expected or not verify_audit_chain(db, org):
                     raise RuntimeError("Recovery audit mismatch")
+            grant = db.query(OrganizationMembership).filter_by(organization_id="alpha", role="REVIEWER").one()
+            events = db.query(AuditRecord).filter_by(organization_id="alpha")
+            if [r.payload["user_id"] for r in events if r.payload["event"] == "reviewer_approved"] != [grant.user_id]:
+                raise RuntimeError("Reviewer grant audit mismatch")
             if db.query(OperatorSession).filter_by(revoked_at=None).count():
                 raise RuntimeError("Unrevoked browser session")
         return
