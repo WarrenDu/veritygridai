@@ -220,3 +220,11 @@ Revision `0011` stores a pending request separately from identities and membersh
 The internal decision function binds the request ID to the organization authorized by the administrator session. Rejection consumes the request. Approval creates a new active identity and one REVIEWER membership, consumes the request and records the human audit actor under one write lock. Approval advances the organization's login generation to force a fresh authorization flow. Other in-flight logins for that organization must restart, while established sessions remain valid.
 
 Disabling a reviewer revokes that user's sessions in the selected organization. It cannot disable an administrator, transfer a membership, promote a user or reactivate a disabled grant. Account-wide disablement remains a separate host operation. Existing identities cannot be enrolled through this first workflow. Review request retention and the authenticated decision interface before rollout.
+
+### Reviewer request lifecycle
+
+The provisional review window is 24 hours from the stored UTC creation time. A request must already have started and still be inside this window at decision time. This uses the existing revision 0011 timestamps. SQLite timestamps without an offset are interpreted as UTC. The deadline applies to previously staged requests without a migration. Future-dated records are excluded from decisions and the queue.
+
+The isolated session summary returns a maximum of five request IDs and UTC deadlines plus a flag for additional rows. It orders by deadline and then request ID. The dashboard renders deadlines in local time. The list is a snapshot at refresh. A decision always performs a fresh eligibility check under the same write lock as the grant. The preview cannot approve, reject or disable anyone.
+
+Cleanup is a separate trusted-host operation. Expiry blocks decisions even when cleanup has not run. Removing expired records releases the issuer and subject reservation. A failure to append any audit event rolls back that batch. Before deployment, agree on retention, monitoring for cleanup failures and how administrators will verify each request independently.

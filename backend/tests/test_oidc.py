@@ -160,7 +160,7 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
         payload = summary.json()
         assert 0 < payload.pop("expires_in_ms") <= sessions.IDLE.total_seconds() * 1000
         assert payload == {"authenticated": True, "organization": "a", "role": "ADMIN",
-                           "pending": 1, "agents": 1}
+                           "pending": 1, "agents": 1, "reviewer_requests": {"items": [], "has_more": False}}
         with identity_store() as db:
             assert db.scalar(select(OperatorSession.idle_until)) == idle
         assert browser.get("/auth/session", headers={"authorization": "Bearer other"}).status_code == 400
@@ -309,6 +309,10 @@ def test_browser_login(preview_origin, identity_store):
         user = db.scalar(select(OrganizationMembership.user_id))
         db.add(OrganizationMembership(user_id=user, organization_id="b", role="REVIEWER"))
 
+    from app.reviewers import stage
+    with identity_store() as db:
+        request_id = stage(db, organization_id="a", issuer=ISSUER, subject="private-candidate")
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome")
         context = browser.new_context(ignore_https_errors=True)
@@ -328,8 +332,17 @@ def test_browser_login(preview_origin, identity_store):
             page.reload()
             expect(page.get_by_text("Pending approvals")).to_be_visible()
             expect(page.get_by_text("Active agents")).to_have_count(int(role == "ADMIN"))
+            expect(page.get_by_text(request_id, exact=True)).to_have_count(int(role == "ADMIN"))
+            expect(page.get_by_text("Pending reviewer requests")).to_have_count(int(role == "ADMIN"))
+            summary = page.request.get(preview_origin + "/auth/session").json()
+            assert ("reviewer_requests" in summary) == (role == "ADMIN")
+            assert "private-candidate" not in str(summary)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             if scenario == "logout":
+                page.set_viewport_size({"width": 375, "height": 820})
+                expect(page.get_by_text(request_id, exact=True)).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                page.set_viewport_size({"width": width, "height": 820})
                 peer = page.context.new_page()
                 peer.goto(preview_origin + "/sign-in")
                 expect(peer.get_by_text("Active agents")).to_be_visible()

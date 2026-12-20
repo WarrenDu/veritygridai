@@ -150,7 +150,9 @@ The read-only preflight trusts local configuration and the selected CA bundle. N
 
 ## Reviewer onboarding under review
 
-Trusted operators must independently verify the exact provider issuer and subject. The staging command cannot establish ownership of a provider identity. Protect the pending table and backups as identity data. The audit record contains the request ID and system actor for staging, then the verified admin actor and local ID for approval. Keep a host log of the responsible operator. Pending requests have no automatic expiry and persist until a decision or downgrade. Review stale requests before any rollout.
+Trusted operators must independently verify the exact provider issuer and subject. The staging command cannot establish ownership of a provider identity. Protect the pending table and backups as identity data. New staging and cleanup audit events record the request ID and effective Unix UID or Windows login name. Shared accounts, elevated processes and containers can obscure the individual operator. Retain independent host logs and restrict access to the audit trail. Decisions record the verified administrator actor. The private admin preview returns only request IDs and deadlines. The request ID is neither authorization nor proof of the candidate's identity.
+
+Expired requests cannot be approved or rejected after the 24-hour window. Their identity data and reservation remain until an explicit cleanup. Run cleanup per organization under a trusted host account. Verify that all workers enforce the same deadline before rollout. A stale preview, an older worker or a host clock error can mislead administrators.
 
 The internal service accepts an administrator session and mutation proof. The integration must supply the trusted origin from deployment configuration. It never accepts a caller-selected grant role. All decisions recheck the active administrator membership under the write lock. Approval, rejection and scoped disablement fail atomically with audit writes. There is no public enrollment or management endpoint.
 

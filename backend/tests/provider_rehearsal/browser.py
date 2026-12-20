@@ -58,14 +58,24 @@ def main():
             "--ignore-certificate-errors-spki-list=" + sys.argv[1],
         ])
         admin = start(browser, "alpha", "ADMIN")
-        complete(admin, password)
+        with admin.expect_response(ORIGIN + "/auth/session") as admin_status:
+            complete(admin, password)
         expect(admin.get_by_text("Active agents")).to_be_visible()
+        queue = admin.get_by_role("region", name="Pending reviewer requests")
+        expect(queue.get_by_role("listitem")).to_have_count(1)
+        expect(queue.locator("time")).to_have_count(1)
+        assert len(admin_status.value.json()["reviewer_requests"]["items"]) == 1
+        assert "synthetic-reviewer" not in admin_status.value.text()
         check_cookies(admin)
         assert "__Host-vg-session" not in admin.evaluate("document.cookie")
         reviewer = start(browser, "beta", "REVIEWER")
-        complete(reviewer, password)
+        with reviewer.expect_response(ORIGIN + "/auth/session") as reviewer_status:
+            complete(reviewer, password)
         expect(reviewer.get_by_text("Pending approvals")).to_be_visible()
         expect(reviewer.get_by_text("Active agents")).to_have_count(0)
+        expect(reviewer.get_by_role("region", name="Pending reviewer requests")).to_have_count(0)
+        assert reviewer_status.value.json()["role"] == "REVIEWER"
+        assert "reviewer_requests" not in reviewer_status.value.json()
         pending = start(browser, "alpha", "ADMIN")
         print("READY", flush=True)
         if sys.stdin.readline().strip() != "RECOVERED":

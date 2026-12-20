@@ -118,6 +118,19 @@ export default function SignIn() {
         <p>{state.role === "ADMIN" ? "Administrator" : "Reviewer"} - Read-only preview</p>
         <p>Pending approvals <strong>{state.pending}</strong></p>
         {state.role === "ADMIN" && <p>Active agents <strong>{state.agents}</strong></p>}
+        {state.role === "ADMIN" && state.reviewer_requests && (
+          <section className="reviewer-queue" aria-label="Pending reviewer requests">
+            <h3>Pending reviewer requests</h3>
+            {state.reviewer_requests.items.length === 0 ? <p>No pending requests.</p> :
+              <ol>{state.reviewer_requests.items.map(item => (
+                <li key={item.request_id}>
+                  <code>{item.request_id}</code>
+                  <p>Expires <time dateTime={item.expires_at}>{new Date(item.expires_at).toLocaleString()}</time></p>
+                </li>
+              ))}</ol>}
+            {state.reviewer_requests.has_more && <p>Showing the five earliest deadlines.</p>}
+          </section>
+        )}
         <button onClick={refresh}>Refresh</button>
         <button className="primary" onClick={logout}>Sign out</button>
       </section> :

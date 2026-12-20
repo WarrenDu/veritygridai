@@ -1,8 +1,9 @@
 """Trusted-host staging and internal session-authorized reviewer administration."""
 import argparse
+from datetime import timedelta, timezone
+import os
 from getpass import GetPassWarning, getpass
 import warnings
-from os import getenv
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
@@ -12,8 +13,61 @@ from sqlalchemy.orm import Session
 from .audit import append_audit
 from .db import SessionLocal, write_transaction
 from .identities import validate_identity
-from .models import OperatorSession, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
+from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
 from .sessions import MutationProof, authorized_session, invalidate_pending_logins
+
+
+REVIEW_WINDOW = timedelta(hours=24)
+QUEUE_LIMIT = 5
+CLEANUP_LIMIT = 100
+
+
+def _host_actor():
+    # Use the effective OS identity, never a caller-controlled login environment variable.
+    if os.name == "nt":
+        name = os.getlogin()
+        if not name.strip() or not name.isprintable():
+            raise ValueError("Unable to identify host operator")
+        return "host:windows:" + name
+    return f"host:uid:{os.geteuid()}"
+
+
+def _eligible(now):
+    return (PendingReviewer.created_at > now - REVIEW_WINDOW, PendingReviewer.created_at <= now)
+
+
+def pending_summary(db: Session, organization_id: str) -> dict:
+    """Projection for an already authorized admin in the current session transaction."""
+    rows = db.execute(select(PendingReviewer.id, PendingReviewer.created_at).where(
+        PendingReviewer.organization_id == organization_id, *_eligible(utcnow()),
+    ).order_by(PendingReviewer.created_at, PendingReviewer.id).limit(QUEUE_LIMIT + 1)).all()
+    items = []
+    for request_id, created in rows[:QUEUE_LIMIT]:
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        items.append({"request_id": request_id, "expires_at": (created + REVIEW_WINDOW).isoformat()})
+    return {"items": items, "has_more": len(rows) > QUEUE_LIMIT}
+
+
+def expire(db: Session, *, organization_id: str, apply: bool) -> int:
+    """Trusted host only. Remove at most one tenant's batch with atomic audit writes."""
+    if type(apply) is not bool:
+        raise ValueError("Explicit cleanup mode required")
+    with write_transaction(db):
+        if db.get(Organization, organization_id) is None:
+            raise ValueError("Unknown organization")
+        rows = db.scalars(select(PendingReviewer).where(
+            PendingReviewer.organization_id == organization_id,
+            PendingReviewer.created_at <= utcnow() - REVIEW_WINDOW,
+        ).order_by(PendingReviewer.created_at, PendingReviewer.id).limit(CLEANUP_LIMIT)).all()
+        if apply:
+            actor = _host_actor()
+            for row in rows:
+                db.delete(row)
+                append_audit(db, organization_id, {
+                    "event": "reviewer_expired", "request_id": row.id,
+                }, operator_id=actor)
+        return len(rows)
 
 
 def _existing(db, issuer, subject):
@@ -38,12 +92,12 @@ def stage(db: Session, *, organization_id: str, issuer: str, subject: str) -> st
         ))
         if not admin or pending or _existing(db, issuer, subject):
             raise ValueError("Cannot stage this reviewer.")
-        request = PendingReviewer(organization_id=organization_id, issuer=issuer, subject=subject)
+        request = PendingReviewer(organization_id=organization_id, issuer=issuer, subject=subject, created_at=utcnow())
         db.add(request)
         db.flush()
         append_audit(db, organization_id, {
             "event": "reviewer_staged", "request_id": request.id,
-        }, operator_id="system:reviewer-staging")
+        }, operator_id=_host_actor())
         return request.id
 
 
@@ -55,7 +109,7 @@ def decide(db: Session, *, token: str, proof: MutationProof, organization_id: st
     with authorized_session(db, token=token, proof=proof, organization_id=organization_id,
                             role="ADMIN", method="POST") as actor:
         request = db.scalar(select(PendingReviewer).where(
-            PendingReviewer.id == request_id, PendingReviewer.organization_id == organization_id,
+            PendingReviewer.id == request_id, PendingReviewer.organization_id == organization_id, *_eligible(utcnow()),
         ).execution_options(populate_existing=True))
         if request is None:
             raise HTTPException(404, "Reviewer request unavailable")
@@ -98,18 +152,27 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--organization", required=True)
     parser.add_argument("--confirm-organization", required=True)
-    parser.add_argument("--issuer", required=True)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--issuer", help="Stage a new reviewer for this issuer")
+    modes.add_argument("--preview-expired", action="store_true", help="Count one batch without deleting")
+    modes.add_argument("--expire", action="store_true", help="Delete one batch of expired requests")
     args = parser.parse_args(argv)
-    if not getenv("VERITYGRID_DATABASE_URL") or not args.organization or args.organization != args.confirm_organization:
+    if not os.getenv("VERITYGRID_DATABASE_URL") or not args.organization or args.organization != args.confirm_organization:
         parser.error("Set an explicit database URL and confirm the target organization.")
     try:
+        if args.preview_expired or args.expire:
+            with SessionLocal() as db:
+                count = expire(db, organization_id=args.organization, apply=args.expire)
+            action = "Removed" if args.expire else "Preview only. Eligible"
+            print(f"{action} = {count}. Batch limit = {CLEANUP_LIMIT}.")
+            return
         with warnings.catch_warnings():
             warnings.simplefilter("error", GetPassWarning)
             subject = getpass("Verified provider subject (hidden): ")
         with SessionLocal() as db:
             request_id = stage(db, organization_id=args.organization, issuer=args.issuer, subject=subject)
     except (EOFError, GetPassWarning, OSError, ValueError, SQLAlchemyError):
-        raise SystemExit("Staging failed. Check the target, active admin, identity and migrations.") from None
+        raise SystemExit("Reviewer operation failed. Check the target, administrator, host account and migrations.") from None
     print(f"Reviewer request {request_id} staged. No access granted.")
 
 
