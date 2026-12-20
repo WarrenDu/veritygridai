@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .models import Agent, ApprovalRequest, utcnow
 from .oidc import LOGIN_TTL, LoginFlow
 from .rate_limit import LoginRateLimiter
-from .reviewers import decide, pending_summary
+from .reviewers import decide, disable, pending_summary
 from .sessions import ABSOLUTE, MutationProof, revoke_or_switch, session_scope
 
 FLOW = "__Host-vg-flow"
@@ -138,13 +138,13 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
             raise HTTPException(403, "Invalid mutation proof", headers=HEADERS)
         return MutationProof(proofs[0], request.headers["origin"], origin)
 
-    async def decision_input(request: Request):
+    async def reviewer_input(request: Request, *, disabling: bool):
         try:
             proof = mutation_proof(request)
         except HTTPException as exc:
             exc.headers = HEADERS
             raise
-        check_quota(request, "reviewer-decision")
+        check_quota(request, "reviewer-disable" if disabling else "reviewer-decision")
         if request.query_params or request.headers.getlist("content-type") != ["application/json"]:
             raise HTTPException(400, "Expected a JSON decision", headers=HEADERS)
         body = bytearray()
@@ -163,29 +163,49 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
             data = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
             if not isinstance(data, dict) or not all(isinstance(v, str) and v.isprintable() and v for v in data.values()):
                 raise ValueError
-            fields = {"organization", "request_id", "decision"}
-            if data["decision"] == "approve":
+            target = "user_id" if disabling else "request_id"
+            fields = {"organization", target, "decision"}
+            if disabling:
+                if data["decision"] != "disable":
+                    raise ValueError
+            elif data["decision"] == "approve":
                 fields.add("subject")
                 if len(data["subject"]) > 255:
                     raise ValueError
             elif data["decision"] != "reject":
                 raise ValueError
             if (set(data) != fields or len(data["organization"]) > 36
-                    or str(UUID(data["request_id"])) != data["request_id"]):
+                    or str(UUID(data[target])) != data[target]):
                 raise ValueError
         except (ValueError, KeyError, RecursionError):
             raise HTTPException(400, "Invalid reviewer decision", headers=HEADERS) from None
         return proof, data
 
+    async def decision_input(request: Request):
+        return await reviewer_input(request, disabling=False)
+
+    async def disable_input(request: Request):
+        return await reviewer_input(request, disabling=True)
+
     @router.post("/reviewers/decision")
     def reviewer_decision(request: Request, inputs=Depends(decision_input)):
+        return apply_review(request, inputs)
+
+    @router.post("/reviewers/disable")
+    def disable_reviewer(request: Request, inputs=Depends(disable_input)):
+        return apply_review(request, inputs)
+
+    def apply_review(request, inputs):
         proof, data = inputs
-        approve = data["decision"] == "approve"
+        auth = dict(token=request.cookies.get(SESSION, ""), proof=proof, organization_id=data["organization"])
         try:
             with session_factory() as db:
-                decide(db, token=request.cookies.get(SESSION, ""), proof=proof,
-                       organization_id=data["organization"], request_id=data["request_id"], approve=approve,
-                       verified_identity=(login.provider.issuer, data["subject"]) if approve else None)
+                if data["decision"] == "disable":
+                    disable(db, **auth, user_id=data["user_id"])
+                else:
+                    approve = data["decision"] == "approve"
+                    decide(db, **auth, request_id=data["request_id"], approve=approve,
+                           verified_identity=(login.provider.issuer, data["subject"]) if approve else None)
         except HTTPException as exc:
             exc.headers = HEADERS
             raise

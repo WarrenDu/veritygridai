@@ -646,7 +646,15 @@ Staging grants no access. Retain the request ID for an independent review. The i
 
 In the private sign-in preview, match the organization and request ID against a trusted record. Independently verify the candidate with the configured identity provider. Choose **Approve**, enter the exact provider subject and confirm. Never enter a password, token or email alias in this field. A successful approval creates reviewer access and requires a fresh login. **Reject** requires confirmation and consumes the request without granting access. If the result is uncertain, refresh and check the audit trail before retrying. A missing request alone does not prove approval.
 
-The normal application exposes no browser decision route. Reviewer disablement remains internal. Use only an isolated review database while validating this workflow. Run `python -m pytest -q tests/test_reviewers.py` to exercise the complete lifecycle with temporary identities.
+### Disable a reviewer in the private preview
+
+1. Verify the organization and the original request against the trusted audit trail. Copy the local `user_id` from the corresponding `reviewer_approved` event. The request ID and provider subject identify different things.
+2. In **Disable reviewer**, enter that user ID and select **Review disablement**. Check the full ID and organization again before choosing **Confirm disablement**. Cancel to leave access unchanged.
+3. Check for a `reviewer_disabled` audit event with the expected actor, user ID and revoked session count. If the response is lost, check the audit trail before taking further action.
+
+Disablement immediately blocks those VerityGrid sessions on the server and prevents new reviewer sign-ins for that organization. An open tab can still show an old summary until it rechecks the session. Other organizations and the external identity provider account are unaffected. The dashboard has no reactivation control.
+
+The normal application exposes no browser management routes. Use only an isolated review database while validating this workflow. Run `python -m pytest -q tests/test_reviewers.py tests/test_oidc.py` for the service and browser adapter tests.
 
 ### Expired reviewer requests
 

@@ -160,6 +160,8 @@ An administrator must obtain the provider subject independently. An exact match 
 
 The service enforces a fixed reviewer grant. All decisions recheck the active administrator membership under the write lock. Approval, rejection and scoped disablement fail atomically with audit writes. There is no public enrollment or management endpoint.
 
+The private disablement form accepts an exact user ID from the trusted approval record without listing members or disclosing provider subjects. An identifier is not an authorization credential. The server rejects attempts to disable administrators and returns the same unavailable response for absent, disabled and out-of-scope targets within the authorized organization. A mistaken but valid reviewer ID can still revoke the wrong person's access. Verify the grant record and organization before confirming. A compromised administrator can deny access to reviewers in their own organization. Monitor disablement events, restrict audit access and keep request bodies out of logs. Revocation takes effect on subsequent server authorization checks and cannot erase data already rendered in a browser.
+
 ## Limitations
 
 Hash chaining detects application-level tampering. Verification against a trusted checkpoint detects database rewrites and truncation through the signed sequence. The signing key, trusted public key, and latest checkpoint must remain outside the database administrator's control. Changes made before a checkpoint is signed or after its signed sequence can escape that checkpoint's coverage. Retaining the latest trusted checkpoint is necessary to detect rollback past it.

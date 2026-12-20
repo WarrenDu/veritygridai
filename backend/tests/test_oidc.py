@@ -246,6 +246,60 @@ def test_private_reviewer_decisions(identity_store, flow):
         assert "private-candidate" not in str(db.scalars(select(AuditRecord.payload)).all())
 
 
+def test_private_disable_is_scoped_and_single_use(identity_store, flow):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.models import AuditRecord, OrganizationMembership, UserIdentity
+    from app.oidc_browser import CSRF, SESSION, browser_router
+    from app.reviewers import decide, stage
+
+    login, args, _, _ = flow
+    with identity_store() as db:
+        admin = login.finish(db, **args)
+        staged = stage(db, organization_id="a", issuer=ISSUER, subject="candidate")
+        uid = decide(db, token=admin.token, proof=sessions.MutationProof(admin.csrf, ORIGIN, ORIGIN),
+                     organization_id="a", request_id=staged, approve=True, verified_identity=(ISSUER, "candidate"))
+    with identity_store.begin() as db:
+        owner = db.scalar(select(UserIdentity.id).where(UserIdentity.subject == "human"))
+        db.add(OrganizationMembership(organization_id="b", user_id=uid, role="REVIEWER"))
+    with identity_store() as db:
+        first, second, other = [
+            sessions.issue_after_verification(db, generation=generation, organization_id=org, role="REVIEWER",
+                                              issuer=ISSUER, subject="candidate")
+            for org, generation in [("a", 1), ("a", 1), ("b", 0)]
+        ]
+    isolated = FastAPI()
+    isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60)))
+    path = "/auth/reviewers/disable"
+    headers = {"origin": ORIGIN, "x-csrf-token": admin.csrf}
+    payload = dict(organization="a", user_id=uid, decision="disable")
+    with TestClient(isolated, base_url=ORIGIN) as browser:
+        browser.cookies.update({SESSION: first.token, CSRF: first.csrf})
+        assert browser.post(path, headers={**headers, "x-csrf-token": first.csrf}, json=payload).status_code == 403
+        browser.cookies.update({SESSION: admin.token, CSRF: admin.csrf})
+        assert browser.post(path, headers={"origin": ORIGIN}, json=payload).status_code == 403
+        assert browser.post(path, headers={**headers, "origin": ISSUER}, json=payload).status_code == 403
+        assert browser.post("/auth/reviewers/decision", headers=headers, json=payload).status_code == 400
+        for changes, code in [
+            ({"organization": "b"}, 403), ({"user_id": owner}, 404), ({"decision": "reject"}, 400),
+            ({"user_id": "invalid"}, 400), ({"role": "ADMIN"}, 400), ({"request_id": staged}, 400),
+        ]:
+            result = browser.post(path, headers=headers, json={**payload, **changes})
+            assert result.status_code == code and result.headers["cache-control"] == "no-store"
+            assert uid not in result.text
+        response = browser.post(path, headers=headers, json=payload)
+        assert response.status_code == 204 and not response.content
+        assert browser.post(path, headers=headers, json=payload).status_code == 404
+        for secret, active in [(first, False), (second, False), (other, True), (admin, True)]:
+            browser.cookies.update({SESSION: secret.token, CSRF: secret.csrf})
+            assert browser.get("/auth/session").json()["authenticated"] is active
+    with identity_store() as db:
+        events = db.scalars(select(AuditRecord.payload)).all()
+        assert [e for e in events if e["event"] == "reviewer_disabled"] == [
+            dict(event="reviewer_disabled", user_id=uid, operator_id="user:" + owner, revoked_count=2)
+        ]
+
+
 def test_untrusted_signer_cannot_issue_session(identity_store, flow):
 
     login, args, _, _ = flow
@@ -396,6 +450,7 @@ def test_browser_login(preview_origin, identity_store):
             assert ("reviewer_requests" in summary) == (role == "ADMIN")
             assert "private-candidate" not in str(summary)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            expect(page.get_by_label("Reviewer user ID")).to_have_count(int(role == "ADMIN"))
             if scenario == "logout":
                 page.set_viewport_size({"width": 375, "height": 820})
                 expect(page.get_by_text(request_id, exact=True)).to_be_visible()
@@ -411,6 +466,16 @@ def test_browser_login(preview_origin, identity_store):
                 page.get_by_text("Confirm approval").click()
                 expect(page.get_by_text("Reviewer access granted.")).to_be_visible()
                 expect(page.get_by_text("No pending requests.")).to_be_visible()
+                from app.models import UserIdentity
+                with identity_store() as db:
+                    uid = db.scalar(select(UserIdentity.id).where(UserIdentity.subject == "private-candidate"))
+                for action in ("Cancel", "Confirm disablement"):
+                    page.get_by_label("Reviewer user ID").fill(uid)
+                    page.get_by_text("Review disablement", exact=True).click()
+                    expect(page.get_by_text(uid, exact=True)).to_be_visible()
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    page.get_by_text(action, exact=True).click()
+                expect(page.get_by_text("Reviewer disabled.", exact=False)).to_be_visible()
                 with identity_store() as db:
                     stage(db, organization_id="a", issuer=ISSUER, subject="second-candidate")
                 page.get_by_text("Refresh", exact=True).click()
