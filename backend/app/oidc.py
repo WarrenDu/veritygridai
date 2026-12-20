@@ -18,6 +18,32 @@ from .sessions import SessionSecrets, issue_after_verification, login_generation
 LOGIN_TTL = 300
 
 
+def validate_endpoint(value: str) -> None:
+    if not isinstance(value, str) or not value.isascii():
+        raise ValueError("Expected an ASCII HTTPS provider URL")
+    url = urlsplit(value)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.port == 0 or url.netloc.endswith(":") or "%" in url.netloc
+            or "#" in value or "?" in value or chr(92) in value or not value.isprintable()
+            or any(c.isspace() for c in value)):
+        raise ValueError("Expected a fixed HTTPS provider URL")
+
+
+def pin_keys(public_keys: KeySet) -> KeySet:
+    # Pin a snapshot so changes to the supplied JWKS cannot silently expand trust.
+    if not isinstance(public_keys, KeySet) or not public_keys:
+        raise ValueError("Expected trusted provider signing keys")
+    pinned = {}
+    for key in public_keys:
+        if (not isinstance(key, RSAKey) or key.is_private or key.public_key.key_size < 2048
+                or not isinstance(key.kid, str) or not key.kid.strip() or key.kid in pinned
+                or key.get("alg", "RS256") != "RS256" or key.get("use", "sig") != "sig"
+                or key.get("key_ops", ["verify"]) != ["verify"]):
+            raise ValueError("Expected unique public RS256 verification keys")
+        pinned[key.kid] = RSAKey.import_key(key.as_dict(private=False))
+    return KeySet(list(pinned.values()))
+
+
 @dataclass(frozen=True, repr=False)
 class Provider:
     issuer: str
@@ -31,31 +57,13 @@ class Provider:
 
     def __post_init__(self):
         for value in (self.issuer, self.authorization_endpoint, self.token_endpoint, self.origin):
-            if not isinstance(value, str) or not value.isascii():
-                raise ValueError("Expected an ASCII HTTPS provider URL")
-            url = urlsplit(value)
-            if (url.scheme != "https" or not url.hostname or url.username is not None
-                    or url.port == 0 or url.netloc.endswith(":") or "%" in url.netloc
-                    or "#" in value or "?" in value or chr(92) in value or not value.isprintable()
-                    or any(c.isspace() for c in value)):
-                raise ValueError("Expected a fixed HTTPS provider URL")
+            validate_endpoint(value)
         if (self.origin != "https://" + urlsplit(self.origin).netloc
                 or any(not isinstance(v, str) or not v.strip() or not v.isprintable()
                        for v in (self.client_id, self.client_secret))):
             raise ValueError("Invalid client configuration")
 
-        # Pin a snapshot so changes to the supplied JWKS cannot silently expand trust.
-        if not isinstance(self.public_keys, KeySet) or not self.public_keys:
-            raise ValueError("Expected trusted provider signing keys")
-        pinned = {}
-        for key in self.public_keys:
-            if (not isinstance(key, RSAKey) or key.is_private or key.public_key.key_size < 2048
-                    or not isinstance(key.kid, str) or not key.kid.strip() or key.kid in pinned
-                    or key.get("alg", "RS256") != "RS256" or key.get("use", "sig") != "sig"
-                    or key.get("key_ops", ["verify"]) != ["verify"]):
-                raise ValueError("Expected unique public RS256 verification keys")
-            pinned[key.kid] = RSAKey.import_key(key.as_dict(private=False))
-        object.__setattr__(self, "_verification_keys", KeySet(list(pinned.values())))
+        object.__setattr__(self, "_verification_keys", pin_keys(self.public_keys))
 
     def verify_signature(self, token):
         signed = jwt.decode(token, self._verification_keys, algorithms=["RS256"])

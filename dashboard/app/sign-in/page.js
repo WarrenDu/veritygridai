@@ -13,8 +13,12 @@ export default function SignIn() {
   const [org, setOrg] = useState("");
   const [role, setRole] = useState("REVIEWER");
   const request = useRef(null);
+  const channel = useRef(null);
+  const signingOut = useRef(false);
 
   async function refresh() {
+    if (signingOut.current) return;
+    const started = performance.now();
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -27,6 +31,18 @@ export default function SignIn() {
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (typeof data.authenticated !== "boolean") throw new Error();
+      if (data.authenticated) {
+        if (!Number.isSafeInteger(data.expires_in_ms) || data.expires_in_ms <= 0) throw new Error();
+        data.deadline = started + data.expires_in_ms;
+        if (data.deadline <= performance.now()) {
+          // A slow response can arrive after our conservative deadline. Keep the
+          // workspace hidden until the server can confirm expiry and clear cookies.
+          window.setTimeout(() => {
+            if (!controller.signal.aborted) refresh();
+          }, Math.min(data.expires_in_ms, 1000));
+          return;
+        }
+      }
       if (!controller.signal.aborted) setState(data);
     } catch {
       if (!controller.signal.aborted) setState({ unavailable: true });
@@ -37,15 +53,32 @@ export default function SignIn() {
     refresh();
     const restore = event => { if (event.persisted) refresh(); };
     window.addEventListener("pageshow", restore);
+    if ("BroadcastChannel" in window) {
+      channel.current = new BroadcastChannel("vg-browser-session");
+      channel.current.onmessage = () => refresh();
+    }
 
     return () => {
       request.current?.abort();
       window.removeEventListener("pageshow", restore);
-
+      channel.current?.close();
+      channel.current = null;
     };
   }, []);
 
+  useEffect(() => {
+    if (!state?.authenticated) return;
+    const timeout = window.setTimeout(refresh, Math.max(0, state.deadline - performance.now()));
+    const recheck = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      window.clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", recheck);
+    };
+  }, [state]);
+
   async function logout() {
+    signingOut.current = true;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -55,12 +88,16 @@ export default function SignIn() {
         method: "POST", signal: controller.signal, headers: { "X-CSRF-Token": csrf() || "" }, redirect: "error", cache: "no-store",
       });
       if (response.status !== 204) throw new Error();
+      if (controller.signal.aborted) return;
       setState({ authenticated: false });
       setMessage("Signed out.");
+      channel.current?.postMessage("signed-out");
     } catch {
       if (controller.signal.aborted) return;
       setState({ unavailable: true });
       setMessage("Sign-out could not be confirmed. Check your session and retry.");
+    } finally {
+      signingOut.current = false;
     }
   }
 

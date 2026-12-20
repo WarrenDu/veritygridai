@@ -133,6 +133,10 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
         path = "/auth/login?organization=a&role=ADMIN"
         assert browser.post(path).status_code == 403
         assert browser.post(path, headers={"origin": ORIGIN, "authorization": "Bearer test"}).status_code == 400
+        for suffix in ("&role=REVIEWER", "&organization=b"):
+            assert browser.post(path + suffix, headers={"origin": ORIGIN}).status_code == 400
+        assert browser.get("/auth/session", headers={"host": "other.example"}).status_code == 403
+        assert browser.get("http://dashboard.example/auth/session").status_code == 403
         redirect = browser.post(path, headers={"origin": ORIGIN})
         assert redirect.status_code == 303
         state = parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
@@ -153,8 +157,10 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
                                        policy_version="1", status=status, expires_at=utcnow() + timedelta(minutes=minutes)))
         summary = browser.get("/auth/session?organization=b&role=REVIEWER")
         assert summary.headers["cache-control"] == "no-store"
-        assert summary.json() == {"authenticated": True, "organization": "a", "role": "ADMIN",
-                                  "pending": 1, "agents": 1}
+        payload = summary.json()
+        assert 0 < payload.pop("expires_in_ms") <= sessions.IDLE.total_seconds() * 1000
+        assert payload == {"authenticated": True, "organization": "a", "role": "ADMIN",
+                           "pending": 1, "agents": 1}
         with identity_store() as db:
             assert db.scalar(select(OperatorSession.idle_until)) == idle
         assert browser.get("/auth/session", headers={"authorization": "Bearer other"}).status_code == 400
@@ -163,6 +169,16 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
         assert all(flag in cookie for flag in ["HttpOnly", "Secure", "SameSite=lax", "Path=/"])
         assert "Domain=" not in cookie
         token = browser.cookies[SESSION]
+        csrf = browser.cookies[CSRF]
+        for key, value in ((SESSION, token), (CSRF, csrf)):
+            for bad in [f"{key}=other; {key}={value}", f"{key}={value}; {key}=other"]:
+                assert browser.get("/auth/session", headers={"cookie": bad}).status_code == 400
+        for headers in [
+            [("origin", ORIGIN), ("x-csrf-token", csrf), ("x-csrf-token", "other")],
+            [("origin", ORIGIN), ("x-csrf-token", csrf), ("cookie", f"{SESSION}={token}; {CSRF}=other")],
+        ]:
+            assert browser.post("/auth/logout", headers=headers).status_code == 403
+        assert browser.get("/auth/session").json()["authenticated"] is True
         assert browser.post("/auth/logout", headers={"origin": ORIGIN}).status_code in (401, 403)
         assert browser.post("/auth/logout", headers={
             "origin": ORIGIN, "x-csrf-token": browser.cookies[CSRF],
@@ -282,6 +298,9 @@ def preview_origin(flow, identity_store, tmp_path):
 
 @pytest.mark.skipif(not getenv("VERITYGRID_BROWSER_DASHBOARD_PORT"), reason="requires local Next.js and Chrome")
 def test_browser_login(preview_origin, identity_store):
+    from datetime import timedelta
+    from time import sleep
+    from app.models import utcnow
     from playwright.sync_api import expect, sync_playwright
     from app.models import OrganizationMembership
     from app.oidc_browser import SESSION, CSRF
@@ -292,10 +311,13 @@ def test_browser_login(preview_origin, identity_store):
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome")
-        page = browser.new_page(ignore_https_errors=True)
+        context = browser.new_context(ignore_https_errors=True)
+        page = context.new_page()
         page.set_default_timeout(10000)
         page.goto(preview_origin + "/sign-in")
-        for width, org, role in [(1440, "a", "ADMIN"), (375, "b", "REVIEWER")]:
+        cases = [(1440, "a", "ADMIN", "logout"), (375, "b", "REVIEWER", "expiry"),
+                 (375, "b", "REVIEWER", "disabled")]
+        for width, org, role, scenario in cases:
             page.set_viewport_size({"width": width, "height": 820})
             page.get_by_label("Organization ID").fill(org)
             page.get_by_label("Role").select_option(role)
@@ -307,20 +329,53 @@ def test_browser_login(preview_origin, identity_store):
             expect(page.get_by_text("Pending approvals")).to_be_visible()
             expect(page.get_by_text("Active agents")).to_have_count(int(role == "ADMIN"))
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            if role == "ADMIN":
+            if scenario == "logout":
+                peer = page.context.new_page()
+                peer.goto(preview_origin + "/sign-in")
+                expect(peer.get_by_text("Active agents")).to_be_visible()
+                page.route("**/auth/logout", lambda route: route.fulfill(status=503), times=1)
+                page.get_by_text("Sign out", exact=True).click()
+                expect(page.get_by_text("Sign-out could not be confirmed.", exact=False)).to_be_visible()
+                expect(page.get_by_text("Active agents")).to_have_count(0)
+                expect(peer.get_by_text("Active agents")).to_be_visible()
+                page.get_by_text("Check session", exact=True).click()
                 page.get_by_text("Sign out", exact=True).click()
                 expect(page.get_by_text("Signed out.")).to_be_visible()
+                expect(peer.get_by_label("Organization ID")).to_be_visible()
+                expect(peer.get_by_text("Active agents")).to_have_count(0)
+                peer.close()
+            elif scenario == "expiry":
+                with identity_store.begin() as db:
+                    row = db.scalars(select(OperatorSession).where(
+                        OperatorSession.organization_id == org, OperatorSession.revoked_at.is_(None),
+                    )).one()
+                    row.idle_until = utcnow() + timedelta(seconds=2)
+                with page.expect_response(preview_origin + "/auth/session"):
+                    page.get_by_text("Refresh", exact=True).click()
+                expect(page.get_by_text("Pending approvals")).to_be_visible()
+                # Simulate an in-flight response crossing the deadline. The UI must
+                # still wait for an authoritative cookie-clearing response.
+                def delayed_summary(route):
+                    sleep(0.05)
+                    route.fulfill(json={"authenticated": True, "organization": org, "role": role,
+                                        "pending": 999, "expires_in_ms": 1})
+
+                page.route("**/auth/session", delayed_summary, times=1)
+                # No navigation or interaction should be necessary at the server deadline.
+                expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible(timeout=8000)
+                expect(page.get_by_text("Pending approvals")).to_have_count(0)
             else:
                 with identity_store() as db:
                     identities.set_account_active(db, user_id=user, active=False)
                 page.get_by_text("Refresh", exact=True).click()
                 expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
             assert not {SESSION, CSRF}.intersection(c["name"] for c in page.context.cookies())
-        # Both successful redirects consumed callback quota on this loopback peer.
-        for index in range(9):
+        # Each successful redirect consumed callback quota on this loopback peer.
+        available = 10 - len(cases)
+        for index in range(available + 1):
             result = page.request.get(preview_origin + "/auth/callback",
                                       headers={"X-Forwarded-For": f"192.0.2.{index + 1}"})
-            assert result.status == (400 if index < 8 else 429)
+            assert result.status == (400 if index < available else 429)
             assert result.headers["referrer-policy"] == "no-referrer"
             assert result.headers["cache-control"] == "no-store"
         browser.close()
@@ -421,4 +476,4 @@ def test_recovery_blocks_inflight_callback_and_permits_fresh_login(identity_stor
         secret = login.finish(db, browser=binding, state=parse_qs(urlsplit(url).query)["state"][0],
                               code="fixture-code")
         with sessions.session_scope(db, secret.token) as scope:
-            assert scope == ("a", "ADMIN")
+            assert scope[:2] == ("a", "ADMIN")

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta, timezone
 from hashlib import sha256
 from hmac import compare_digest
+from math import ceil
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
@@ -104,7 +105,13 @@ def session_scope(db: Session, token: str):
     with write_transaction(db):
         row = _resolve(db, token, utcnow())
         require_membership(db, user_id=row.user_id, organization_id=row.organization_id, role=row.role)
-        yield row.organization_id, row.role
+        idle = row.idle_until
+        if idle.tzinfo is None:
+            idle = idle.replace(tzinfo=timezone.utc)
+        remaining = ceil((min(idle, _expiry(row)) - utcnow()).total_seconds() * 1000)
+        if remaining <= 0:
+            raise HTTPException(401, "Inactive session")
+        yield row.organization_id, row.role, remaining
 
 
 @contextmanager

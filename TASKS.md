@@ -71,9 +71,9 @@
 - [x] Monitor unresolved demo holds and signed events with bounded lookup batches, persistent retry delays, and age-based operator review.
 - [x] Run the provider check against a dedicated Stripe sandbox and record the outcome.
   - Passed on 2026-12-19 at 00:04:21 UTC. Two identical one-cent refund submissions on a $1.00 test Visa payment returned the same refund ID. Stripe listed one matching refund and reported $0.01 refunded on the charge. Receipt details remain in the private sandbox record.
-- [ ] Confirm signed failure delivery and lookup after 24 hours in Stripe's sandbox.
+- [x] Confirm signed failure delivery and lookup after 24 hours in Stripe's sandbox.
   - Signed delivery passed on 2026-12-19 at 00:12:27 UTC. The 5126 one-cent refund initially succeeded, then the receiver verified a signed `refund.failed` event. A fresh lookup of the matching Stripe receipt confirmed failure (`PROBE_CONFIRMED`).
-  - Pending separately: verify the original 4242 receipt by read-only lookup on or after 2026-12-20 at 00:04:20 UTC.
+  - The read-only 4242 lookup passed on 2026-12-20 at 17:19:43 UTC. The original one-cent refund matched the saved receipt and creation time more than 24 hours after issuance (`aged_lookup`).
 - [x] Report provider-specific review actions and document escalation for unresolved operations and signed events.
 - [x] Add an optional systemd timer, aggregate demo metrics and Prometheus alerts for missed checks and overdue refunds.
 - [x] Verify local firing and recovery notifications for both refund alerts through node exporter, Prometheus, Alertmanager and a loopback webhook.
@@ -125,5 +125,7 @@
 - [x] 12.2 Exercise real Keycloak authorization codes, role denial, scoped and deployment-wide recovery, audit verification and query suppression over private SSH on the demo VM.
 - [x] 12.2 Verify Nginx forwarding, per-peer quotas, query suppression, browser cookie flags and simulated idle and absolute expiry on the private demo.
 - [x] 12.2 Rehearse signing key overlap, retirement and fresh sign-in with two independent Keycloak signers behind a fixed issuer.
+- [x] 12.2 Add read-only OIDC configuration checks for approved endpoints, advertised capabilities, signing keys, proxy addresses and quota values. Run against both private demo signers.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before mounting the browser router.
+- [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.

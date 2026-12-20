@@ -83,24 +83,28 @@ for port in 18446 18447; do
     curl --retry 40 --retry-all-errors --retry-delay 1 --max-time 4 -fs --cacert "$work/cert.pem" \
         "https://localhost:$port$certs" -o "$work/$port.json"
 done
-curl -fsS --cacert "$work/cert.pem" https://localhost:18443/realms/rehearsal/.well-known/openid-configuration >/dev/null
-echo "Keycloak discovery verified"
+python3 "$fixture/pins.py" "$work"
+tar -C "$work" -cf - overlap.json retired.json | "${vm[@]}" "cd '$remote' && umask 077 && tar xf -"
 env_cmd="cd '$remote' && export VERITYGRID_DATABASE_URL=sqlite:///rehearsal.db PYTHONPATH=. &&"
 ssh -n -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
     -L 127.0.0.1:18445:127.0.0.1:18444 -R 127.0.0.1:18443:127.0.0.1:18443 \
-    -R 127.0.0.1:18447:127.0.0.1:18447 -R 127.0.0.1:16379:127.0.0.1:16379 -R 127.0.0.1:13101:127.0.0.1:13101 "$@" \
+    -R 127.0.0.1:16379:127.0.0.1:16379 -R 127.0.0.1:13101:127.0.0.1:13101 "$@" \
     "$env_cmd umask 077 && venv/bin/alembic upgrade head && exec timeout 300 venv/bin/python tests/provider_rehearsal/serve.py >access.log 2>server.log" &
 tunnel=$!
 for i in {1..60}; do
-    if curl -fs --max-time 3 --cacert "$work/cert.pem" https://127.0.0.1:18445/auth/session >/dev/null 2>&1; then break; fi
+    if curl -fs --max-time 3 --cacert "$work/cert.pem" -H "Host: 127.0.0.1:18444" https://127.0.0.1:18445/auth/session >/dev/null 2>&1; then break; fi
     if ! kill -0 "$tunnel" 2>/dev/null; then
         "${vm[@]}" "cd '$remote' && grep -Eo '^[[:alnum:].]+(Error|Exception):' server.log | tail -3" </dev/null
         exit 1
     fi
     sleep 1
 done
-curl -fsS --cacert "$work/cert.pem" https://127.0.0.1:18445/auth/session >/dev/null
+curl -fsS --cacert "$work/cert.pem" -H "Host: 127.0.0.1:18444" https://127.0.0.1:18445/auth/session >/dev/null
 echo "Isolated HTTPS gateway ready"
+preflight() {
+    "${vm[@]}" "$env_cmd venv/bin/python -m app.oidc_preflight '$1.json' --check-provider --ca-file cert.pem" </dev/null
+}
+preflight overlap
 curl -fs --retry 10 --retry-connrefused --retry-delay 1 --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null
 # One real peer, sixteen different spoofed identities. Leave Chrome's bucket untouched.
 for i in {1..16}; do
@@ -130,13 +134,21 @@ expect_phase AGE
 echo AGED >&"$input"
 expect_phase SWITCH
 select_signer 18447
+preflight overlap
 echo STANDBY >&"$input"
 expect_phase RETIRE
-"${vm[@]}" "cd '$remote' && pid=\$(cat server.pid) && test \"\$(readlink /proc/\$pid/cwd)\" = '$remote' && kill -USR1 \"\$pid\" && timeout 5 sh -c 'until test -f retired; do sleep 0.1; done'" </dev/null
+"${vm[@]}" "cd '$remote' && pid=\$(cat server.pid) && test \"\$(readlink /proc/\$pid/cwd)\" = '$remote' && kill -USR1 \"\$pid\" && timeout 5 sh -c 'until test -f retired.ready; do sleep 0.1; done'" </dev/null
 select_signer 18446
+if preflight retired >"$work/denied.log" 2>&1; then
+    echo "Retired signer unexpectedly accepted" >&2
+    exit 1
+fi
+grep -q "Unapproved provider signing key" "$work/denied.log"
+echo "Retired signer rejected by preflight"
 echo ORIGINAL >&"$input"
 expect_phase RESTORE
 select_signer 18447
+preflight retired
 echo STANDBY >&"$input"
 expect_phase RESET_ALL
 "${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --all-organizations --confirm-revoke all-organizations && venv/bin/python tests/provider_rehearsal/serve.py --verify" </dev/null

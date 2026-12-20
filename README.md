@@ -624,6 +624,10 @@ python -m app.identities --organization example-org --confirm-organization examp
 
 This creates an active identity, its first admin membership and an audit event together. It never creates an organization, sets a password or issues a credential. The command rejects an existing identity or any previous admin membership, including a disabled one. It cannot promote a reviewer, add an existing user to another organization or recover a disabled administrator. No automatic provisioning occurs on startup. Login and account recovery remain outside 12.1.
 
+## OIDC deployment preflight (12.2)
+
+From `backend` with the `oidc` extra installed, run `python -m app.oidc_preflight review.json` to validate an operator-approved configuration offline. Add `--check-provider` to compare discovery metadata and public keys over HTTPS. See the [configuration format and review procedure](IMPLEMENTATION_PLAN.md#oidc-deployment-preflight). Keep credentials out of this file. Neither command enables browser login.
+
 ## Emergency browser session recovery (12.2)
 
 The public gateway keeps browser sign-in disabled. To preview human session recovery on a trusted host, set `VERITYGRID_DATABASE_URL` securely and run `python -m app.session_recovery --organization example-org` from backend. Review the [incident procedure](IMPLEMENTATION_PLAN.md#phase-122---emergency-browser-session-recovery) before applying. Recovery invalidates pending logins and revokes existing browser sessions. It leaves operator tokens and agent credentials unchanged.
