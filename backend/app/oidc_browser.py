@@ -1,4 +1,6 @@
 """Review-only browser adapter. Never mounted by app.main."""
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from redis.exceptions import RedisError
@@ -25,6 +27,18 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
     origin = login.provider.origin
 
     def check_request(request):
+        if request.scope["scheme"] != "https" or request.headers.getlist("host") != [urlsplit(origin).netloc]:
+            raise HTTPException(403, "Unexpected dashboard origin", headers=HEADERS)
+        # Check the wire representation before the framework collapses duplicate cookies.
+        fields = request.headers.getlist("cookie")
+        seen = set()
+        for field in fields:
+            for part in field.split(";"):
+                name = part.partition("=")[0].strip()
+                if name in (SESSION, CSRF, FLOW):
+                    if name in seen or len(fields) != 1:
+                        raise HTTPException(400, "Ambiguous authentication cookies", headers=HEADERS)
+                    seen.add(name)
         if "authorization" in request.headers:
             raise HTTPException(400, "Conflicting authentication")
         if request.method == "POST" and request.headers.getlist("origin") != [origin]:
@@ -46,8 +60,9 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
         if token is None:
             return JSONResponse({"authenticated": False}, headers=HEADERS)
         try:
-            with session_factory() as db, session_scope(db, token) as (org, role):
-                result = {"authenticated": True, "organization": org, "role": role}
+            with session_factory() as db, session_scope(db, token) as (org, role, remaining):
+                result = {"authenticated": True, "organization": org, "role": role,
+                          "expires_in_ms": remaining}
                 result["pending"] = db.scalar(select(func.count()).select_from(ApprovalRequest).where(
                     ApprovalRequest.organization_id == org, ApprovalRequest.status == "PENDING",
                     ApprovalRequest.expires_at > utcnow(),
@@ -69,6 +84,8 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
     def start(request: Request, organization: str, role: str):
         check_request(request)
         check_quota(request, "start")
+        if any(len(request.query_params.getlist(key)) != 1 for key in ("organization", "role")):
+            raise HTTPException(400, "Ambiguous login scope", headers=HEADERS)
         if SESSION in request.cookies:
             raise HTTPException(409, "Sign out first")
         try:
@@ -112,10 +129,12 @@ def browser_router(login: LoginFlow, session_factory, *, limiter: LoginRateLimit
     @router.post("/logout")
     def logout(request: Request):
         check_request(request)
+        proofs = request.headers.getlist("x-csrf-token")
+        if len(proofs) != 1 or proofs[0] != request.cookies.get(CSRF):
+            raise HTTPException(403, "Invalid logout proof", headers=HEADERS)
         with session_factory() as db:
             revoke_or_switch(db, token=request.cookies.get(SESSION, ""),
-                             proof=MutationProof(request.headers.get("x-csrf-token", ""),
-                                                 request.headers["origin"], origin))
+                             proof=MutationProof(proofs[0], request.headers["origin"], origin))
         response = Response(status_code=204, headers=HEADERS)
         for name in (SESSION, CSRF, FLOW):
             _cookie(response, name, "", 0)

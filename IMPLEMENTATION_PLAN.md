@@ -126,6 +126,8 @@ Only the test app mounts the router. Do not mount it in production until the rem
 
 The dashboard at `/sign-in` checks for a same-origin session adapter. Without it, the page offers the existing operator token links. Only the isolated test application mounts the adapter. The read-only view shows unexpired pending approvals for the current organization and active agent totals for administrators. Existing operational pages still require operator tokens.
 
+The session summary includes the remaining lifetime in milliseconds without extending it. The preview hides its summary and asks the server to revalidate at the deadline, when a signed-in tab becomes visible and after a successful logout in another tab. Only a sign-out notification crosses tabs. Browsers without BroadcastChannel still recheck on visibility changes and expiry. A failed logout hides the workspace and provides a session check before retrying. The browser adapter requires the configured HTTPS host, unambiguous scope and cookie values, and one logout proof matching the CSRF cookie and server digest.
+
 Run the built dashboard on loopback port 3000. From `backend` with the test extra, Playwright and Chrome installed, set `VERITYGRID_BROWSER_DASHBOARD_PORT=3000` and run `python -m pytest -q tests/test_oidc.py -k browser_login`. The fixture starts its own HTTPS server with a temporary certificate, redirects between two loopback hostnames and mocks the signed token exchange. Only the test browser ignores certificate errors. The dashboard workflow exercises this path.
 
 ## Phase 12.2 - Provider hardening and recovery rehearsal
@@ -162,7 +164,7 @@ The opt-in rehearsal runs the isolated adapter in a temporary Python environment
 
 ### Repeat the drill
 
-Use a trusted single-user Linux test host with Bash, Docker, OpenSSL, curl, Git, Python 3, Chrome and Playwright. The VM needs Python 3.11 or newer with venv, GNU timeout, pip package access, a pinned SSH host key and authorized loopback forwarding in both directions. Use Linux Docker host networking for the loopback Nginx container. Reserve ports 13101, 16379 and 18443 through 18447 on the host, and 13101, 16379, 18443, 18444 and 18447 on the VM. Use an SSH destination that limits remote forwarding to loopback. Leave other users off these hosts during the run. Use a clean checkout and build the dashboard from the same revision.
+Use a trusted single-user Linux test host with Bash, Docker, OpenSSL, curl, Git, Python 3, Chrome and Playwright. The VM needs Python 3.11 or newer with venv, GNU timeout, pip package access, a pinned SSH host key and authorized loopback forwarding in both directions. Use Linux Docker host networking for the loopback Nginx container. Reserve ports 13101, 16379 and 18443 through 18447 on the host, and 13101, 16379, 18443 and 18444 on the VM. Use an SSH destination that limits remote forwarding to loopback. Leave other users off these hosts during the run. Use a clean checkout and build the dashboard from the same revision.
 
 From the repository root run the following with your test VM alias in place of `demo-vm`. Set `BROWSER_PYTHON` to a Python executable with Playwright installed if it differs from `python3`.
 
@@ -182,3 +184,31 @@ A passing run verifies current and pending login invalidation for alpha, continu
 - The fixture preloads both public keys from fixed TLS endpoints. After sign-in with the original signer, Nginx switches to the standby. The runner checks its public key and completes another login during overlap. A test-only signal swaps the verifier to the standby key alone. Returning to the original signer must now produce a 401 without a session. The standby must still permit a fresh login. This simulates key rollover using separate disposable instances. It does not exercise an in-place production key manager or a cluster rollout.
 
 Before enabling public sign-in, repeat the checks with the intended issuer, proxy topology, certificate chain, quotas, application replicas and telemetry. The local fixture assumes exclusive loopback access and cannot establish production readiness on its own.
+
+## OIDC deployment preflight
+
+Use a trusted, access-controlled JSON file. The example uses illustrative values. Replace the public modulus and key identifier with independently verified provider values. Do not copy a live discovery response into the trust configuration automatically.
+
+```json
+{
+  "issuer": "https://identity.example/realms/operators",
+  "client_id": "dashboard",
+  "origin": "https://console.example",
+  "authorization_endpoint": "https://identity.example/realms/operators/protocol/openid-connect/auth",
+  "token_endpoint": "https://identity.example/realms/operators/protocol/openid-connect/token",
+  "jwks_uri": "https://identity.example/realms/operators/protocol/openid-connect/certs",
+  "signing_keys": [
+    {"kty": "RSA", "kid": "approved-key-id", "alg": "RS256", "use": "sig", "n": "replace-with-public-modulus", "e": "AQAB"}
+  ],
+  "trusted_proxy_ips": [],
+  "requests_per_window": 15,
+  "window_seconds": 60
+}
+```
+
+1. Review the exact issuer, client registration, HTTPS endpoints, callback at the dashboard origin plus `/auth/callback`, proxy addresses and quotas. Empty proxy lists ignore forwarded headers. The example quota is for testing. Size real limits based on shared networks and actual load. Keep the client secret separate.
+2. From backend with the OIDC extra installed, run `python -m app.oidc_preflight review.json`. This performs local validation only. Duplicate fields, unknown settings, private signing keys, invalid quotas and broad proxy trust fail validation.
+3. Run `python -m app.oidc_preflight review.json --check-provider` to fetch the issuer's OpenID configuration and configured public key set. Use `--ca-file path/to/ca.pem` only for a separately trusted private CA. Each uncompressed JSON document is limited to 256 KiB. The client rejects redirects and checks exact endpoints, code flow, S256, client secret basic authentication and RS256 support.
+4. Check the exit status and review unadvertised pins. Each advertised RS256 signing key must match an approved key ID and public key thumbprint. Additional local pins permit staged rotation but remain trusted until explicitly removed. Investigate unexpected differences. Repeat the check before and after retirement.
+
+The private rehearsal provisions its own test-only pins from two direct TLS connections before switching the proxy. Its server and CLI share the same configuration. Successful preflight cannot confirm the registered callback, credential validity, ingress behavior, deployment logging or quota capacity. Keep the deployment review open until those checks and recovery have passed on the intended environment.
