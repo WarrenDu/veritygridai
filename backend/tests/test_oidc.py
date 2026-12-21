@@ -413,11 +413,17 @@ def preview_origin(flow, identity_store, tmp_path):
     pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 
-    with socket.socket() as sock:
+    from contextlib import ExitStack
+    from redis import Redis
+
+    with ExitStack() as resources, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         origin = f"https://127.0.0.1:{port}"
         login = flow[0]
+        if redis_url := getenv("VERITYGRID_BROWSER_REDIS_URL"):
+            login.store = resources.enter_context(Redis.from_url(redis_url, socket_timeout=5))
+            login.store.ping()
         login.provider = replace(login.provider, origin=origin,
                                  authorization_endpoint=f"https://localhost:{port}/authorize")
         isolated = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60))
@@ -459,7 +465,12 @@ def preview_origin(flow, identity_store, tmp_path):
 
 
 @pytest.mark.skipif(not getenv("VERITYGRID_BROWSER_DASHBOARD_PORT"), reason="requires local Next.js and Chrome")
-def test_browser_login(preview_origin, identity_store, tmp_path, signing_key):
+def test_browser_login(preview_origin, identity_store, tmp_path, signing_key, monkeypatch):
+    from base64 import b64encode
+    from hashlib import sha256
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from app.session_recovery import recover, verify_recovery
     import json
     from app import oidc_preflight
     from datetime import timedelta
@@ -485,9 +496,14 @@ def test_browser_login(preview_origin, identity_store, tmp_path, signing_key):
     with identity_store() as db:
         request_id = stage(db, organization_id="a", issuer=ISSUER, subject="private-candidate")
 
+    certificate = x509.load_pem_x509_certificate((tmp_path / "ca.pem").read_bytes())
+    spki = certificate.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    pin = b64encode(sha256(spki).digest()).decode("ascii")
+    # Playwright's request client runs in Node, outside Chrome's certificate policy.
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(tmp_path / "ca.pem"))
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="chrome")
-        context = browser.new_context(ignore_https_errors=True)
+        browser = playwright.chromium.launch(channel="chrome", args=["--ignore-certificate-errors-spki-list=" + pin])
+        context = browser.new_context()
         page = context.new_page()
         page.set_default_timeout(10000)
         document = page.goto(preview_origin + "/sign-in")
@@ -495,7 +511,8 @@ def test_browser_login(preview_origin, identity_store, tmp_path, signing_key):
         assert document.headers["cache-control"] == "no-store"
         assert document.headers["x-frame-options"] == "DENY"
         assert "frame-ancestors 'none'" in document.headers["content-security-policy"]
-        cases = [(1440, "a", "ADMIN", "logout"), (375, "b", "REVIEWER", "expiry"),
+        cases = [(1440, "a", "ADMIN", "logout"), (375, "b", "REVIEWER", "recovery"),
+                 (375, "b", "REVIEWER", "expiry"),
                  (375, "b", "REVIEWER", "disabled")]
         for width, org, role, scenario in cases:
             page.set_viewport_size({"width": width, "height": 820})
@@ -583,6 +600,14 @@ def test_browser_login(preview_origin, identity_store, tmp_path, signing_key):
                 expect(peer.get_by_label("Organization ID")).to_be_visible()
                 expect(peer.get_by_text("Active agents")).to_have_count(0)
                 peer.close()
+            elif scenario == "recovery":
+                with identity_store() as db:
+                    _, revoked, receipt = recover(db, organization_id=org, apply=True)
+                    assert revoked == 1
+                    assert verify_recovery(db, organization_id=org, recovery_id=receipt) == 1
+                page.get_by_text("Refresh", exact=True).click()
+                expect(page.get_by_text("Your session ended. Sign in again.")).to_be_visible()
+                expect(page.get_by_text("Pending approvals")).to_have_count(0)
             elif scenario == "expiry":
                 with identity_store.begin() as db:
                     row = db.scalars(select(OperatorSession).where(

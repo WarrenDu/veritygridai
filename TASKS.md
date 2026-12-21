@@ -131,6 +131,7 @@
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before enabling browser routes.
 - [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.
 - [x] 12.2 Verify a specific emergency revocation against each affected audit chain, login generation and session state. Test cookie clearing and fresh sign-in after recovery locally.
+- [x] 12.2 Exercise Chrome sign-in, scoped recovery, cookie clearing and fresh sign-in with PostgreSQL and Redis together using a temporary TLS certificate and a local provider.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
 
 ### 12.3 - Reviewer onboarding
