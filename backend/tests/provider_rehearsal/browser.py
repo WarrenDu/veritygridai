@@ -55,15 +55,32 @@ def check_cookies(page):
         assert abs(cookie["expires"] - time() - 8 * 3600) < 60
 
 
-def expect_revoked(page):
-    # Use a separate cookie jar so the second worker's deletion cannot mask the first worker's result.
-    copy = page.context.browser.new_context(storage_state={"cookies": page.context.cookies(ORIGIN), "origins": []})
+def check_expired_copy(browser, cookies, replica):
+    # Each worker must receive the original cookies, independent of earlier deletions.
+    copy = browser.new_context(storage_state={"cookies": cookies, "origins": []})
     try:
-        response = copy.new_page().goto(ORIGIN + "/auth/session?replica=2")
+        response = copy.new_page().goto(ORIGIN + f"/auth/session?replica={replica}")
+        assert response.status == 200 and response.headers["cache-control"] == "no-store"
         assert response.json() == {"authenticated": False, "expired": True}
         assert not any(c["name"].startswith("__Host-vg-") for c in copy.cookies())
     finally:
         copy.close()
+
+
+def check_logout(page):
+    check_cookies(page)
+    cookies = page.context.cookies(ORIGIN)
+    with page.expect_response(ORIGIN + "/auth/logout") as logout:
+        page.get_by_text("Sign out", exact=True).click()
+    assert logout.value.status == 204
+    expect(page.get_by_text("Signed out.")).to_be_visible()
+    assert not any(c["name"].startswith("__Host-vg-") for c in page.context.cookies(ORIGIN))
+    for replica in (1, 2):
+        check_expired_copy(page.context.browser, cookies, replica)
+
+
+def expect_revoked(page):
+    check_expired_copy(page.context.browser, page.context.cookies(ORIGIN), 2)
     with page.expect_response(ORIGIN + "/auth/session") as check:
         page.reload()
     assert check.value.json() == {"authenticated": False, "expired": True}
@@ -156,8 +173,7 @@ def main():
         fresh = start(browser, "alpha", "ADMIN")
         complete(fresh, password)
         expect(fresh.get_by_text("Active agents")).to_be_visible()
-        fresh.get_by_text("Sign out", exact=True).click()
-        expect(fresh.get_by_text("Signed out.")).to_be_visible()
+        check_logout(fresh)
         denied = start(browser, "beta", "ADMIN")
         with denied.expect_response(lambda r: r.url.startswith(ORIGIN + "/auth/callback?")) as denied_result:
             complete(denied, password)
@@ -179,8 +195,7 @@ def main():
         overlap = start(browser, "beta", "REVIEWER")
         complete(overlap, password)
         expect(overlap.get_by_text("Pending approvals")).to_be_visible()
-        overlap.get_by_text("Sign out", exact=True).click()
-        expect(overlap.get_by_text("Signed out.")).to_be_visible()
+        check_logout(overlap)
         print("RETIRE", flush=True)
         if sys.stdin.readline().strip() != "ORIGINAL":
             raise RuntimeError("Signing key retirement failed")

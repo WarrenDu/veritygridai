@@ -240,6 +240,37 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
                 pytest.fail("Logged-out session was accepted")
 
 
+def test_logout_invalidates_saved_cookies_on_both_gateways(identity_store, flow):
+    from fastapi.testclient import TestClient
+    from app.oidc_browser import CSRF, SESSION, browser_preview
+
+    login, args, _, _ = flow
+    with identity_store() as db:
+        session = login.finish(db, **args)
+
+    def gateway():
+        app = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60))
+        return TestClient(app, base_url=ORIGIN, follow_redirects=False)
+
+    def restore(client):
+        for name, value in ((SESSION, session.token), (CSRF, session.csrf)):
+            client.cookies.set(name, value, domain=urlsplit(ORIGIN).hostname, path="/")
+
+    with gateway() as first, gateway() as second:
+        for client in (first, second):
+            restore(client)
+            assert client.get("/auth/session").json()["authenticated"] is True
+        response = first.post("/auth/logout", headers={"origin": ORIGIN, "x-csrf-token": session.csrf})
+        assert response.status_code == 204
+        assert SESSION not in first.cookies and CSRF not in first.cookies
+        restore(first)
+        for client in (second, first):
+            response = client.get("/auth/session")
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            assert response.json() == {"authenticated": False, "expired": True}
+            assert SESSION not in client.cookies and CSRF not in client.cookies
+
+
 def test_private_reviewer_decisions(identity_store, flow):
     import json
     from fastapi.testclient import TestClient
