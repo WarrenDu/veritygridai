@@ -1,5 +1,6 @@
 """Exercise the shipped alert rules and metrics writer on loopback with synthetic counts."""
 
+import argparse
 import json
 import shutil
 import socket
@@ -18,6 +19,17 @@ from app.refund_metrics import publish_metrics
 
 
 class Receiver(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/metrics" or not hasattr(self.server, "snapshot"):
+            self.send_error(404)
+            return
+        data = self.server.snapshot.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         for alert in payload["alerts"]:
@@ -42,6 +54,9 @@ def stop(process):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reviewers", action="store_true", help="Exercise reviewer cleanup alerts with disposable SQLite")
+    args = parser.parse_args()
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory()))
         receiver = stack.enter_context(HTTPServer(("127.0.0.1", 0), Receiver))
@@ -61,7 +76,7 @@ def main():
             return address
 
         def await_delivery(status, timeout):
-            expected = {(name, status) for name in ("VerityGridRefundReviewRequired", "VerityGridRefundMonitorStale")}
+            expected = {(name, status) for name in names}
             deadline = time.monotonic() + timeout
             while expected - receiver.received:
                 for binary, process in processes.items():
@@ -73,29 +88,44 @@ def main():
 
         metrics = root / "metrics"
         metrics.mkdir()
-        publish_metrics(metrics, {"holds": 1, "events": 0, "due": 1, "needs_review": 1},
-                        datetime.now(timezone.utc) - timedelta(minutes=10))
-        exporter = start("prometheus-node-exporter", "--collector.disable-defaults", "--collector.textfile",
-                         f"--collector.textfile.directory={metrics}")
+        if args.reviewers:
+            from reviewer_drill import rehearsal
+            job = "veritygrid-reviewers"
+            rules = HERE / "reviewer-alerts.yml"
+            names = ("ReviewerCheckStale", "ReviewerCleanupOverdue", "ReviewerMultipleBatches")
+            receiver.snapshot, recover = stack.enter_context(rehearsal(metrics))
+            exporter = f"127.0.0.1:{receiver.server_port}"
+        else:
+            job = "veritygrid-refunds"
+            rules = HERE / "alerts.yml"
+            names = ("VerityGridRefundReviewRequired", "VerityGridRefundMonitorStale")
+            publish_metrics(metrics, {"holds": 1, "events": 0, "due": 1, "needs_review": 1},
+                            datetime.now(timezone.utc) - timedelta(minutes=10))
+            exporter = start("prometheus-node-exporter", "--collector.disable-defaults", "--collector.textfile",
+                             f"--collector.textfile.directory={metrics}")
         (root / "receiver.json").write_text(json.dumps({
             "route": {"receiver": "local", "group_by": ["alertname"], "group_wait": "1s", "group_interval": "2s"},
             "receivers": [{"name": "local", "webhook_configs": [{
                 "url": f"http://127.0.0.1:{receiver.server_port}/", "send_resolved": True,
             }]}],
         }))
-        manager = start("prometheus-alertmanager", "--cluster.listen-address=", "--config.file=receiver.json",
+        manager = start(shutil.which("prometheus-alertmanager") or "alertmanager",
+                        "--cluster.listen-address=", "--config.file=receiver.json",
                         "--storage.path=manager-data")
-        shutil.copyfile(HERE / "alerts.yml", root / "alerts.yml")
+        shutil.copyfile(rules, root / "alerts.yml")
         (root / "prometheus.json").write_text(json.dumps({
             "global": {"scrape_interval": "2s", "scrape_timeout": "1s", "evaluation_interval": "2s"},
             "rule_files": ["alerts.yml"],
-            "scrape_configs": [{"job_name": "veritygrid-refunds", "static_configs": [{"targets": [exporter]}]}],
+            "scrape_configs": [{"job_name": job, "static_configs": [{"targets": [exporter]}]}],
             "alerting": {"alertmanagers": [{"static_configs": [{"targets": [manager]}]}]},
         }))
         start("prometheus", "--config.file=prometheus.json", "--storage.tsdb.path=prometheus-data")
-        print("Waiting for both alerts, including the two-minute stale check", flush=True)
+        print("Waiting for firing notifications", flush=True)
         await_delivery("firing", 200)
-        publish_metrics(metrics, {"holds": 0, "events": 0, "due": 0, "needs_review": 0}, datetime.now(timezone.utc))
+        if args.reviewers:
+            recover()
+        else:
+            publish_metrics(metrics, {"holds": 0, "events": 0, "due": 0, "needs_review": 0}, datetime.now(timezone.utc))
         await_delivery("resolved", 90)
 
 

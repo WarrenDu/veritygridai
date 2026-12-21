@@ -318,3 +318,39 @@ Keep administrator routes private until the deployment owner records the followi
 When using `--cleanup-status --metrics-dir`, pause the status check to test stale snapshot detection. Resume checks and delay cleanup to test overdue age and a backlog larger than one batch. Verify alerts reach the owner and clear after recovery.
 
 Record unresolved exceptions and keep the rollout decision open until the deployment owner has reviewed them. A successful preflight alone cannot establish separation of duties or candidate ownership.
+
+## Phase 12.4 local release boundary
+
+The release based on `d1011e4` retains operator tokens. Browser sign-in, logout, session lookup, callback and reviewer administration stay confined to the isolated preview. Keep cleanup manual on a trusted host with an explicit database and repeated organization confirmation. No release route, scheduled deletion, infrastructure or live financial integration changes in this milestone.
+
+Local Windows validation on 2026-12-21 used disposable data and loopback listeners.
+
+| Check | Result |
+| --- | --- |
+| Backend and Python SDK | 349 passed. Four Redis checks and one Chrome check skipped in the default run and exercised separately. |
+| PostgreSQL 19.0 and Redis 7.4.11 | 142 passed in the gateway, rate limit, identity, reviewer, session and OIDC suites. Eight SQLite-only cases and the separately run browser case skipped. Local PostgreSQL differs from CI's version 17. |
+| Dashboard and browser | 25 unit tests and the production build passed. Chrome passed operator and overview checks at desktop and mobile widths. Isolated login passed separately with SQLite and with PostgreSQL plus Redis. |
+| Ordinary local release | Both servers returned 404 without cookies or redirects for all six private routes. The overview and queue accepted their respective tokens and denied missing, wrong-role and other-organization access. Chrome showed token fallback. |
+| [Reviewer alert rehearsal](deploy/refund-monitor/README.md#reviewer-cleanup-rehearsal) | Prometheus 3.17.0 and Alertmanager 0.35.1 delivered firing and resolved notifications for stale checks, overdue age and multiple batches. The failed write preserved the old snapshot. Explicit cleanup removed 100 then 1 and the audit chain verified. |
+
+This closes the local validation scope. The run used the ordinary local application and dashboard build, a simulated identity provider for private login and a local metrics file served directly to Prometheus. It did not repeat the multi-gateway Keycloak VM or production Compose rehearsals. It cannot verify deployment telemetry, node exporter permissions, independent alert delivery or operator identity.
+
+The deployment owner still needs to review the [three rollout decisions](#phase-12-rollout-review) against the intended environment. Require evidence for provider and ingress configuration, cookie transport and session recovery, and reviewer administration including the 24-hour window, host attribution, cleanup schedule and independent verification. Keep the release token-only until separately authorized. No production readiness claim follows from the local results.
+
+## Phase 13 General-Purpose AI Agent Enforcement
+
+After Phase 12.4 review and merge, branch `feature/phase-13-tool-registry` from the reviewed main commit. The initial deliverable is internal contract resolution. Keep the existing refund API and execution path intact. Require a separate authorization and execution boundary review before exposing any new execution route.
+
+| Milestone | Design and acceptance criteria |
+| --- | --- |
+| 13.1 Registry and contracts | Reuse `RegisteredTool` for tenant enablement. Resolve its exact name and version against immutable server-defined contracts. Require a stable identifier, strict input schema, explicit permissions, side-effect classification and a trusted adapter binding. Deny unknown, inactive, unsupported or ambiguous registrations, invalid inputs and missing tenant or agent grants. Test resolution without invoking an adapter. |
+| 13.2 Deterministic policies | Extend the policy engine with tool-specific constraints. Preserve tenant and agent checks, emergency stops, explicit denials, resource scope and mandatory spending controls. Model output and metadata cannot grant permissions or weaken policy. |
+| 13.3 Trusted adapters | Bind implementations in server code. Use synthetic fixtures first. Require explicit downstream idempotency and recovery semantics for writes. Reject executable plugins, arbitrary commands, SQL and caller-selected network destinations. |
+| 13.4 Approval and audit | Bind tool and contract version, validated parameters, tenant, agent, session, resource and policy to the approval and evidence. Recheck on execution. Maintain idempotency, reservation accounting, reconciliation and audit integrity. |
+| 13.5 Simulation | Evaluate identical policy inputs without execution, new approvals, reservations or downstream calls. Test parity and distinguish simulated results from execution evidence. |
+| 13.6 SDK and MCP | Extend existing clients with version-aware schemas and error handling. Keep credentials server-configured and preserve refund compatibility. |
+| 13.7 Dashboard | Show administrators tenant-scoped registrations, versions, permissions and effects. Require authorization and stale-edit protection for changes. |
+| 13.8 Examples | Supply runnable local examples for a read and an approval-gated synthetic write, including denied and retried requests. |
+| 13.9 Validation | Test cross-tenant denial, malformed and unsupported requests, policy changes, approval replay, concurrent retries, crash recovery and refund regressions on SQLite and PostgreSQL. |
+
+The current table has one row per organization and tool name. Treat the version column as the selected contract, without creating a second grant store. Keep the task evidence schema in `task_contracts.py` independent of tool input validation. Preserve `issue_refund` semantics in `gateway.py`, `policies.py`, `downstream.py`, the SDK and MCP. A known contract alone never authorizes execution.

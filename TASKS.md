@@ -158,3 +158,23 @@
 - [x] Require an active administrator in the target organization for the exact issuer at staging and preserve rejection of older mismatched requests.
 - [x] Add opt-in attribution to verified reviewer request outcomes for staging, cleanup, decisions and disablement.
 - [ ] Review the proposed 24-hour window, host attribution, cleanup schedule and independent identity verification before exposing administrator decision routes.
+
+### 12.4 — Operational validation and release closure
+
+- [x] Rehearse stale checks, overdue reviewer requests, multiple batches and resolved notifications with local Prometheus and Alertmanager. Verify the snapshot contents and preserve the last successful timestamp after a failed publication.
+- [x] Verify manual, audited cleanup against synthetic data and confirm token-only release behavior on both the gateway and dashboard.
+- [x] Record [local regression results and release limits](IMPLEMENTATION_PLAN.md#phase-124-local-release-boundary). Keep the three deployment decisions above open for the owner.
+
+## Phase 13 — General-Purpose AI Agent Enforcement
+
+Proposed sequence, pending review and merge of Phase 12.4. See the [design and acceptance criteria](IMPLEMENTATION_PLAN.md#phase-13-general-purpose-ai-agent-enforcement).
+
+- [ ] 13.1 General-purpose tool registry and versioned contracts
+- [ ] 13.2 Generalized deterministic policy enforcement
+- [ ] 13.3 Trusted execution adapters
+- [ ] 13.4 Approval and audit integration
+- [ ] 13.5 Policy simulation and dry-run functionality
+- [ ] 13.6 SDK and MCP expansion
+- [ ] 13.7 Tool management dashboard
+- [ ] 13.8 Developer integration examples
+- [ ] 13.9 Security, concurrency and recovery validation

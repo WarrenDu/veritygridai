@@ -4,6 +4,21 @@ The Ubuntu guest runs the refund worker on a systemd timer against its own synth
 
 The guest does not use Stripe keys, the Windows gateway database or live payments. Its inbox and monitoring stack share a failure domain. If the PC sleeps or the guest stops, the inbox cannot report that outage. Use an independent monitoring host and external receiver before relying on this for real payments.
 
+## Reviewer cleanup rehearsal
+
+From the repository root with backend dependencies installed, put `promtool`, `prometheus` and `alertmanager` (or `prometheus-alertmanager`) on PATH. Use a development shell without deployment credentials. Run the reviewer variant of the existing loopback delivery check separately from the refund demo.
+
+```sh
+promtool check rules deploy/refund-monitor/reviewer-alerts.yml
+python deploy/refund-monitor/check_delivery.py --reviewers
+```
+
+The fixture uses its own in-memory SQLite database. It generates 101 synthetic expired requests, simulates a check ten minutes ago and forces the next file replacement to fail. It checks every byte against the four expected gauges, including the original timestamp. A temporary loopback HTTP handler serves that file directly to Prometheus. No node exporter installation is required for this test.
+
+Expect firing and resolved webhook notifications for `ReviewerCheckStale`, `ReviewerCleanupOverdue` and `ReviewerMultipleBatches`. Once all three fire, the fixture invokes the explicit preview and cleanup commands twice on its disposable database, checks 101 attributed audit entries and publishes an empty backlog. A timeout or mismatch fails the drill. No timer or real cleanup is installed.
+
+The sample rules use five minutes for stale checks and fifteen minutes for overdue age. Deployment owners must select the real intervals, verify each dedicated collector and confirm delivery to an independent receiver. The local webhook cannot report host outages.
+
 ## Operate the existing Windows demo
 
 From the repository root in PowerShell, run the following commands with Python 3.11 or newer. On the development machine the interpreter is in the adjacent development tools directory.
