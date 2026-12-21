@@ -636,6 +636,8 @@ The gateway container uses `python -m app.server` to omit query strings from acc
 
 After an emergency revocation, save the printed recovery ID. While sign-in remains suspended, repeat the same scope with `--verify-recovery ID` in place of `--confirm-revoke` and its argument. This checks the stored audit chains, login counters and session records without revoking anything. Verify old cookies and pending callbacks separately before reopening sign-in.
 
+For an isolated browser preview, run `python -m app.oidc_preflight review.json --check-dashboard` from `backend` through the intended HTTPS proxy. This checks the sign-in page headers and anonymous session response without starting a login. See [OIDC deployment preflight](IMPLEMENTATION_PLAN.md#oidc-deployment-preflight) for configuration, private CA support and remaining deployment checks.
+
 ## Reviewer onboarding preview (12.3)
 
 ### Check reviewer onboarding before staging

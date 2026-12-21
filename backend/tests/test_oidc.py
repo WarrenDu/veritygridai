@@ -384,6 +384,7 @@ def preview_origin(flow, identity_store, tmp_path):
     """Loopback HTTPS only. Never forward browser credentials to the Next.js server."""
     from datetime import datetime, timedelta, timezone
     from io import StringIO
+    from ipaddress import ip_address
     import socket
     from threading import Thread
     from time import sleep
@@ -403,7 +404,11 @@ def preview_origin(flow, identity_store, tmp_path):
     now = datetime.now(timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
-            .not_valid_after(now + timedelta(hours=1)).sign(key, hashes.SHA256()))
+            .not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([
+                x509.IPAddress(ip_address("127.0.0.1")), x509.DNSName("localhost"),
+            ]), critical=False).sign(key, hashes.SHA256()))
+    (tmp_path / "ca.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     pem = tmp_path / "loopback.pem"
     pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
@@ -454,13 +459,23 @@ def preview_origin(flow, identity_store, tmp_path):
 
 
 @pytest.mark.skipif(not getenv("VERITYGRID_BROWSER_DASHBOARD_PORT"), reason="requires local Next.js and Chrome")
-def test_browser_login(preview_origin, identity_store):
+def test_browser_login(preview_origin, identity_store, tmp_path, signing_key):
+    import json
+    from app import oidc_preflight
     from datetime import timedelta
     from time import sleep
     from app.models import utcnow
     from playwright.sync_api import expect, sync_playwright
     from app.models import OrganizationMembership
     from app.oidc_browser import SESSION, CSRF
+
+    config = tmp_path / "dashboard.json"
+    config.write_text(json.dumps(dict(
+        issuer=ISSUER, origin=preview_origin, client_id="client", authorization_endpoint=ISSUER + "/authorize",
+        token_endpoint=ISSUER + "/token", jwks_uri=ISSUER + "/keys", trusted_proxy_ips=[],
+        signing_keys=[signing_key.as_dict(private=False)], requests_per_window=10, window_seconds=60,
+    )))
+    oidc_preflight.main([str(config), "--check-dashboard", "--ca-file", str(tmp_path / "ca.pem")])
 
     with identity_store.begin() as db:
         user = db.scalar(select(OrganizationMembership.user_id))
