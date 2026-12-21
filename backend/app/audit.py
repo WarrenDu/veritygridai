@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Callable
 from contextlib import closing
 
 from sqlalchemy import select
@@ -52,8 +53,9 @@ def verify_audit_chain(db: Session, organization_id: str) -> bool:
 
 def verified_audit_head(
     db: Session, organization_id: str, *, through_sequence: int | None = None,
+    visit: Callable[[int, dict], None] | None = None,
 ) -> tuple[int, str] | None:
-    """Return the verified sequence and hash, or None for an invalid chain."""
+    """Return the verified head or None. Discard any visitor results if verification fails."""
     query = select(AuditRecord.sequence, AuditRecord.payload, AuditRecord.previous_hash, AuditRecord.record_hash).where(
         AuditRecord.organization_id == organization_id,
     )
@@ -67,4 +69,6 @@ def verified_audit_head(
             if record.sequence != sequence or record.previous_hash != previous or record.record_hash != expected:
                 return None
             previous = record.record_hash
+            if visit is not None:
+                visit(sequence, record.payload)
     return sequence, previous

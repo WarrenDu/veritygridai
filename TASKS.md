@@ -141,4 +141,5 @@
 - [x] Support confirmed approval and rejection in the isolated administrator dashboard with exact provider identity matching for grants and a fresh queue after each decision.
 - [x] Rehearse scoped reviewer disablement and immediate session revocation from the private dashboard.
 - [x] Report the full expired reviewer backlog and oldest overdue age per organization from a read-only trusted-host command.
+- [x] Look up reviewer decisions and subsequent disablement by request ID on a trusted host after verifying the organization's stored audit chain.
 - [ ] Review the proposed 24-hour window, host attribution, cleanup schedule and independent identity verification before exposing administrator decision routes.
