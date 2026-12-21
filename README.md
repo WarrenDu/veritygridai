@@ -658,7 +658,15 @@ The normal application exposes no browser management routes. Use only an isolate
 
 ### Expired reviewer requests
 
-From the trusted backend host, preview one organization's expired batch and then remove it if appropriate. Use the same explicit database selection as staging.
+From the trusted backend host, use the same explicit database selection as staging. To monitor one organization's entire expired backlog without changing records, run
+
+```sh
+python -m app.reviewers --organization example-org --confirm-organization example-org --cleanup-status
+```
+
+The command prints JSON with `expired_count`, `oldest_overdue_seconds` (whole seconds since the oldest deadline, or `null` for an empty backlog) and `batch_limit`. It omits request IDs and provider identities. Exit code 0 means clear. Exit code 3 means expired requests still reserve identities. Treat any other exit code as a failed check. If monitoring periodically, alert on missed checks and on backlogs that persist beyond your cleanup interval.
+
+To clear a backlog, preview one organization's expired batch and then remove it if appropriate.
 
 ```powershell
 python -m app.reviewers --organization example-org --confirm-organization example-org --preview-expired

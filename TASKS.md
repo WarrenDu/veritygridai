@@ -140,4 +140,5 @@
 - [x] Show up to five active requests and deadlines in the isolated admin preview. Exclude candidate identities and hide the queue from reviewers.
 - [x] Support confirmed approval and rejection in the isolated administrator dashboard with exact provider identity matching for grants and a fresh queue after each decision.
 - [x] Rehearse scoped reviewer disablement and immediate session revocation from the private dashboard.
+- [x] Report the full expired reviewer backlog and oldest overdue age per organization from a read-only trusted-host command.
 - [ ] Review the proposed 24-hour window, host attribution, cleanup schedule and independent identity verification before exposing administrator decision routes.
