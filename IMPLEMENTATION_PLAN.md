@@ -315,4 +315,6 @@ Keep administrator routes private until the deployment owner records the followi
 | Cleanup | Name the owner, interval and escalation contact. Rehearse monitoring, preview and audited removal on isolated data. Confirm monitoring detects missed runs and a backlog larger than one batch. Record how long expired identities may remain reserved. |
 | Independent verification | Have a separate administrator sign in and check the organization and request ID against the trusted staging record. Obtain the exact issuer and subject from an independently authenticated provider source. Demonstrate that a mismatched subject fails and a matching synthetic approval grants only reviewer access. Check the audit actors and confirm request bodies are absent from logs. |
 
+When using `--cleanup-status --metrics-dir`, pause the status check to test stale snapshot detection. Resume checks and delay cleanup to test overdue age and a backlog larger than one batch. Verify alerts reach the owner and clear after recovery.
+
 Record unresolved exceptions and keep the rollout decision open until the deployment owner has reviewed them. A successful preflight alone cannot establish separation of duties or candidate ownership.
