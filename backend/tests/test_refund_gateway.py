@@ -1290,6 +1290,117 @@ def test_policy_publication_is_versioned_and_invalidates_previous_approval(monke
         assert stale.json()["reason_codes"] == ["INVALID_APPROVAL"]
 
 
+@pytest.mark.parametrize("downstream", [False, True])
+def test_approval_audit_links_request_review_and_execution_once(monkeypatch, tmp_path, downstream):
+    if downstream:
+        adapter = SimulatedDownstreamRefunds(tmp_path / "ledger.db", lose_response=True)
+        monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    action = refund_payload(agent="approval", amount="150.00")
+    tenant = {"organization_id": "demo-org"}
+    with client() as api:
+        key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        url = f"/api/v1/approvals/{key}"
+        details = api.get(url, params=tenant, headers=REVIEWER).json()
+        assert (details["tool_version"], details["side_effect"], details["approval_reason"]) == (
+            "1", "financial", "HUMAN_APPROVAL_REQUIRED")
+        assert api.post(url + "/approve", params=tenant, headers=REVIEWER,
+                        json={"comment": "private review note"}).status_code == 200
+        approved = {**action, "approval_id": key}
+        if downstream:
+            assert api.post("/api/v1/execute", json=approved).json()["execution_status"] == "PENDING"
+        posted = api.post("/api/v1/execute", json=approved).json()
+        assert posted["execution_status"] == "SUCCEEDED"
+        assert api.post("/api/v1/execute", json=approved).json() == posted
+        audit = api.get("/api/v1/audit/records", params=tenant, headers=ADMIN)
+        for value in (action["credential"], action["session_id"], action["idempotency_key"], "ORDER-1024",
+                      "private review note", "action_fingerprint"):
+            assert value not in audit.text
+        events = [row["payload"] for row in audit.json()]
+        requested, reviewed, consumed = [e for e in events if e.get("approval_id") == key]
+        assert requested["event"] == "approval_requested" and requested["approval_reason"] == details["approval_reason"]
+        assert reviewed["event"] == "approval_approved" and "operator_id" not in reviewed  # Shared demo token.
+        assert consumed["event"] == "approval_consumed"
+        blocked, = [e for e in events if e["event"] == "execution_blocked"]
+        assert blocked["decision_id"] == requested["decision_id"]
+        executed, = [e for e in events if e["event"] == "tool_executed"]
+        assert executed["decision_id"] == consumed["decision_id"]
+        assert executed["execution_id"] == posted["execution_id"]
+        decisions = [e for e in events if e["event"] == "verification"]
+        assert [d["decision_id"] for d in decisions] == [requested["decision_id"], consumed["decision_id"]]
+        assert all(d["tool_version"] == "1" and d["side_effect"] == "financial"
+                   and d["policy_version"] == details["policy_version"] for d in decisions)
+        assert api.get("/api/v1/audit/verify", params=tenant, headers=ADMIN).json()["valid"]
+
+
+def test_approval_consumption_requires_audit_and_allows_retry_after_rollback(monkeypatch):
+    from app import gateway
+    from app.models import ApprovalRequest, ExecutionRecord
+
+    append = gateway.append_audit
+
+    def fail_consumption(session, org, payload):
+        if payload["event"] == "approval_consumed":
+            raise RuntimeError("audit unavailable")
+        return append(session, org, payload)
+
+    with client() as api:
+        action = refund_payload(agent="approval", amount="150.00")
+        key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).status_code == 200
+        approved = {**action, "approval_id": key}
+        with monkeypatch.context() as patch:
+            patch.setattr(gateway, "append_audit", fail_consumption)
+            with pytest.raises(RuntimeError, match="audit unavailable"):
+                api.post("/api/v1/execute", json=approved)
+        with db.SessionLocal() as session:
+            assert session.get(ApprovalRequest, key).consumed_at is None
+            assert session.query(ExecutionRecord).count() == 0
+        assert api.post("/api/v1/execute", json=approved).json()["execution_status"] == "SUCCEEDED"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("tool_version", None), ("side_effect", "read_only"), ("approval_reason", "EFFECT_APPROVAL_REQUIRED"),
+    ("policy_version", "stale"), ("agent_id", "other"), ("session_id", "other"),
+    ("tool_name", "other"), ("action_parameters", {"order_id": "other", "amount": "150.00"}),
+])
+def test_approval_context_must_match_even_with_original_fingerprint(field, value):
+    from app.models import ApprovalRequest
+
+    with client() as api:
+        action = refund_payload(agent="approval", amount="150.00")
+        key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).status_code == 200
+        with db.SessionLocal.begin() as session:
+            setattr(session.get(ApprovalRequest, key), field, value)
+        result = api.post("/api/v1/execute", json={**action, "approval_id": key}).json()
+        assert result["reason_codes"] == ["INVALID_APPROVAL"]
+        events = [row["payload"] for row in api.get(
+            "/api/v1/audit/records?organization_id=demo-org", headers=ADMIN).json()]
+        assert events[-1] == {"event": "execution_blocked", "reason": "INVALID_APPROVAL",
+                              "decision_id": events[-2]["decision_id"]}
+        with db.SessionLocal() as session:
+            assert session.get(ApprovalRequest, key).consumed_at is None
+
+
+@pytest.mark.parametrize("intact", [True, False])
+def test_legacy_approval_requires_original_binding(intact):
+    from app.models import ApprovalRequest
+
+    with client() as api:
+        action = refund_payload(agent="approval", amount="150.00")
+        key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        with db.SessionLocal.begin() as session:
+            old = session.get(ApprovalRequest, key)
+            old.tool_version = old.side_effect = old.approval_reason = None
+            if not intact:
+                old.action_fingerprint = "0" * 64
+        assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).status_code == 200
+        result = api.post("/api/v1/execute", json={**action, "approval_id": key}).json()
+        assert result["execution_status"] == ("SUCCEEDED" if intact else "BLOCKED")
+        with db.SessionLocal() as session:
+            assert (session.get(ApprovalRequest, key).consumed_at is not None) == intact
+
+
 def test_reviewer_can_reject_with_comment_and_cannot_overwrite_decision(monkeypatch):
     with client() as api:
         tenant = {"organization_id": "demo-org"}
@@ -1519,6 +1630,8 @@ def test_effect_policy_controls_preview_approval_and_retries(monkeypatch):
             pending = api.post("/api/v1/execute", json=payload).json()
             assert pending["decision"] == "REQUIRE_APPROVAL"
             key = pending["approval_id"]
+            details = api.get(f"/api/v1/approvals/{key}", params=tenant, headers=REVIEWER).json()
+            assert details["approval_reason"] == "EFFECT_APPROVAL_REQUIRED"
             assert api.post(f"/api/v1/approvals/{key}/approve", params=tenant, headers=REVIEWER).status_code == 200
             return {**payload, "approval_id": key}
 
@@ -1972,7 +2085,7 @@ def test_sqlite_upgrade_adds_stripe_event_inbox(gateway_database):
     with client() as api:
         assert api.get(f"{DEMO_CONTROLS}/controls", headers=ADMIN).json() == paused
         with db.SessionLocal() as session:
-            assert session.scalar(text("PRAGMA user_version")) == 10
+            assert session.scalar(text("PRAGMA user_version")) == 11
             assert session.query(StripeTestEvent).count() == 0
 
 
@@ -1994,7 +2107,7 @@ def test_sqlite_upgrade_preserves_open_refund_monitor_items(gateway_database):
     with client(), db.SessionLocal() as session:
         old = session.get(StripeTestEvent, "evt_old")
         assert old.monitor_attempts == 0 and old.next_check_at is None and old.processed_at is None
-        assert session.scalar(text("PRAGMA user_version")) == 10
+        assert session.scalar(text("PRAGMA user_version")) == 11
 
 
 @pytest.mark.parametrize("period", ["daily", "monthly"])

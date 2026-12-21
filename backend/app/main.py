@@ -87,8 +87,20 @@ def reject_public_demo_credentials(db: Session) -> None:
 
 def initialize_sqlite_schema(db: Session) -> None:
     version = db.scalar(text("PRAGMA user_version"))
-    if version >= 10:
+    if version >= 11:
         return
+    if version < 10:
+        _initialize_sqlite_v10(db, version)
+    schema = inspect(db.connection())
+    if schema.has_table("approval_requests"):
+        columns = {c["name"] for c in schema.get_columns("approval_requests")}
+        for name, size in (("tool_version", 50), ("side_effect", 32), ("approval_reason", 64)):
+            if name not in columns:
+                db.execute(text(f"ALTER TABLE approval_requests ADD COLUMN {name} VARCHAR({size})"))
+    db.execute(text("PRAGMA user_version = 11"))
+
+
+def _initialize_sqlite_v10(db: Session, version: int) -> None:
     if version in range(1, 10):
         for table in (UserIdentity.__table__, OrganizationMembership.__table__, OperatorSession.__table__,
                       SessionGeneration.__table__, PendingReviewer.__table__):

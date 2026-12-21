@@ -69,6 +69,28 @@ def exercise(browser, width):
     submit.click()
     disconnect = page.get_by_role("button", name="Disconnect")
     expect(disconnect).to_be_visible()
+    # Keep the live token checks above. Use synthetic details without creating refunds.
+    row = {"id": "example", "agent_id": "fixture", "tool_name": "issue_refund", "status": "PENDING",
+           "parameters": {"order_id": "ORDER-1", "amount": "5.00"}, "policy_version": "review",
+           "created_at": "2026-01-01T00:00:00Z", "expires_at": "2026-01-01T00:15:00Z"}
+    page.route("**/api/approvals?*", lambda route: route.fulfill(json=[row]), times=1)
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    details = page.get_by_role("region", name="Request details")
+    for context, message in [
+        ({"approval_reason": "EFFECT_APPROVAL_REQUIRED", "tool_version": "1", "side_effect": "financial"},
+         "The policy requires approval for every financial action."),
+        ({"approval_reason": "HUMAN_APPROVAL_REQUIRED", "tool_version": "1", "side_effect": "financial"},
+         "This refund exceeded the policy’s $100.00 approval threshold."),
+        ({}, "The gateway required human approval for this request."),
+    ]:
+        response = {**row, **context, "policy_rules": {"approval_threshold": "100.00"}}
+        if context.get("approval_reason") == "HUMAN_APPROVAL_REQUIRED":
+            response["parameters"] = {**row["parameters"], "amount": "150.00"}
+        page.route("**/api/approvals/example?*", lambda route: route.fulfill(json=response), times=1)
+        page.get_by_role("button", name="Review ORDER-1, fixture, example").click()
+        expect(details.locator(".reason")).to_have_text(message)
+        expect(details).to_contain_text("financial" if context else "Not recorded")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     disconnect.click()
     expect(organization).to_be_focused()
     assert token.input_value() == ""
@@ -134,6 +156,9 @@ def exercise(browser, width):
                 submit.click()
                 expect(disconnect).to_be_visible()
             if title == "Audit history":
+                with page.expect_response("**/audit/records?*event=approval_consumed") as result:
+                    page.get_by_label("Event type").select_option(label="Approval consumed")
+                assert result.value.ok
                 with page.expect_response("**/audit/records?*event=organization_refund_budget_changed") as result:
                     page.get_by_label("Event type").select_option(label="Shared refund budget changed")
                 assert result.value.ok

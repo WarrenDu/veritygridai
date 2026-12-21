@@ -111,6 +111,8 @@ Open **Emergency controls** with an organization admin token to see whether prot
 
 Open **Audit history** with an organization admin token to browse records in sequence order, filter by event type, and inspect stored payloads and hashes. **Verify audit chain** checks the full stored chain for the organization, regardless of the active filter.
 
+New refund requests show reviewers the tool version, side effect and reason for approval. Older requests show **Not recorded** for missing contract details. To trace an approved refund, filter audit history by **Approval consumed** and match the approval ID. Use that event’s decision ID to find the reservation or execution result. A reviewer’s approval alone does not mean the refund ran.
+
 Open **Evaluations** with an organization admin token to run the 50-scenario synthetic refund suite. The report shows the dataset and contract, pass and fail counts, and expected and actual outcomes for each scenario. **Failed only** shows mismatches in status or reason code. The suite uses a temporary ledger, and the dashboard keeps the result for the current session.
 
 Run `npm test` from `dashboard` to test the budget, emergency-control, audit, and evaluation features.

@@ -528,6 +528,8 @@ def approval_details(approval: ApprovalRequest) -> dict:
     return {
         "id": approval.id, "agent_id": approval.agent_id, "session_id": approval.session_id,
         "tool_name": approval.tool_name, "parameters": approval.action_parameters,
+        "tool_version": approval.tool_version, "side_effect": approval.side_effect,
+        "approval_reason": approval.approval_reason,
         "policy_version": approval.policy_version, "status": status,
         "comment": approval.decision_comment, "expires_at": approval.expires_at.replace(tzinfo=timezone.utc),
         "consumed_at": approval.consumed_at, "created_at": approval.created_at.replace(tzinfo=timezone.utc),

@@ -12,6 +12,7 @@ const eventNames = {
   execution_blocked: "Execution blocked",
   approval_requested: "Approval requested",
   approval_approved: "Approval granted",
+  approval_consumed: "Approval consumed",
   approval_rejected: "Approval rejected",
   agent_registered: "Agent registered",
   agent_credential_rotated: "Credential rotated",
