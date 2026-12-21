@@ -16,12 +16,13 @@ from .credentials import CredentialOptions, issue_grant
 from .db import get_db, get_write_db
 from .evaluation import run_evaluation
 from .models import (
-    Agent, ApprovalRequest, AuditRecord, DownstreamRefund, ExecutionRecord, Organization, OrganizationControl, Policy, RegisteredTool,
+    Agent, ApprovalRequest, AuditRecord, DownstreamRefund, ExecutionRecord, Organization, OrganizationControl, Policy,
     VerificationDecision, utcnow,
 )
 from .operators import bearer, require_operator
 from .policies import PolicyEngine, RefundPolicy, active_refund_policies
 from .refund_spending import RefundSpending, utc_midnight
+from .tool_registry import resolve_tool
 from .task_contracts import (
     RefundTaskVerificationV1, TaskContractDescription, TaskVerificationResult,
     get_task_contract, verify_refund_task,
@@ -509,13 +510,13 @@ def publish_policy(agent_id: str, organization_id: str, payload: PolicyPublicati
 def preview_policy(agent_id: str, organization_id: str, payload: PolicyPreview, auth: Auth, db: ReadDB) -> dict:
     require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
-    tool = db.scalar(select(RegisteredTool).filter_by(organization_id=organization_id, name=payload.tool, active=True))
+    tool = resolve_tool(db, organization_id, payload.tool)
     if tool is None:
         result = {"decision": "BLOCK", "reason_codes": ["UNREGISTERED_TOOL"],
                   "explanation": "The tool is not registered or enabled."}
     else:
         policy = Policy(rules=payload.rules.model_dump(mode="json"))
-        result = PolicyEngine().evaluate(policy, agent_id, payload.tool, payload.parameters)
+        result = PolicyEngine().evaluate(policy, agent_id, payload.tool, payload.parameters, version=tool.version)
     return {**result, "mode": "POLICY_PREVIEW"}
 
 

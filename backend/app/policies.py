@@ -1,16 +1,11 @@
-import re
 from decimal import Decimal
-from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import Policy
-
-
-ORDER_ID_PATTERN = r"^ORDER-[0-9]{1,12}$"
-OrderID = Annotated[str, StringConstraints(strict=True, pattern=ORDER_ID_PATTERN)]
+from .tool_registry import REFUND_V1, OrderID, get_contract
 
 
 class RefundPolicy(BaseModel):
@@ -35,7 +30,7 @@ def active_refund_policies(db: Session, organization_id: str, agent_id: str) -> 
 
 
 class PolicyEngine:
-    def evaluate(self, policy: Policy, agent_id: str, tool_name: str, parameters: dict) -> dict:
+    def evaluate(self, policy: Policy, agent_id: str, tool_name: str, parameters: dict, *, version: str = "1") -> dict:
         try:
             rules = RefundPolicy.model_validate(policy.rules)
         except ValidationError:
@@ -50,27 +45,36 @@ class PolicyEngine:
         if tool_name not in allow_tools and tool_name not in agent_allow_tools:
             return self._result("BLOCK", "UNAUTHORIZED_TOOL", "The agent is not permitted to use this tool.")
 
-        if tool_name == "issue_refund":
-            order_id = parameters.get("order_id")
-            amount_text = parameters.get("amount")
-            if (parameters.keys() != {"order_id", "amount"} or not isinstance(order_id, str)
-                    or not re.fullmatch(ORDER_ID_PATTERN, order_id)):
+        # Publishing a contract alone must never opt a new tool into refund policy.
+        contract = get_contract(tool_name, version)
+        if contract is not REFUND_V1:
+            return self._result("BLOCK", "UNSUPPORTED_TOOL", "No policy evaluator supports this tool version.")
+
+        amount_error = None
+        try:
+            inputs = contract.inputs.model_validate(parameters)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_context=False, include_url=False)
+            if len(errors) != 1 or errors[0]["loc"] != ("amount",) or errors[0]["type"] == "missing":
                 return self._result("BLOCK", "INVALID_PARAMETERS", "Provide a valid order identifier and amount.")
-            if order_id in rules.deny_orders:
-                return self._result("BLOCK", "EXPLICIT_RESOURCE_DENY", "The order is explicitly denied.")
-            if rules.allow_orders is not None and order_id not in rules.allow_orders:
-                return self._result("BLOCK", "UNAUTHORIZED_RESOURCE", "The policy does not permit this order.")
-            if not isinstance(amount_text, str) or not re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,2})?", amount_text):
-                return self._result("BLOCK", "INVALID_AMOUNT", "Use a decimal string with up to two fractional digits.")
-            amount = Decimal(amount_text)
-            if amount <= 0:
-                return self._result("BLOCK", "INVALID_AMOUNT", "Refund amount must be positive.")
-            if amount > rules.daily_limit:
-                return self._result("BLOCK", "DAILY_LIMIT_EXCEEDED", "Refund exceeds the daily limit.")
-            if rules.monthly_limit is not None and amount > rules.monthly_limit:
-                return self._result("BLOCK", "MONTHLY_LIMIT_EXCEEDED", "Refund exceeds the monthly limit.")
-            if amount > rules.approval_threshold:
-                return self._result("REQUIRE_APPROVAL", "HUMAN_APPROVAL_REQUIRED", "Refund exceeds the human approval threshold.")
+            # Preserve resource denial precedence over invalid amounts.
+            amount_error = ("Refund amount must be positive." if errors[0]["type"] == "value_error"
+                            else "Use a decimal string with up to two fractional digits.")
+
+        order_id = parameters["order_id"]
+        if order_id in rules.deny_orders:
+            return self._result("BLOCK", "EXPLICIT_RESOURCE_DENY", "The order is explicitly denied.")
+        if rules.allow_orders is not None and order_id not in rules.allow_orders:
+            return self._result("BLOCK", "UNAUTHORIZED_RESOURCE", "The policy does not permit this order.")
+        if amount_error:
+            return self._result("BLOCK", "INVALID_AMOUNT", amount_error)
+        amount = Decimal(inputs.amount)
+        if amount > rules.daily_limit:
+            return self._result("BLOCK", "DAILY_LIMIT_EXCEEDED", "Refund exceeds the daily limit.")
+        if rules.monthly_limit is not None and amount > rules.monthly_limit:
+            return self._result("BLOCK", "MONTHLY_LIMIT_EXCEEDED", "Refund exceeds the monthly limit.")
+        if amount > rules.approval_threshold:
+            return self._result("REQUIRE_APPROVAL", "HUMAN_APPROVAL_REQUIRED", "Refund exceeds the human approval threshold.")
 
         return self._result("ALLOW", "POLICY_ALLOW", "The requested action is authorized.")
 

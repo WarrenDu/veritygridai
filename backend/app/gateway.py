@@ -24,12 +24,12 @@ from .models import (
     ExecutionIntent,
     ExecutionRecord,
     Policy,
-    RegisteredTool,
     VerificationDecision,
     utcnow,
 )
 from .policies import PolicyEngine, active_refund_policies
 from .refund_spending import RefundSpending, recorded_refund
+from .tool_registry import Adapter, resolve_tool
 
 
 class Gateway:
@@ -80,7 +80,7 @@ class Gateway:
         self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict,
         *, create_approval: bool = False,
     ) -> dict:
-        decision, _ = self._verify(
+        decision, _, _ = self._verify(
             organization_id, agent_id, session_id, tool_name, parameters, create_approval=create_approval,
         )
         return decision
@@ -88,7 +88,7 @@ class Gateway:
     def _verify(
         self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict,
         *, create_approval: bool = False,
-    ) -> tuple[dict, str | None]:
+    ) -> tuple[dict, str | None, Adapter | None]:
         started = time.perf_counter()
         agent = self.db.query(Agent).filter(
             Agent.id == agent_id,
@@ -101,7 +101,7 @@ class Gateway:
                 started, organization_id, agent_id, session_id, tool_name, parameters,
                 "BLOCK", ["INVALID_OR_INACTIVE_AGENT"], "The agent identity is unknown or inactive.",
                 "none",
-            ), None
+            ), None, None
 
         control = read_organization_control(self.db, organization_id)
         if control is None:
@@ -109,25 +109,21 @@ class Gateway:
                 started, organization_id, agent_id, session_id, tool_name, parameters,
                 "BLOCK", ["ORGANIZATION_CONTROL_UNAVAILABLE"], "Organization execution controls are unavailable.",
                 "none",
-            ), None
+            ), None, None
         if control.execution_paused:
             return self._record_decision(
                 started, organization_id, agent_id, session_id, tool_name, parameters,
                 "BLOCK", ["ORGANIZATION_PAUSED"], "The organization has paused protected execution.",
                 "none",
-            ), None
+            ), None, None
 
-        tool = self.db.query(RegisteredTool).filter(
-            RegisteredTool.organization_id == organization_id,
-            RegisteredTool.name == tool_name,
-            RegisteredTool.active.is_(True),
-        ).first()
+        tool = resolve_tool(self.db, organization_id, tool_name)
         if tool is None:
             return self._record_decision(
                 started, organization_id, agent_id, session_id, tool_name, parameters,
                 "BLOCK", ["UNREGISTERED_TOOL"], "The tool is not registered or enabled.",
                 "none",
-            ), None
+            ), None, None
 
         policies = active_refund_policies(self.db, organization_id, agent_id)
         if len(policies) != 1:
@@ -135,17 +131,17 @@ class Gateway:
                 started, organization_id, agent_id, session_id, tool_name, parameters,
                 "BLOCK", ["POLICY_NOT_FOUND"], "Exactly one recognized policy must apply.",
                 "none",
-            ), None
+            ), None, None
 
         policy = policies[0]
-        result = self.policy_engine.evaluate(policy, agent_id, tool_name, parameters)
+        result = self.policy_engine.evaluate(policy, agent_id, tool_name, parameters, version=tool.version)
         decision = self._record_decision(
             started, organization_id, agent_id, session_id, tool_name, parameters,
             result["decision"], result["reason_codes"], result["explanation"], policy.version,
         )
 
         if decision["decision"] != "REQUIRE_APPROVAL":
-            return decision, None
+            return decision, None, tool.adapter if decision["decision"] == "ALLOW" else None
 
         fingerprint = self._fingerprint(
             organization_id, agent_id, session_id, tool_name, parameters,
@@ -171,7 +167,7 @@ class Gateway:
                 "approval_id": approval.id,
                 "decision_id": decision["decision_id"],
             })
-        return decision, fingerprint
+        return decision, fingerprint, tool.adapter
 
     def execute(
         self,
@@ -348,7 +344,7 @@ class Gateway:
     ) -> dict | DownstreamAttempt:
         organization_id = intent.organization_id
         agent_id = intent.agent_id
-        decision, expected_approval = self._verify(
+        decision, expected_approval, adapter = self._verify(
             organization_id, agent_id, session_id, tool_name, parameters, create_approval=approval_id is None
         )
         if approval_id is not None and decision["decision"] == "ALLOW":
@@ -384,7 +380,7 @@ class Gateway:
             })
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": decision["reason_codes"]}
 
-        if tool_name == "issue_refund":
+        if adapter is Adapter.REFUND and tool_name == "issue_refund":
             amount = str(parameters.get("amount", ""))
             refund_amount = Decimal(amount)
             policy = self.db.query(Policy).filter_by(

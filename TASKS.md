@@ -167,9 +167,9 @@
 
 ## Phase 13 — General-Purpose AI Agent Enforcement
 
-Proposed sequence, pending review and merge of Phase 12.4. See the [design and acceptance criteria](IMPLEMENTATION_PLAN.md#phase-13-general-purpose-ai-agent-enforcement).
+Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTATION_PLAN.md#phase-13-general-purpose-ai-agent-enforcement).
 
-- [ ] 13.1 General-purpose tool registry and versioned contracts
+- [x] 13.1 Resolve tenant registrations against server-owned versioned contracts, validate strict refund inputs and block unsupported tools across preview, verification and execution.
 - [ ] 13.2 Generalized deterministic policy enforcement
 - [ ] 13.3 Trusted execution adapters
 - [ ] 13.4 Approval and audit integration

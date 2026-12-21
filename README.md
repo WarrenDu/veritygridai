@@ -251,6 +251,14 @@ For a new action, emergency controls are checked before tool and order policy. E
 
 The policy also checks the refund amount against the daily ceiling and then the monthly ceiling before deciding if human approval is required. For protected execution, after any required approval is validated, the gateway checks cumulative daily spending before cumulative monthly spending. A budget block leaves the approval unconsumed and prevents tool dispatch.
 
+## Tool registry
+
+The gateway resolves the organization's active `RegisteredTool` by exact tool name and version against the server-owned [tool registry](backend/app/tool_registry.py). The only supported contract is `issue_refund` version `1`. It declares a financial side effect and binds to the existing refund gateway. Its inputs are exactly `order_id` and a positive decimal string `amount`. The original strings remain part of approval and retry matching.
+
+The tool name is the permission key in organization and agent policies. A registration alone grants no access. Explicit denials take precedence. Preview, verification and new execution decisions return `UNREGISTERED_TOOL` for disabled, unknown or unsupported registrations. Before upgrading, check that active refund registrations use the exact version string `1`. Investigate any other version before changing it. A tool version change affects pending approvals.
+
+No migration or client change is required for existing version 1 refunds. Contracts are defined in server code. Callers cannot register adapters or select executable code. Completed retries and outstanding downstream reservations retain their existing recovery paths.
+
 ## Versioned task contracts
 
 Use an organization admin token to read the first task contract through `GET /api/v1/task-contracts/synthetic-refund/versions/1?organization_id=demo-org`. The response includes the expected outcome schema, evidence reference schema, and checks defined for that version. Unknown versions return HTTP 404.

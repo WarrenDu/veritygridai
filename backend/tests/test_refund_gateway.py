@@ -102,6 +102,52 @@ def test_deployment_startup_rejects_active_public_demo_credentials(monkeypatch):
             pytest.fail("Deployment startup should refuse active public demo credentials")
 
 
+@pytest.mark.parametrize(("name", "version"), [("other_tool", "1"), ("issue_refund", "2")])
+def test_unknown_contract_blocks_preview_verification_and_execution(monkeypatch, name, version):
+    from app.models import ApprovalRequest, ExecutionRecord, Policy, RegisteredTool, VerificationDecision
+
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected dispatch"))
+    with client() as api:
+        with db.SessionLocal.begin() as session:
+            tool = session.query(RegisteredTool).filter_by(organization_id="demo-org", name="issue_refund").one()
+            tool.name, tool.version = name, version
+            policy = session.query(Policy).filter_by(agent_id="agent-permitted").one()
+            policy.rules = rules = {**policy.rules, "allow_tools": [name]}
+        payload = refund_payload(tool_name=name, amount="150.00")
+        preview = api.post("/api/v1/agents/agent-permitted/policies/preview?organization_id=demo-org",
+                           headers=ADMIN, json={"tool": name, "parameters": payload["parameters"], "rules": rules})
+        verify = api.post("/api/v1/verify", headers={"Authorization": "Bearer " + payload["credential"]},
+                          json={k: v for k, v in payload.items() if k not in ("credential", "idempotency_key")})
+        execute = api.post("/api/v1/execute", json=payload)
+        for response in (preview, verify, execute):
+            assert response.status_code == 200
+            assert response.json()["reason_codes"] == ["UNREGISTERED_TOOL"]
+        assert execute.json()["execution_status"] == "BLOCKED"
+        with db.SessionLocal() as session:
+            assert session.query(ApprovalRequest).count() == session.query(ExecutionRecord).count() == 0
+            decisions = session.query(VerificationDecision).all()
+            assert len(decisions) == 2
+            assert all(row.decision == "BLOCK" and row.action_parameters == {} for row in decisions)
+
+
+def test_changed_contract_version_cannot_consume_existing_approval(monkeypatch):
+    from app.models import ApprovalRequest, DownstreamRefund, ExecutionRecord, RegisteredTool
+
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected dispatch"))
+    with client() as api:
+        payload = refund_payload(agent="approval", amount="150.00")
+        approval = api.post("/api/v1/execute", json=payload).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{approval}/approve?organization_id=demo-org",
+                        headers=REVIEWER).status_code == 200
+        with db.SessionLocal.begin() as session:
+            session.query(RegisteredTool).filter_by(organization_id="demo-org", name="issue_refund").one().version = "2"
+        retry = api.post("/api/v1/execute", json={**payload, "approval_id": approval})
+        assert retry.json()["reason_codes"] == ["UNREGISTERED_TOOL"]
+        with db.SessionLocal() as session:
+            assert session.get(ApprovalRequest, approval).consumed_at is None
+            assert session.query(DownstreamRefund).count() == session.query(ExecutionRecord).count() == 0
+
+
 def test_permitted_refund_executes_successfully():
     with client() as test_client:
         response = test_client.post("/api/v1/execute", json={

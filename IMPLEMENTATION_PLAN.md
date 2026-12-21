@@ -339,7 +339,7 @@ The deployment owner still needs to review the [three rollout decisions](#phase-
 
 ## Phase 13 General-Purpose AI Agent Enforcement
 
-After Phase 12.4 review and merge, branch `feature/phase-13-tool-registry` from the reviewed main commit. The initial deliverable is internal contract resolution. Keep the existing refund API and execution path intact. Require a separate authorization and execution boundary review before exposing any new execution route.
+Phase 13.1 starts from `c5344d1` after the Phase 12.4 merge. The initial deliverable is internal contract resolution. Keep the existing refund API and execution path intact. Require a separate authorization and execution boundary review before exposing any new execution route.
 
 | Milestone | Design and acceptance criteria |
 | --- | --- |
