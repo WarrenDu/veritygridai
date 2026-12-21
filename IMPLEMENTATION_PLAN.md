@@ -147,6 +147,14 @@ The isolated router requires a `LoginRateLimiter`. Use a shared Redis instance a
 
 Run `python -m pytest -q tests/test_oidc.py tests/test_rate_limit.py` from backend. The shared quota tests require an isolated VERITYGRID_TEST_REDIS_URL. The Chrome setup above also exercises callback throttling with changing forwarding headers.
 
+### Browser regression with PostgreSQL and Redis
+
+The dashboard workflow runs the same Chrome sign-in test first with SQLite and an in-memory login store, then with disposable PostgreSQL and Redis services. Chrome trusts the temporary loopback certificate key for this run. The test checks scoped recovery while a reviewer is signed in, verifies the recovery ID, confirms cookie removal on refresh and signs in again before testing expiry.
+
+To repeat the combined run, start a built dashboard on loopback. Set `VERITYGRID_BROWSER_DASHBOARD_PORT` to its port, `VERITYGRID_TEST_POSTGRES_URL` to a disposable test database that permits schema creation and `VERITYGRID_BROWSER_REDIS_URL` to a fresh, dedicated Redis database. From backend with the test dependencies, Playwright and Chrome installed, run `python -m pytest -q tests/test_oidc.py::test_browser_login`. The test consumes the loopback callback quota. Reusing a Redis database before the 60-second window ends can affect the result.
+
+The provider is a signed local fixture. Record the private Keycloak and deployment ingress results separately.
+
 ## Phase 12.2 - Emergency browser session recovery
 
 Alembic revision `0010` adds one generation counter per recovered organization. Missing rows mean generation zero. The local SQLite initializer advances its independent schema version to 9. Migrate before starting updated workers. Drain older workers first because they do not enforce the generation check. Stop login traffic and expire pending Redis transactions before any downgrade or database restore. Recovery state can be lost on rollback.
