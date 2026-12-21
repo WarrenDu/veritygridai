@@ -162,6 +162,14 @@ The example returns `ALLOW`. Change the amount to `150.00` for `REQUIRE_APPROVAL
 
 To apply the rules, send `{"version":"refund-v2","rules":{...}}` to the policy publication endpoint. Use a unique version per organization. Later versions apply to new executions, and prior approvals require a new request after a policy or credential change.
 
+### Restrict tools by side effect
+
+Add `"effect_rules": {"financial": "REQUIRE_APPROVAL"}` to the rules above to require review even for the `50.00` refund. Preview returns `EFFECT_APPROVAL_REQUIRED` when the ordinary evaluator would allow it. Only execution opens a request. Change the rule to `"BLOCK"` to stop new financial actions, including approved actions awaiting execution.
+
+The keys `read_only`, `write` and `financial` match the exact class assigned by the server registry. A `write` rule does not cover `financial`. Only the financial refund contract is currently enabled. The only accepted values are `BLOCK` and `REQUIRE_APPROVAL`. Omitting a class leaves its existing checks intact. An effect rule cannot grant tool access, make invalid inputs valid, bypass limits or authorize an unsupported version.
+
+Upgrade every gateway before publishing a policy with these rules. Older gateways reject unknown policy fields. Completed retries still return recorded results, and existing reservations retain their recovery path.
+
 ### Restrict refunds to specific orders
 
 Add `"allow_orders": ["ORDER-1024"]` to the proposed rules above. Preview with `ORDER-1024` to test the normal refund policy, then try `ORDER-2000` to see `UNAUTHORIZED_RESOURCE`. Publish the rules to apply the restriction to advisory verification and new executions for that agent.

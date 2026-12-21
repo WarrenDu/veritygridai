@@ -1,8 +1,45 @@
 from hypothesis import given, strategies as st
 
 from app.models import Policy
-from app.policies import PolicyEngine
+from app.policies import PolicyEngine, RefundPolicy
 import pytest
+
+
+def test_effect_rules_legacy_publication_and_unknown_evaluator(monkeypatch):
+    from app.tool_registry import REFUND_V1
+
+    rules = {"allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "200", "approval_threshold": "100"}
+    assert "effect_rules" not in RefundPolicy.model_validate(rules).stored_rules()
+    future = REFUND_V1.model_copy(update={"version": "2"})
+    monkeypatch.setattr("app.policies.get_contract", lambda name, version: future)
+    policy = Policy(rules={**rules, "effect_rules": {"financial": "REQUIRE_APPROVAL"}})
+    result = PolicyEngine().evaluate(policy, "agent", "issue_refund", {"order_id": "ORDER-1", "amount": "2"}, version="2")
+    assert result["decision"] == "BLOCK" and result["reason_codes"] == ["UNSUPPORTED_TOOL"]
+
+
+@pytest.mark.parametrize(("overrides", "amount", "reason"), [
+    ({}, "5", "EFFECT_APPROVAL_REQUIRED"),
+    ({"effect_rules": {"write": "BLOCK"}}, "5", "POLICY_ALLOW"),
+    ({"effect_rules": {"financial": "BLOCK"}}, "101", "EXPLICIT_EFFECT_DENY"),
+    ({"effect_rules": {"financial": "ALLOW"}}, "5", "INVALID_POLICY"),
+    ({"effect_rules": {"unknown": "BLOCK"}}, "5", "INVALID_POLICY"),
+    ({"effect_rules": {"financial": True}}, "5", "INVALID_POLICY"),
+    ({"allow_tools": []}, "5", "UNAUTHORIZED_TOOL"),
+    ({"agent_denies": {"agent": ["issue_refund"]}}, "5", "EXPLICIT_TOOL_DENY"),
+    ({"deny_orders": ["ORDER-1"]}, "5", "EXPLICIT_RESOURCE_DENY"),
+    ({"allow_orders": []}, "5", "UNAUTHORIZED_RESOURCE"),
+    ({}, "0", "INVALID_AMOUNT"),
+    ({}, "101", "HUMAN_APPROVAL_REQUIRED"),
+    ({}, "201", "DAILY_LIMIT_EXCEEDED"),
+    ({"monthly_limit": "150"}, "151", "MONTHLY_LIMIT_EXCEEDED"),
+])
+def test_effect_rules_only_tighten_authorization(overrides, amount, reason):
+    policy = Policy(rules={
+        "allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "200",
+        "approval_threshold": "100", "effect_rules": {"financial": "REQUIRE_APPROVAL"}, **overrides,
+    })
+    result = PolicyEngine().evaluate(policy, "agent", "issue_refund", {"order_id": "ORDER-1", "amount": amount})
+    assert result["reason_codes"] == [reason]
 
 
 @given(st.integers(min_value=1, max_value=100_000))

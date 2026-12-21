@@ -39,6 +39,8 @@ Treat tool names, parameters and tenant registration rows as data. Only the serv
 
 Keep published input semantics immutable and assign changed contracts new versions. The existing approval fingerprint includes the selected version. Preserve completed execution replay and reconciliation of already reserved refunds when a tool is disabled. Reassess idempotency across versions before enabling a second executable contract.
 
+Side-effect restrictions use the exact classification from the resolved server contract. An effect block overrides an agent grant. A review requirement can only narrow an otherwise allowed action. The gateway still checks the exact tool version, tool-specific rules, approval binding and execution budgets. Changing a contract's classification requires a reviewed new version.
+
 ## Organization emergency controls
 
 Only an authenticated administrator scoped to the organization can read or change its emergency controls. The durable control record is separate from per-agent policy. SQLite's immediate transaction and PostgreSQL's transaction-scoped advisory lock serialize control changes and protected execution. A dispatch that acquired the lock first can finish before the pause commits. New dispatches ordered after that commit block. The control update and attributed audit event commit together.
