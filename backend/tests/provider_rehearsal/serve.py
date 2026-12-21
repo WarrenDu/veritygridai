@@ -105,7 +105,7 @@ def main():
         return Response(asset.content, status_code=asset.status_code, media_type=asset.headers.get("content-type"))
 
     Path("server.pid").write_text(str(os.getpid()))
-    uvicorn.run(app, host="127.0.0.1", port=18444, ssl_certfile="cert.pem",
+    uvicorn.run(app, host="127.0.0.1", port=18445, ssl_certfile="cert.pem",
                 ssl_keyfile="key.pem", **server_options(",".join(settings.trusted_proxy_ips)))
 
 

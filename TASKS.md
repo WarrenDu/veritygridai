@@ -128,6 +128,7 @@
 - [x] 12.2 Add read-only OIDC configuration checks for approved endpoints, advertised capabilities, signing keys, proxy addresses and quota values. Run against both private demo signers.
 - [x] 12.2 Isolate the preview app, require separate dashboard and authorization hosts, protect error responses and check in Chrome that provider requests carry no dashboard cookies or referrer.
 - [x] 12.2 Add an opt-in anonymous HTTPS check for dashboard response protections and signed-out session data. Validate it against the local TLS preview.
+- [x] 12.2 Run the dashboard check through Nginx during private Keycloak rotation and verify scoped and deployment-wide recovery IDs on the demo VM.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before enabling browser routes.
 - [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.
 - [x] 12.2 Verify a specific emergency revocation against each affected audit chain, login generation and session state. Test cookie clearing and fresh sign-in after recovery locally.
