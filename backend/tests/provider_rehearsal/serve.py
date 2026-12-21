@@ -11,6 +11,7 @@ import httpx
 import httpx2
 from fastapi import HTTPException, Response
 from redis import Redis
+from sqlalchemy import text
 import uvicorn
 
 from app.audit import verify_audit_chain
@@ -26,7 +27,18 @@ from app.server import server_options
 
 
 def main():
-    if os.environ.get("VERITYGRID_DATABASE_URL") != "sqlite:///rehearsal.db":
+    url = os.environ.get("VERITYGRID_DATABASE_URL")
+    postgres = url == "postgresql+psycopg://veritygrid@127.0.0.1:15432/veritygrid"
+    if postgres:
+        if os.environ.get("PGPASSFILE") != str(Path.cwd() / "pgpass"):
+            raise RuntimeError("Expected the private rehearsal password file")
+        with SessionLocal() as db:
+            role = db.execute(text(
+                "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = current_user"
+            )).one()
+            if tuple(role) != ("veritygrid", False, False, False):
+                raise RuntimeError("Expected the restricted application role")
+    elif url != "sqlite:///rehearsal.db":
         raise RuntimeError("A disposable rehearsal database is required")
     if sys.argv[1:] == ["--grant-id"]:
         with SessionLocal() as db:
@@ -61,10 +73,13 @@ def main():
             if [r.payload["user_id"] for r in events if r.payload["event"] == "reviewer_approved"] != [grant.user_id]:
                 raise RuntimeError("Reviewer grant audit mismatch")
             subject = json.loads(Path("client.json").read_text())["reviewer"]
+            markers = [subject, grant.user_id]
+            if postgres:
+                markers.append(Path("pgpass").read_text().strip().rsplit(":", 1)[1])
             for path in ("access1.log", "server1.log", "access2.log", "server2.log"):
                 logs = Path(path).read_text()
-                if subject in logs or grant.user_id in logs:
-                    raise RuntimeError("Reviewer identifier in logs")
+                if any(marker in logs for marker in markers):
+                    raise RuntimeError("Sensitive rehearsal value in logs")
             disabled, = [r.payload for r in events if r.payload["event"] == "reviewer_disabled"]
             if grant.disabled_at is None or disabled["user_id"] != grant.user_id or disabled["revoked_count"] != 1:
                 raise RuntimeError("Reviewer disablement audit mismatch")

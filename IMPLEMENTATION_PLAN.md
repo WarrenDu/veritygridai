@@ -205,13 +205,21 @@ docker build -t vg-rehearsal-dashboard:local dashboard
 DASHBOARD_IMAGE=vg-rehearsal-dashboard:local bash backend/tests/provider_rehearsal/run.sh demo-vm
 ```
 
-The runner creates a private temporary workspace and realm with random credentials. It migrates a fresh SQLite database to head and enrolls the synthetic subject as alpha administrator and beta reviewer. It exchanges phase markers with Chrome through pipes. Avoid shell tracing. No operator-supplied password or production database URL is needed.
+The runner creates a private temporary workspace and realm with random credentials. It migrates a fresh database to head and enrolls the synthetic subject as alpha administrator and beta reviewer. It exchanges phase markers with Chrome through pipes. Avoid shell tracing. No operator-supplied password or production database URL is needed.
+
+SQLite is the default. To run the same drill with PostgreSQL 17, reserve loopback port 15432 on the host and VM and run the following command using the same dashboard build.
+
+```bash
+REHEARSAL_DATABASE=postgres DASHBOARD_IMAGE=vg-rehearsal-dashboard:local bash backend/tests/provider_rehearsal/run.sh demo-vm
+```
+
+The PostgreSQL container stores data in temporary memory-backed storage and uses `deploy/postgres-init.sql` to create the application role. Only the application password is copied to the VM in a private libpq password file. Both workers connect over SSH forwarding and check that the database user is `veritygrid` without superuser, database creation or role creation privileges. The runner checks the proxy and gateway logs for the application password. Never substitute a deployment database.
 
 A passing run verifies current and pending login invalidation for alpha, continued beta access, fresh authentication, logout, denial of beta administrator access, deployment-wide revocation, both audit chains and callback query suppression. The runner stops temporary services and removes its test directories on exit. After an interrupted SSH connection, check the VM for remaining test processes and temporary files. Never reuse test keys or realm settings.
 
 ### Proxy, expiry and signing key checks
 
-- The fixture seeds one disposable SQLite database before starting two independent gateway processes. Each has its own Redis connection. Nginx sends login starts to the first process and callbacks to the second. The test-only `replica` parameter selects between two fixed loopback ports for quota and session checks. Keep this routing confined to the private rehearsal.
+- The fixture seeds one disposable database before starting two independent gateway processes. Each has its own Redis connection. Nginx sends login starts to the first process and callbacks to the second. The test-only `replica` parameter selects between two fixed loopback ports for quota and session checks. Keep this routing confined to the private rehearsal.
 - For reviewer disablement, scoped recovery, idle expiry, absolute expiry and deployment-wide recovery, Chrome copies the original cookies into a separate browser context before checking either process. Both processes must independently reject the session and clear the cookies. The proxy log records the upstream address without query strings so the runner can verify routing.
 - Nginx terminates browser TLS and verifies TLS on the next hop. It overwrites forwarding headers and logs only the peer, method, path and status. Sixteen invalid callbacks from one loopback peer supply different claimed addresses. The gateway must throttle request sixteen and continue to serve Chrome on a different peer. The drill checks both proxy and gateway logs for query markers.
 - Chrome checks the session and CSRF cookies for Secure, SameSite, host, path, eight-hour lifetime and expected JavaScript visibility. The VM ages two disposable database rows to simulate the 30-minute idle and eight-hour absolute deadlines without changing host clocks. Chrome must receive a signed-out response and lose both cookies on refresh. Expired rows still count as unrevoked records during the final reset.
@@ -220,6 +228,8 @@ A passing run verifies current and pending login invalidation for alpha, continu
 Before enabling public sign-in, repeat the checks with the intended issuer, proxy topology, certificate chain, quotas, application replicas and telemetry. The local fixture assumes exclusive loopback access and cannot establish production readiness on its own.
 
 ### Private rehearsal result, 2026-12-21 UTC
+
+The run based on `f48f8ea` passed with PostgreSQL 17 and again with SQLite. Both runs exercised the same Keycloak and Chrome flow across two gateway processes. Each verified scoped and deployment-wide recovery, both audit chains, reviewer disablement, shared quotas, expiry and key retirement. PostgreSQL ran on the test host with a temporary data directory. Managed database failover and deployment network behavior remain outside this drill.
 
 The follow-up run based on `ab1b6bc` passed with two gateway processes on one disposable VM. The proxy log confirmed that login starts and callbacks reached different processes. Alternating callback requests across the two processes triggered the shared limit on request 16. Both processes acknowledged key retirement. Scoped and deployment-wide recovery checks found zero unrevoked records in their respective scopes. This covers shared state on one VM. Repeat the checks on the intended deployment with its actual database, replicas and proxy configuration.
 
