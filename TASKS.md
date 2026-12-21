@@ -143,4 +143,5 @@
 - [x] Report the full expired reviewer backlog and oldest overdue age per organization from a read-only trusted-host command.
 - [x] Look up reviewer decisions and subsequent disablement by request ID on a trusted host after verifying the organization's stored audit chain.
 - [x] Allow operators to require a signed checkpoint covering the entire audit history used for a reviewer outcome.
+- [x] Add read-only onboarding checks for the selected issuer, active administrator, host actor and pending request timing. Document the deployment evidence needed for review.
 - [ ] Review the proposed 24-hour window, host attribution, cleanup schedule and independent identity verification before exposing administrator decision routes.

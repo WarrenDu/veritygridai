@@ -636,6 +636,20 @@ The gateway container uses `python -m app.server` to omit query strings from acc
 
 ## Reviewer onboarding preview (12.3)
 
+### Check reviewer onboarding before staging
+
+From `backend` on a trusted host, explicitly set `VERITYGRID_DATABASE_URL` and run this read-only check under the account that will stage requests. Use the exact issuer configured for browser sign-in.
+
+```powershell
+python -m app.reviewers --organization example-org --confirm-organization example-org --preflight-issuer https://login.example.org
+```
+
+Exit code 0 means the local checks passed. Exit code 3 means the JSON report has findings. Check for an active administrator with the selected issuer, expired requests awaiting cleanup, future timestamps and unexpired requests staged for another issuer. The single-provider preview cannot approve those mismatched requests. Investigate the issuer and staging record before taking action. Other exit codes mean the check failed.
+
+The report contains the local host account and review window. Keep it with restricted operational records. The command does not contact the provider, verify a person's identity, schedule cleanup or enable routes. Complete the [deployment review](IMPLEMENTATION_PLAN.md#reviewer-onboarding-deployment-review) separately.
+
+### Stage a reviewer
+
 On a trusted host with an explicitly configured `VERITYGRID_DATABASE_URL`, a database operator can stage an independently verified, previously unenrolled identity for an organization that already has an active human administrator. From backend, replace the example values and enter the exact provider subject at the hidden prompt.
 
 ```powershell
