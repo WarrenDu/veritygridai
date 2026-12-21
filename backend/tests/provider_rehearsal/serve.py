@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import ssl
+import subprocess
 import sys
 
 import httpx
@@ -17,13 +18,48 @@ import uvicorn
 from app.audit import verify_audit_chain
 from app.db import SessionLocal
 from app.identities import bootstrap_admin
-from app.models import AuditRecord, OperatorSession, Organization, OrganizationMembership, utcnow
+from app.models import AuditRecord, OperatorSession, Organization, OrganizationMembership, PendingReviewer, utcnow
 from app.oidc import LoginFlow
 from app.oidc_preflight import check_provider, load_settings
 from app.oidc_browser import browser_preview
 from app.rate_limit import LoginRateLimiter
-from app.reviewers import stage
+from app.reviewers import CLEANUP_LIMIT, REVIEW_WINDOW, cleanup_status, expire, onboarding_preflight, stage
 from app.server import server_options
+
+
+def cleanup_reviewers(issuer, subject):
+    # The browser has already attempted to approve the expired candidate.
+    with SessionLocal() as db:
+        candidate = db.query(PendingReviewer).filter_by(organization_id="alpha", subject=subject).one()
+        if candidate.issuer != issuer or cleanup_status(db, organization_id="alpha")["expired_count"] != 1:
+            raise RuntimeError("Unexpected expired candidate")
+        original_id = candidate.id
+    for i in range(CLEANUP_LIMIT):
+        with SessionLocal() as db:
+            stage(db, organization_id="alpha", issuer=issuer, subject=f"cleanup-fixture-{i}")
+    with SessionLocal.begin() as db:
+        db.query(PendingReviewer).filter_by(organization_id="alpha").filter(PendingReviewer.id != original_id).update({
+            PendingReviewer.created_at: utcnow() - REVIEW_WINDOW,
+        })
+    for count in (CLEANUP_LIMIT + 1, 1, 0):
+        status = subprocess.run([
+            sys.executable, "-m", "app.reviewers", "--organization", "alpha",
+            "--confirm-organization", "alpha", "--cleanup-status",
+        ], capture_output=True, timeout=15)
+        if status.returncode != (3 if count else 0) or json.loads(status.stdout)["expired_count"] != count:
+            raise RuntimeError("Unexpected reviewer cleanup status")
+        if count:
+            for apply in (False, True):
+                with SessionLocal() as db:
+                    if expire(db, organization_id="alpha", apply=apply) != min(count, CLEANUP_LIMIT):
+                        raise RuntimeError("Unexpected reviewer cleanup batch")
+    with SessionLocal() as db:
+        stage(db, organization_id="alpha", issuer=issuer, subject=subject)
+        report = onboarding_preflight(db, organization_id="alpha", issuer=issuer)
+        if (report["host_actor"] != f"host:uid:{os.geteuid()}" or not report["active_admin_for_issuer"]
+                or report["expired_count"] or report["future_count"] or report["eligible_other_issuer_count"]):
+            raise RuntimeError("Reviewer preflight failed after cleanup")
+    print("Reviewer backlog monitored, previewed and cleared in two batches")
 
 
 def main():
@@ -45,6 +81,11 @@ def main():
             events = db.query(AuditRecord).filter_by(organization_id="alpha")
             grant, = [r.payload for r in events if r.payload["event"] == "reviewer_approved"]
             print(grant["user_id"])
+        return
+    if sys.argv[1:] == ["--age-request"]:
+        with SessionLocal.begin() as db:
+            request = db.query(PendingReviewer).filter_by(organization_id="alpha").one()
+            request.created_at = utcnow() - REVIEW_WINDOW
         return
     if sys.argv[1:] == ["--age-sessions"]:
         # Only the disposable database is modified. Never alter a system clock.
@@ -70,7 +111,17 @@ def main():
                     raise RuntimeError("Recovery audit mismatch")
             grant = db.query(OrganizationMembership).filter_by(organization_id="alpha", role="REVIEWER").one()
             events = db.query(AuditRecord).filter_by(organization_id="alpha")
-            if [r.payload["user_id"] for r in events if r.payload["event"] == "reviewer_approved"] != [grant.user_id]:
+            host_events = [r.payload for r in events if r.payload["event"] in ("reviewer_staged", "reviewer_expired")]
+            staged = {e["request_id"] for e in host_events if e["event"] == "reviewer_staged"}
+            expired = {e["request_id"] for e in host_events if e["event"] == "reviewer_expired"}
+            approval, = [r.payload for r in events if r.payload["event"] == "reviewer_approved"]
+            admin = db.query(OrganizationMembership).filter_by(organization_id="alpha", role="ADMIN").one()
+            if (len(expired) != CLEANUP_LIMIT + 1 or len(host_events) != 2 * len(expired) + 1 or not expired < staged
+                    or staged - expired != {approval["request_id"]}
+                    or any(e["operator_id"] != f"host:uid:{os.geteuid()}" for e in host_events)
+                    or approval["operator_id"] != "user:" + admin.user_id):
+                raise RuntimeError("Reviewer lifecycle audit mismatch")
+            if approval["user_id"] != grant.user_id:
                 raise RuntimeError("Reviewer grant audit mismatch")
             subject = json.loads(Path("client.json").read_text())["reviewer"]
             markers = [subject, grant.user_id]
@@ -89,6 +140,9 @@ def main():
     client = json.loads(Path("client.json").read_text())
     context = ssl.create_default_context(cafile="cert.pem")
     settings = load_settings(Path("overlap.json"))
+    if sys.argv[1:] == ["--cleanup-reviewers"]:
+        cleanup_reviewers(settings.issuer, client["reviewer"])
+        return
     if sys.argv[1:] == ["--seed"]:
         with SessionLocal.begin() as db:
             db.add_all(Organization(id=name, name=name) for name in ("alpha", "beta"))
