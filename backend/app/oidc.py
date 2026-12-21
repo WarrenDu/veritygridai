@@ -1,6 +1,7 @@
 """Single-provider OIDC integration for review. No routes installed on the gateway."""
 from dataclasses import dataclass, field
 from hashlib import sha256
+from ipaddress import ip_address
 import json
 import re
 from secrets import token_urlsafe
@@ -27,6 +28,23 @@ def validate_endpoint(value: str) -> None:
             or "#" in value or "?" in value or chr(92) in value or not value.isprintable()
             or any(c.isspace() for c in value)):
         raise ValueError("Expected a fixed HTTPS provider URL")
+
+
+def validate_browser_hosts(origin: str, authorization_endpoint: str) -> None:
+    """Host-only cookies cross ports. Keep the browser-facing provider separate."""
+
+    def cookie_host(url):
+        host = urlsplit(url).hostname.rstrip(".")
+        try:
+            return ip_address(host)
+        except ValueError:
+            # Browsers also interpret short, hexadecimal and octal IPv4 spellings.
+            if not host or re.fullmatch(r"(?:[0-9]+|0x[0-9a-f]*)", host.split(".")[-1]):
+                raise ValueError("Expected a canonical browser host")
+            return host
+
+    if cookie_host(origin) == cookie_host(authorization_endpoint):
+        raise ValueError("Dashboard and authorization endpoint require distinct hosts")
 
 
 def pin_keys(public_keys: KeySet) -> KeySet:
@@ -63,6 +81,7 @@ class Provider:
                        for v in (self.client_id, self.client_secret))):
             raise ValueError("Invalid client configuration")
 
+        validate_browser_hosts(self.origin, self.authorization_endpoint)
         object.__setattr__(self, "_verification_keys", pin_keys(self.public_keys))
 
     def verify_signature(self, token):

@@ -126,7 +126,8 @@
 - [x] 12.2 Verify Nginx forwarding, per-peer quotas, query suppression, browser cookie flags and simulated idle and absolute expiry on the private demo.
 - [x] 12.2 Rehearse signing key overlap, retirement and fresh sign-in with two independent Keycloak signers behind a fixed issuer.
 - [x] 12.2 Add read-only OIDC configuration checks for approved endpoints, advertised capabilities, signing keys, proxy addresses and quota values. Run against both private demo signers.
-- [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before mounting the browser router.
+- [x] 12.2 Isolate the preview app, require separate dashboard and authorization hosts, protect error responses and check in Chrome that provider requests carry no dashboard cookies or referrer.
+- [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before enabling browser routes.
 - [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
 

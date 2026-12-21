@@ -106,6 +106,11 @@ preflight() {
 }
 preflight overlap
 curl -fs --retry 10 --retry-connrefused --retry-delay 1 --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null
+status=$(curl -sS --cacert "$work/cert.pem" -o /dev/null -w '%{http_code}' \
+    -H "Host: unexpected.invalid" -H "X-Forwarded-Host: 127.0.0.1:18444" \
+    "https://127.0.0.1:18444/auth/callback?code=log-canary-host")
+[[ "$status" == 421 ]]
+echo "Unexpected dashboard authority rejected at the proxy"
 # One real peer, sixteen different spoofed identities. Leave Chrome's bucket untouched.
 for i in {1..16}; do
     status=$(curl -sS --interface 127.0.0.2 --cacert "$work/cert.pem" -o /dev/null -w '%{http_code}' \

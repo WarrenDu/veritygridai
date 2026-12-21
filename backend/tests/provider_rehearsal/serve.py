@@ -9,7 +9,7 @@ import sys
 
 import httpx
 import httpx2
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import HTTPException, Response
 from redis import Redis
 import uvicorn
 
@@ -19,7 +19,7 @@ from app.identities import bootstrap_admin
 from app.models import AuditRecord, OperatorSession, Organization, OrganizationMembership, utcnow
 from app.oidc import LoginFlow
 from app.oidc_preflight import check_provider, load_settings
-from app.oidc_browser import browser_router
+from app.oidc_browser import browser_preview
 from app.rate_limit import LoginRateLimiter
 from app.reviewers import stage
 from app.server import server_options
@@ -94,9 +94,8 @@ def main():
     with SessionLocal.begin() as db:
         db.add(OrganizationMembership(organization_id="beta", user_id=user, role="REVIEWER"))
 
-    app = FastAPI(openapi_url=None)
     limiter = LoginRateLimiter(redis, settings.requests_per_window, settings.window_seconds)
-    app.include_router(browser_router(login, SessionLocal, limiter=limiter))
+    app = browser_preview(login, SessionLocal, limiter=limiter)
 
     @app.get("/{path:path}")
     def dashboard(path: str):
