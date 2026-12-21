@@ -23,7 +23,7 @@ from app.oidc import LoginFlow
 from app.oidc_preflight import check_provider, load_settings
 from app.oidc_browser import browser_preview
 from app.rate_limit import LoginRateLimiter
-from app.reviewers import CLEANUP_LIMIT, REVIEW_WINDOW, cleanup_status, expire, onboarding_preflight, stage
+from app.reviewers import CLEANUP_LIMIT, REVIEW_WINDOW, cleanup_status, expire, onboarding_preflight, request_outcome, stage
 from app.server import server_options
 
 
@@ -134,6 +134,13 @@ def main():
             disabled, = [r.payload for r in events if r.payload["event"] == "reviewer_disabled"]
             if grant.disabled_at is None or disabled["user_id"] != grant.user_id or disabled["revoked_count"] != 1:
                 raise RuntimeError("Reviewer disablement audit mismatch")
+            report = request_outcome(db, organization_id="alpha", request_id=approval["request_id"], include_actors=True)
+            if [(row["event"], row["operator_id"]) for row in report["actors"]] != [
+                ("reviewer_staged", f"host:uid:{os.geteuid()}"),
+                ("reviewer_approved", "user:" + admin.user_id),
+                ("reviewer_disabled", "user:" + admin.user_id),
+            ]:
+                raise RuntimeError("Reviewer actor report mismatch")
             if db.query(OperatorSession).filter_by(revoked_at=None).count():
                 raise RuntimeError("Unrevoked browser session")
         return

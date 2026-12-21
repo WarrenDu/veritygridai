@@ -311,7 +311,7 @@ Keep administrator routes private until the deployment owner records the followi
 | Review item | Evidence to collect |
 | --- | --- |
 | Decision window | Confirm the proposed 24 hours fits staffed review hours. Check clock synchronization across staging, browser and cleanup hosts. Investigate future timestamps. Verify a synthetic request becomes ineligible at the deadline even before cleanup. |
-| Host attribution | Run the check as each staging and cleanup account. Compare `host_actor` with a synthetic audit event and independent host login records. Document how shared UIDs, service accounts or elevated sessions map back to an individual. |
+| Host attribution | Run the check as each staging and cleanup account. Use `--request-outcome REQUEST_ID --include-actors` on synthetic requests to compare each recorded operator with the expected `host_actor` or administrator ID and independent login records. Investigate missing actors. Document how shared UIDs, service accounts or elevated sessions map back to an individual. |
 | Cleanup | Name the owner, interval and escalation contact. Rehearse monitoring, preview and audited removal on isolated data. Confirm monitoring detects missed runs and a backlog larger than one batch. Record how long expired identities may remain reserved. |
 | Independent verification | Have a separate administrator sign in and check the organization and request ID against the trusted staging record. Obtain the exact issuer and subject from an independently authenticated provider source. Demonstrate that a mismatched subject fails and a matching synthetic approval grants only reviewer access. Check the audit actors and confirm request bodies are absent from logs. |
 

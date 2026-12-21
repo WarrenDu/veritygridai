@@ -155,4 +155,5 @@
 - [x] Add read-only onboarding checks for the selected issuer, active administrator, host actor and pending request timing. Document the deployment evidence needed for review.
 - [x] Rehearse stale approval denial, two-batch cleanup, restaging and subject mismatch in the private Keycloak workflow. Check host and administrator audit attribution.
 - [x] Require an active administrator in the target organization for the exact issuer at staging and preserve rejection of older mismatched requests.
+- [x] Add opt-in attribution to verified reviewer request outcomes for staging, cleanup, decisions and disablement.
 - [ ] Review the proposed 24-hour window, host attribution, cleanup schedule and independent identity verification before exposing administrator decision routes.

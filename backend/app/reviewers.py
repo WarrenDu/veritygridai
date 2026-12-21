@@ -52,11 +52,20 @@ def pending_summary(db: Session, organization_id: str) -> dict:
     return {"items": items, "has_more": len(rows) > QUEUE_LIMIT}
 
 
-def request_outcome(db: Session, *, organization_id: str, request_id: str, require_checkpoint: bool = False) -> dict:
+def request_outcome(db: Session, *, organization_id: str, request_id: str, require_checkpoint: bool = False,
+                    include_actors: bool = False) -> dict:
     """Report recorded events only. A historical grant does not establish current access."""
     if str(UUID(request_id)) != request_id:
         raise ValueError("Invalid request ID")
     result = {}
+    actors = []
+
+    def record_actor(sequence, payload):
+        if include_actors:
+            actor = payload.get("operator_id")
+            if actor is not None and (not isinstance(actor, str) or not actor.strip() or not actor.isprintable()):
+                raise ValueError("Invalid reviewer audit actor")
+            actors.append({"sequence": sequence, "event": payload["event"], "operator_id": actor})
 
     def collect(sequence, payload):
         if not isinstance(payload, dict):
@@ -64,6 +73,7 @@ def request_outcome(db: Session, *, organization_id: str, request_id: str, requi
         event = payload.get("event")
         if event == "reviewer_disabled" and "user_id" in result and payload.get("user_id") == result["user_id"]:
             result["disabled_sequence"] = sequence
+            record_actor(sequence, payload)
             return
         if payload.get("request_id") != request_id or event not in (
             "reviewer_staged", "reviewer_approved", "reviewer_rejected", "reviewer_expired",
@@ -80,6 +90,7 @@ def request_outcome(db: Session, *, organization_id: str, request_id: str, requi
                 raise ValueError("Invalid grant ID")
             result["user_id"] = user_id
         result.update(outcome=event.removeprefix("reviewer_"), event_sequence=sequence)
+        record_actor(sequence, payload)
 
     head = verified_audit_head(db, organization_id, visit=collect)
     if head is None or not result:
@@ -89,6 +100,8 @@ def request_outcome(db: Session, *, organization_id: str, request_id: str, requi
         if body is None or head != (body.sequence, body.record_hash):
             raise ValueError("Checkpoint does not cover the verified history")
         result["checkpoint_sequence"] = body.sequence
+    if include_actors:
+        result["actors"] = actors
     return {"verified_through": head[0], **result}
 
 
@@ -241,6 +254,7 @@ def main(argv=None):
     parser.add_argument("--organization", required=True)
     parser.add_argument("--confirm-organization", required=True)
     parser.add_argument("--require-checkpoint", action="store_true", help="Require a signed checkpoint at the audit head")
+    parser.add_argument("--include-actors", action="store_true", help="Include recorded operator IDs in a request outcome")
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--issuer", help="Stage a new reviewer for this issuer")
     modes.add_argument("--preflight-issuer", metavar="ISSUER", help="Check local onboarding prerequisites without changes")
@@ -251,6 +265,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.require_checkpoint and args.request_outcome is None:
         parser.error("--require-checkpoint requires --request-outcome")
+    if args.include_actors and args.request_outcome is None:
+        parser.error("--include-actors requires --request-outcome")
     if not os.getenv("VERITYGRID_DATABASE_URL") or not args.organization or args.organization != args.confirm_organization:
         parser.error("Set an explicit database URL and confirm the target organization.")
     try:
@@ -265,7 +281,7 @@ def main(argv=None):
         if args.request_outcome is not None:
             with SessionLocal() as db:
                 outcome = request_outcome(db, organization_id=args.organization, request_id=args.request_outcome,
-                                          require_checkpoint=args.require_checkpoint)
+                                          require_checkpoint=args.require_checkpoint, include_actors=args.include_actors)
             print(json.dumps(outcome))
             return
         if args.cleanup_status:
