@@ -236,3 +236,18 @@ The private router accepts a same-origin POST to `/auth/reviewers/decision` with
 The isolated dashboard sends `POST /auth/reviewers/disable` with the organization, a canonical local user UUID and the explicit decision `disable`. This route uses the same origin, session, CSRF and strict JSON checks with its own rate limit. The server resolves the current reviewer membership and writes its disablement, session revocations and audit event in one transaction. No migration is required. The private Keycloak rehearsal signs in a second synthetic user after approval, obtains the grant ID from the trusted audit record, disables that reviewer and verifies session rejection and denial of a new sign-in.
 
 Cleanup is a separate trusted-host operation. Expiry blocks decisions even when cleanup has not run. Removing expired records releases the issuer and subject reservation. A failure to append any audit event rolls back that batch. Before deployment, agree on retention, monitoring for cleanup failures and how administrators will verify each request independently.
+
+### Reviewer onboarding deployment review
+
+Local review found a difference between staging and approval. Staging accepts any active human administrator in the organization, while approval uses the browser provider's exact issuer. Run `--preflight-issuer` for each organization using the approved provider configuration. The report is a snapshot. A matching administrator record does not establish that the administrator can sign in.
+
+Keep administrator routes private until the deployment owner records the following evidence for each environment. Record the date, responsible operators and evidence references without copying provider subjects or credentials into the review.
+
+| Review item | Evidence to collect |
+| --- | --- |
+| Decision window | Confirm the proposed 24 hours fits staffed review hours. Check clock synchronization across staging, browser and cleanup hosts. Investigate future timestamps. Verify a synthetic request becomes ineligible at the deadline even before cleanup. |
+| Host attribution | Run the check as each staging and cleanup account. Compare `host_actor` with a synthetic audit event and independent host login records. Document how shared UIDs, service accounts or elevated sessions map back to an individual. |
+| Cleanup | Name the owner, interval and escalation contact. Rehearse monitoring, preview and audited removal on isolated data. Confirm monitoring detects missed runs and a backlog larger than one batch. Record how long expired identities may remain reserved. |
+| Independent verification | Have a separate administrator sign in and check the organization and request ID against the trusted staging record. Obtain the exact issuer and subject from an independently authenticated provider source. Demonstrate that a mismatched subject fails and a matching synthetic approval grants only reviewer access. Check the audit actors and confirm request bodies are absent from logs. |
+
+Record unresolved exceptions and keep the rollout decision open until the deployment owner has reviewed them. A successful preflight alone cannot establish separation of duties or candidate ownership.

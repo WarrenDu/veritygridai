@@ -311,6 +311,57 @@ def test_request_outcome_withholds_results_on_failure(identity_store, admins, st
         assert not capsys.readouterr().out
 
 
+def test_onboarding_preflight_scopes_checks_and_omits_candidates(identity_store, admins, monkeypatch, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    monkeypatch.setattr(reviewers, "_host_actor", lambda: "host:uid:123")
+    now = utcnow()
+    monkeypatch.setattr(reviewers, "utcnow", lambda: now)
+    args = ["--organization", "a", "--confirm-organization", "a", "--preflight-issuer"]
+    other = "https://other.example"
+    with identity_store.begin() as db:
+        db.add(PendingReviewer(organization_id="b", issuer=other, subject="private", created_at=now))
+        db.add(PendingReviewer(organization_id="a", issuer=ISSUER, subject=SUBJECT, created_at=now))
+    reviewers.main(args + [ISSUER])
+    clear = {"host_actor": "host:uid:123", "review_window_seconds": 86400, "active_admin_for_issuer": True,
+             "expired_count": 0, "future_count": 0, "eligible_other_issuer_count": 0}
+    assert json.loads(capsys.readouterr().out) == clear
+
+    def findings(issuer):
+        with pytest.raises(SystemExit) as error:
+            reviewers.main(args + [issuer])
+        assert error.value.code == 3
+        return json.loads(capsys.readouterr().out)
+
+    assert findings(other) == {**clear, "active_admin_for_issuer": False, "eligible_other_issuer_count": 1}
+    with identity_store.begin() as db:
+        for age in (-1, 86399, 86400):
+            db.add(PendingReviewer(organization_id="a", issuer=other, subject=str(age),
+                                   created_at=now - timedelta(seconds=age)))
+        db.scalar(select(UserIdentity).where(UserIdentity.subject == "a")).disabled_at = now
+    assert findings(ISSUER) == {**clear, "active_admin_for_issuer": False, "expired_count": 1,
+                                "future_count": 1, "eligible_other_issuer_count": 1}
+    with identity_store() as db:
+        assert len(db.scalars(select(PendingReviewer)).all()) == 5
+        assert db.scalar(select(AuditRecord).where(AuditRecord.payload["event"].as_string() == "reviewer_expired")) is None
+
+
+def test_onboarding_preflight_fails_without_attribution(identity_store, monkeypatch, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+
+    def unavailable():
+        raise OSError("private host information")
+
+    monkeypatch.setattr(reviewers, "_host_actor", unavailable)
+    for org, issuer in [("missing", ISSUER), ("a", "http://invalid"), ("a", ISSUER)]:
+        args = ["--organization", org, "--confirm-organization", org, "--preflight-issuer", issuer]
+        with pytest.raises(SystemExit, match="Reviewer operation failed") as error:
+            reviewers.main(args)
+        assert "private" not in str(error.value)
+        assert not capsys.readouterr().out
+
+
 def test_cleanup_status_reports_full_scoped_backlog(identity_store, monkeypatch, capsys):
     monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
     monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")

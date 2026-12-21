@@ -12,12 +12,17 @@ from .db import SessionLocal, write_transaction
 from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
 
 
-def validate_identity(issuer: str, subject: str) -> None:
+def validate_issuer(issuer: str) -> None:
     parsed = urlsplit(issuer)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
             or "?" in issuer or "#" in issuer or len(issuer) > 512
-            or any(c.isspace() for c in issuer) or not issuer.isprintable()
-            or not 1 <= len(subject) <= 255 or subject != subject.strip() or not subject.isprintable()):
+            or any(c.isspace() for c in issuer) or not issuer.isprintable()):
+        raise ValueError("Expected an HTTPS issuer.")
+
+
+def validate_identity(issuer: str, subject: str) -> None:
+    validate_issuer(issuer)
+    if not 1 <= len(subject) <= 255 or subject != subject.strip() or not subject.isprintable():
         raise ValueError("Expected an HTTPS issuer and a nonblank subject.")
 
 

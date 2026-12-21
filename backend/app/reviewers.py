@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from .audit import append_audit, verified_audit_head
 from .audit_checkpoints import configured_checkpoint
 from .db import SessionLocal, write_transaction
-from .identities import validate_identity
+from .identities import validate_identity, validate_issuer
 from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
 from .sessions import MutationProof, authorized_session, invalidate_pending_logins
 
@@ -137,17 +137,44 @@ def _existing(db, issuer, subject):
     )) is not None
 
 
+def _active_admins(organization_id):
+    return select(OrganizationMembership.user_id).join(
+        UserIdentity, UserIdentity.id == OrganizationMembership.user_id,
+    ).where(
+        OrganizationMembership.organization_id == organization_id,
+        OrganizationMembership.role == "ADMIN", OrganizationMembership.disabled_at.is_(None),
+        UserIdentity.activated_at.is_not(None), UserIdentity.disabled_at.is_(None),
+    )
+
+
+def onboarding_preflight(db: Session, *, organization_id: str, issuer: str) -> dict:
+    """Check the local prerequisites for the single-provider reviewer preview."""
+    validate_issuer(issuer)
+    if db.get(Organization, organization_id) is None:
+        raise ValueError("Unknown organization")
+    actor = _host_actor()
+    admin = db.scalar(_active_admins(organization_id).where(UserIdentity.issuer == issuer).limit(1))
+    now = utcnow()
+    expired, future, mismatched = db.execute(select(
+        func.count().filter(PendingReviewer.created_at <= now - REVIEW_WINDOW),
+        func.count().filter(PendingReviewer.created_at > now),
+        func.count().filter(*_eligible(now), PendingReviewer.issuer != issuer),
+    ).where(PendingReviewer.organization_id == organization_id)).one()
+    return {
+        "host_actor": actor,
+        "review_window_seconds": int(REVIEW_WINDOW.total_seconds()),
+        "active_admin_for_issuer": admin is not None,
+        "expired_count": expired,
+        "future_count": future,
+        "eligible_other_issuer_count": mismatched,
+    }
+
+
 def stage(db: Session, *, organization_id: str, issuer: str, subject: str) -> str:
     """Trusted host only. Independently verify the provider subject before staging."""
     validate_identity(issuer, subject)
     with write_transaction(db):
-        admin = db.scalar(select(OrganizationMembership.user_id).join(
-            UserIdentity, UserIdentity.id == OrganizationMembership.user_id,
-        ).where(
-            OrganizationMembership.organization_id == organization_id,
-            OrganizationMembership.role == "ADMIN", OrganizationMembership.disabled_at.is_(None),
-            UserIdentity.activated_at.is_not(None), UserIdentity.disabled_at.is_(None),
-        ).limit(1))
+        admin = db.scalar(_active_admins(organization_id).limit(1))
         pending = db.scalar(select(PendingReviewer.id).where(
             PendingReviewer.issuer == issuer, PendingReviewer.subject == subject,
         ))
@@ -216,6 +243,7 @@ def main(argv=None):
     parser.add_argument("--require-checkpoint", action="store_true", help="Require a signed checkpoint at the audit head")
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--issuer", help="Stage a new reviewer for this issuer")
+    modes.add_argument("--preflight-issuer", metavar="ISSUER", help="Check local onboarding prerequisites without changes")
     modes.add_argument("--request-outcome", metavar="REQUEST_ID", help="Check recorded reviewer events without changes")
     modes.add_argument("--cleanup-status", action="store_true", help="Report expired backlog as JSON, exit 3 if nonempty")
     modes.add_argument("--preview-expired", action="store_true", help="Count one batch without deleting")
@@ -226,6 +254,14 @@ def main(argv=None):
     if not os.getenv("VERITYGRID_DATABASE_URL") or not args.organization or args.organization != args.confirm_organization:
         parser.error("Set an explicit database URL and confirm the target organization.")
     try:
+        if args.preflight_issuer is not None:
+            with SessionLocal() as db:
+                report = onboarding_preflight(db, organization_id=args.organization, issuer=args.preflight_issuer)
+            print(json.dumps(report))
+            if (not report["active_admin_for_issuer"] or report["expired_count"] or report["future_count"]
+                    or report["eligible_other_issuer_count"]):
+                raise SystemExit(3)
+            return
         if args.request_outcome is not None:
             with SessionLocal() as db:
                 outcome = request_outcome(db, organization_id=args.organization, request_id=args.request_outcome,
