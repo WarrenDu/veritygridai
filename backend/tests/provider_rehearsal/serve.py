@@ -61,7 +61,7 @@ def main():
             if [r.payload["user_id"] for r in events if r.payload["event"] == "reviewer_approved"] != [grant.user_id]:
                 raise RuntimeError("Reviewer grant audit mismatch")
             subject = json.loads(Path("client.json").read_text())["reviewer"]
-            for path in ("access.log", "server.log"):
+            for path in ("access1.log", "server1.log", "access2.log", "server2.log"):
                 logs = Path(path).read_text()
                 if subject in logs or grant.user_id in logs:
                     raise RuntimeError("Reviewer identifier in logs")
@@ -74,6 +74,17 @@ def main():
     client = json.loads(Path("client.json").read_text())
     context = ssl.create_default_context(cafile="cert.pem")
     settings = load_settings(Path("overlap.json"))
+    if sys.argv[1:] == ["--seed"]:
+        with SessionLocal.begin() as db:
+            db.add_all(Organization(id=name, name=name) for name in ("alpha", "beta"))
+        with SessionLocal() as db:
+            user = bootstrap_admin(db, organization_id="alpha", issuer=settings.issuer, subject=client["subject"])
+            stage(db, organization_id="alpha", issuer=settings.issuer, subject=client["reviewer"])
+        with SessionLocal.begin() as db:
+            db.add(OrganizationMembership(organization_id="beta", user_id=user, role="REVIEWER"))
+        return
+    replica, = sys.argv[1:]
+    port = {"1": 18445, "2": 18448}[replica]
     check_provider(settings, context=context)
     provider = settings.provider(client["secret"])
     rotated = load_settings(Path("retired.json")).provider(client["secret"])
@@ -83,16 +94,9 @@ def main():
 
     def retire_original(*_):
         login.provider = rotated
-        Path("retired.ready").touch()
+        Path(f"retired{replica}.ready").touch()
 
     signal.signal(signal.SIGUSR1, retire_original)
-    with SessionLocal.begin() as db:
-        db.add_all(Organization(id=name, name=name) for name in ("alpha", "beta"))
-    with SessionLocal() as db:
-        user = bootstrap_admin(db, organization_id="alpha", issuer=settings.issuer, subject=client["subject"])
-        stage(db, organization_id="alpha", issuer=settings.issuer, subject=client["reviewer"])
-    with SessionLocal.begin() as db:
-        db.add(OrganizationMembership(organization_id="beta", user_id=user, role="REVIEWER"))
 
     limiter = LoginRateLimiter(redis, settings.requests_per_window, settings.window_seconds)
     app = browser_preview(login, SessionLocal, limiter=limiter)
@@ -104,8 +108,8 @@ def main():
         asset = httpx.get("http://127.0.0.1:13101/" + path, trust_env=False)
         return Response(asset.content, status_code=asset.status_code, media_type=asset.headers.get("content-type"))
 
-    Path("server.pid").write_text(str(os.getpid()))
-    uvicorn.run(app, host="127.0.0.1", port=18445, ssl_certfile="cert.pem",
+    Path(f"server{replica}.pid").write_text(str(os.getpid()))
+    uvicorn.run(app, host="127.0.0.1", port=port, ssl_certfile="cert.pem",
                 ssl_keyfile="key.pem", **server_options(",".join(settings.trusted_proxy_ips)))
 
 
