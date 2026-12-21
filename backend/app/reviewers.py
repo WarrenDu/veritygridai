@@ -1,12 +1,13 @@
 """Trusted-host staging and internal session-authorized reviewer administration."""
 import argparse
 from datetime import timedelta, timezone
+import json
 import os
 from getpass import GetPassWarning, getpass
 import warnings
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -47,6 +48,24 @@ def pending_summary(db: Session, organization_id: str) -> dict:
             created = created.replace(tzinfo=timezone.utc)
         items.append({"request_id": request_id, "expires_at": (created + REVIEW_WINDOW).isoformat()})
     return {"items": items, "has_more": len(rows) > QUEUE_LIMIT}
+
+
+def cleanup_status(db: Session, *, organization_id: str) -> dict:
+    """Read the entire expired backlog without loading candidate identities."""
+    if db.get(Organization, organization_id) is None:
+        raise ValueError("Unknown organization")
+    cutoff = utcnow() - REVIEW_WINDOW
+    count, oldest = db.execute(select(func.count(), func.min(PendingReviewer.created_at)).where(
+        PendingReviewer.organization_id == organization_id,
+        PendingReviewer.created_at <= cutoff,
+    )).one()
+    if oldest is not None and oldest.tzinfo is None:
+        oldest = oldest.replace(tzinfo=timezone.utc)
+    return {
+        "expired_count": count,
+        "oldest_overdue_seconds": int((cutoff - oldest).total_seconds()) if oldest is not None else None,
+        "batch_limit": CLEANUP_LIMIT,
+    }
 
 
 def expire(db: Session, *, organization_id: str, apply: bool) -> int:
@@ -154,12 +173,20 @@ def main(argv=None):
     parser.add_argument("--confirm-organization", required=True)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--issuer", help="Stage a new reviewer for this issuer")
+    modes.add_argument("--cleanup-status", action="store_true", help="Report expired backlog as JSON, exit 3 if nonempty")
     modes.add_argument("--preview-expired", action="store_true", help="Count one batch without deleting")
     modes.add_argument("--expire", action="store_true", help="Delete one batch of expired requests")
     args = parser.parse_args(argv)
     if not os.getenv("VERITYGRID_DATABASE_URL") or not args.organization or args.organization != args.confirm_organization:
         parser.error("Set an explicit database URL and confirm the target organization.")
     try:
+        if args.cleanup_status:
+            with SessionLocal() as db:
+                status = cleanup_status(db, organization_id=args.organization)
+            print(json.dumps(status))
+            if status["expired_count"]:
+                raise SystemExit(3)
+            return
         if args.preview_expired or args.expire:
             with SessionLocal() as db:
                 count = expire(db, organization_id=args.organization, apply=args.expire)

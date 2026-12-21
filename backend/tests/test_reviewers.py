@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import json
 from threading import Barrier
 
 from fastapi import HTTPException
@@ -216,6 +217,40 @@ def test_queue_is_bounded_scoped_and_minimized(identity_store, admins, monkeypat
             for i in range(6, 1, -1)
         ], "has_more": True}
         assert len(reviewers.pending_summary(db, "b")["items"]) == 1
+
+
+def test_cleanup_status_reports_full_scoped_backlog(identity_store, monkeypatch, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    monkeypatch.setattr(reviewers, "CLEANUP_LIMIT", 1)
+    now = utcnow()
+    monkeypatch.setattr(reviewers, "utcnow", lambda: now)
+    args = ["--cleanup-status", "--organization", "a", "--confirm-organization", "a"]
+    with identity_store.begin() as db:
+        for org, seconds in [("b", 900), ("a", -1), ("a", -100000)]:
+            db.add(PendingReviewer(organization_id=org, issuer=ISSUER, subject=str(seconds),
+                                   created_at=now - reviewers.REVIEW_WINDOW - timedelta(seconds=seconds)))
+    reviewers.main(args)
+    assert json.loads(capsys.readouterr().out) == {
+        "expired_count": 0, "oldest_overdue_seconds": None, "batch_limit": 1,
+    }
+    with identity_store.begin() as db:
+        for seconds in (0, 65):
+            db.add(PendingReviewer(organization_id="a", issuer=ISSUER, subject=str(seconds),
+                                   created_at=now - reviewers.REVIEW_WINDOW - timedelta(seconds=seconds)))
+    for _ in range(2):
+        with pytest.raises(SystemExit) as result:
+            reviewers.main(args)
+        assert result.value.code == 3
+        assert json.loads(capsys.readouterr().out) == {
+            "expired_count": 2, "oldest_overdue_seconds": 65, "batch_limit": 1,
+        }
+    with identity_store() as db:
+        assert db.scalar(select(AuditRecord)) is None
+    with pytest.raises(SystemExit) as error:
+        reviewers.main(["--cleanup-status", "--organization", "missing", "--confirm-organization", "missing"])
+    assert error.value.code != 3
+    assert not capsys.readouterr().out
 
 
 def test_expiry_cleanup_confirmation_audit_and_restage(identity_store, admins, monkeypatch, capsys):
