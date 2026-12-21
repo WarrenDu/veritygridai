@@ -354,3 +354,9 @@ Phase 13.1 starts from `c5344d1` after the Phase 12.4 merge. The initial deliver
 | 13.9 Validation | Test cross-tenant denial, malformed and unsupported requests, policy changes, approval replay, concurrent retries, crash recovery and refund regressions on SQLite and PostgreSQL. |
 
 The current table has one row per organization and tool name. Treat the version column as the selected contract, without creating a second grant store. Keep the task evidence schema in `task_contracts.py` independent of tool input validation. Preserve `issue_refund` semantics in `gateway.py`, `policies.py`, `downstream.py`, the SDK and MCP. A known contract alone never authorizes execution.
+
+### 13.3 Trusted adapter boundary
+
+The first implementation uses the existing synthetic refund path. The verified contract selects the refund handler. External test adapters must declare that exact contract, their account ID, deduplication lifetime and replay support. Initial submission, lookup and operator replay are distinct operations. Validate the write binding before consuming approval and again after the reservation commits. On return, compare the pending reservation and intent with the original attempt under the write lock before posting a result.
+
+Only refund v1 is executable. Keep provider selection in trusted server code. Before introducing another write contract, review how the contract version, account and recovery capabilities will remain bound to outstanding operations across upgrades.

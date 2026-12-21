@@ -173,6 +173,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 - [ ] 13.2 Generalized deterministic policy enforcement
   - [x] Apply registry side-effect restrictions across policy preview, verification and execution. Preserve explicit denials, tool-specific checks and completed retries.
 - [ ] 13.3 Trusted execution adapters
+  - [x] Bind refund writes to a server-owned contract, require explicit idempotency and replay capabilities, and recheck the reservation after downstream calls.
 - [ ] 13.4 Approval and audit integration
 - [ ] 13.5 Policy simulation and dry-run functionality
 - [ ] 13.6 SDK and MCP expansion

@@ -11,6 +11,8 @@ import pytest
 
 from sqlalchemy.orm import sessionmaker
 from app import db
+from app.downstream import Idempotency
+from app.tool_registry import REFUND_V1
 from app.environment import SyntheticRefundEnvironment
 import app.main as main_module
 
@@ -555,6 +557,8 @@ def test_concurrent_exact_retries_complete_one_intent(monkeypatch):
 
 
 class SimulatedDownstreamRefunds:
+    contract = REFUND_V1
+    idempotency = Idempotency.HOLD_LIFETIME
     adapter_id = "simulated-downstream"
     supports_recovery_replay = True
 
@@ -605,6 +609,51 @@ class SimulatedDownstreamRefunds:
         if self.lose_response:
             raise TimeoutError("Synthetic response lost after downstream commit")
         return self.lookup(operation_id, organization_id)
+
+
+def test_invalid_adapter_binding_preserves_approval_until_corrected(monkeypatch, tmp_path):
+    from app.models import ApprovalRequest, DownstreamRefund, ExecutionRecord
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db")
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        action = refund_payload(agent="approval", amount="120.00")
+        key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).status_code == 200
+        approved = {**action, "approval_id": key}
+        with monkeypatch.context() as patch:
+            patch.setattr(adapter, "contract", REFUND_V1.model_copy(update={"version": "2"}))
+            result = api.post("/api/v1/execute", json=approved).json()
+            assert result["reason_codes"] == ["INVALID_ADAPTER_BINDING"]
+        assert not adapter.submissions and not adapter.lookups
+        with db.SessionLocal() as session:
+            assert session.get(ApprovalRequest, key).consumed_at is None
+            assert session.query(DownstreamRefund).count() == session.query(ExecutionRecord).count() == 0
+        assert api.post("/api/v1/execute", json=approved).json()["execution_status"] == "SUCCEEDED"
+        assert len(adapter.submissions) == 1
+
+
+def test_changed_adapter_reservation_cannot_settle_stale_result(monkeypatch, tmp_path):
+    from app.models import DownstreamRefund, ExecutionRecord
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db")
+    original = adapter.submit
+
+    def change_binding(*args):
+        outcome = original(*args)
+        with db.SessionLocal.begin() as session:
+            session.query(DownstreamRefund).one().adapter_id = "other-account"
+        return outcome
+
+    monkeypatch.setattr(adapter, "submit", change_binding)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        for _ in range(2):
+            assert api.post("/api/v1/execute", json=refund_payload()).json()["execution_status"] == "PENDING"
+        assert len(adapter.submissions) == 1
+        with db.SessionLocal() as session:
+            assert session.query(DownstreamRefund).one().adapter_id == "other-account"
+            assert session.query(ExecutionRecord).count() == 0
 
 
 def test_refund_monitor_reconciles_holds_while_paused_without_replay(monkeypatch, tmp_path):

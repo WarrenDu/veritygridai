@@ -9,8 +9,8 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .downstream import DownstreamOutcome, DownstreamUnavailable
-from .policies import OrderID
+from .downstream import DownstreamOutcome, DownstreamUnavailable, Idempotency
+from .tool_registry import REFUND_V1, OrderID
 
 
 SANDBOX_PORT = 8765
@@ -50,6 +50,8 @@ def configured_sandbox() -> "SandboxRefundAdapter | None":
 
 
 class SandboxRefundAdapter:
+    contract = REFUND_V1
+    idempotency = Idempotency.HOLD_LIFETIME
     supports_recovery_replay = True
 
     def __init__(self, ledger_id: UUID, token: str) -> None:

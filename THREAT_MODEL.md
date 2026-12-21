@@ -53,6 +53,10 @@ For new refunds, the gateway checks emergency controls before evaluating tool an
 
 ## Downstream execution
 
+The server selects the implementation. Request data cannot supply an executable, endpoint, adapter account or replay capability. Bind downstream writes to the reviewed contract and check the declared deduplication lifetime before reservation and again before submission. A bounded idempotency window never permits recovery replay. The declaration is a trusted code assertion. Verify the real provider's guarantees independently before onboarding any new adapter.
+
+The gateway releases the database lock for provider I/O. A mismatch in the persisted account, tenant, agent, operation, order, amount or intent binding after the call leaves the hold unresolved. Read-only reconciliation requires the matching refund contract and account even when submission is disabled. Existing holds are specific to refund v1. A second executable version needs durable version binding before it can share this recovery path.
+
 Downstream adapter calls occur only after the gateway commits authorization, the operation ID, and a budget reservation. A timeout or missing lookup result keeps the hold open and allows lookup-only reconciliation on an exact authenticated retry. A terminal result must match the reserved order and amount. Finalizing it writes the ledger and audit event and clears the hold in one transaction. The guarantee depends on the adapter using the operation ID consistently and reporting only authoritative terminal results. Tests exercise this boundary with a simulated adapter, and the default deployment keeps the local synthetic tool.
 
 The opt-in HTTP refund sandbox is restricted to demo mode on a trusted host. The gateway uses a dedicated bearer token, a fixed loopback address, and no proxy or redirect. The sandbox stores one terminal receipt per operation ID indefinitely. It checks the configured ledger identity and tenant, and rejects conflicting replays. The gateway checks the receipt's ledger, operation, tenant, order, and amount before releasing a hold. HTTP errors and unrecognized receipts leave the hold unresolved.

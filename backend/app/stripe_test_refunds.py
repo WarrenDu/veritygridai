@@ -12,7 +12,8 @@ from uuid import NAMESPACE_URL, uuid5
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .downstream import DownstreamOutcome, DownstreamUnavailable
+from .downstream import DownstreamOutcome, DownstreamUnavailable, Idempotency
+from .tool_registry import REFUND_V1
 
 
 class StripeRefund(BaseModel):
@@ -38,6 +39,8 @@ class StripeTestRefundAdapter:
     """One Stripe sandbox charge represents demo-org's ORDER-1024."""
 
     # Stripe v1 can prune idempotency keys after 24 hours. A hold can last longer.
+    contract = REFUND_V1
+    idempotency = Idempotency.BOUNDED
     supports_recovery_replay = False
 
     def __init__(self, key: str, charge: str):
