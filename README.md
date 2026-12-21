@@ -654,7 +654,7 @@ The report contains the local host account and review window. Keep it with restr
 
 ### Stage a reviewer
 
-On a trusted host with an explicitly configured `VERITYGRID_DATABASE_URL`, a database operator can stage an independently verified, previously unenrolled identity for an organization that already has an active human administrator. From backend, replace the example values and enter the exact provider subject at the hidden prompt.
+On a trusted host with an explicitly configured `VERITYGRID_DATABASE_URL`, a database operator can stage an independently verified, previously unenrolled identity. The organization must have an active human administrator with the exact issuer supplied to the command. If this check fails, the command creates no pending request. From `backend`, replace the example values and enter the exact provider subject at the hidden prompt.
 
 ```powershell
 python -m app.reviewers --organization example-org --confirm-organization example-org --issuer https://login.example.org

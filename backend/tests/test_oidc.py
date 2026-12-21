@@ -243,7 +243,7 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
 def test_private_reviewer_decisions(identity_store, flow):
     import json
     from fastapi.testclient import TestClient
-    from app.models import AuditRecord, OrganizationMembership, UserIdentity
+    from app.models import AuditRecord, OrganizationMembership, PendingReviewer, UserIdentity
     from app.oidc_browser import CSRF, SESSION, browser_preview
     from app.reviewers import stage
 
@@ -251,7 +251,12 @@ def test_private_reviewer_decisions(identity_store, flow):
     with identity_store() as db:
         admin = login.finish(db, **args)
         candidate = stage(db, organization_id="a", issuer=ISSUER, subject="private-candidate")
-        other = stage(db, organization_id="a", issuer="https://other.example", subject="private-candidate")
+    # Requests staged before issuer enforcement must still be rejectable.
+    with identity_store.begin() as db:
+        legacy = PendingReviewer(organization_id="a", issuer="https://other.example", subject="private-candidate")
+        db.add(legacy)
+        db.flush()
+        other = legacy.id
     isolated = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 12, 60))
     path = "/auth/reviewers/decision"
     headers = {"origin": ORIGIN, "x-csrf-token": admin.csrf}
