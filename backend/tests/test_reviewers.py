@@ -241,8 +241,8 @@ def test_request_outcome_tracks_decisions_and_disablement(identity_store, admins
     monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
     args = ["--organization", "a", "--confirm-organization", "a", "--request-outcome"]
 
-    def lookup(key):
-        reviewers.main(args + [key])
+    def lookup(key, *options):
+        reviewers.main(args + [key, *options])
         return json.loads(capsys.readouterr().out)
 
     initial = lookup(staged)
@@ -258,6 +258,36 @@ def test_request_outcome_tracks_decisions_and_disablement(identity_store, admins
         "disabled_sequence": seq + 4, "verified_through": seq + 4,
     }
     assert lookup(second) == {"outcome": "rejected", "event_sequence": seq + 3, "verified_through": seq + 4}
+    with identity_store() as db:
+        admin = "user:" + db.scalar(select(UserIdentity.id).where(UserIdentity.subject == "a"))
+    host = reviewers._host_actor()
+    assert lookup(staged, "--include-actors")["actors"] == [
+        {"sequence": seq, "event": "reviewer_staged", "operator_id": host},
+        {"sequence": seq + 1, "event": "reviewer_approved", "operator_id": admin},
+        {"sequence": seq + 4, "event": "reviewer_disabled", "operator_id": admin},
+    ]
+    assert lookup(second, "--include-actors")["actors"] == [
+        {"sequence": seq + 2, "event": "reviewer_staged", "operator_id": host},
+        {"sequence": seq + 3, "event": "reviewer_rejected", "operator_id": admin},
+    ]
+
+
+def test_outcome_actors_preserve_missing_host_and_distinct_cleanup(identity_store, admins, monkeypatch, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    args = ["--organization", "a", "--confirm-organization", "a", "--include-actors"]
+    with pytest.raises(SystemExit) as invalid:
+        reviewers.main(args + ["--expire"])
+    assert invalid.value.code == 2
+    request_id = "00000000-0000-4000-8000-000000000001"
+    with identity_store.begin() as db:
+        reviewers.append_audit(db, "a", {"event": "reviewer_staged", "request_id": request_id})
+        reviewers.append_audit(db, "a", {"event": "reviewer_expired", "request_id": request_id},
+                               operator_id="host:uid:123")
+    reviewers.main(args + ["--request-outcome", request_id])
+    report = json.loads(capsys.readouterr().out)
+    assert report["outcome"] == "expired"
+    assert [row["operator_id"] for row in report["actors"]] == [None, "host:uid:123"]
 
 
 def test_outcome_requires_exact_signed_head_when_requested(identity_store, admins, staged, monkeypatch, capsys, tmp_path):
@@ -269,7 +299,7 @@ def test_outcome_requires_exact_signed_head_when_requested(identity_store, admin
     monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
     monkeypatch.delenv("VERITYGRID_AUDIT_CHECKPOINTS", raising=False)
     base = ["--organization", "a", "--confirm-organization", "a", "--require-checkpoint"]
-    args = base + ["--request-outcome", staged]
+    args = base + ["--request-outcome", staged, "--include-actors"]
     key = Ed25519PrivateKey.generate()
     public = tmp_path / "public.pem"
     public.write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
@@ -296,6 +326,7 @@ def test_outcome_requires_exact_signed_head_when_requested(identity_store, admin
     approved = json.loads(capsys.readouterr().out)
     assert approved["checkpoint_sequence"] == approved["verified_through"] == checkpoint.body.sequence
     assert approved["user_id"] == uid
+    assert approved["actors"][-1]["event"] == "reviewer_approved"
     # Sign a different next event in a transaction that rolls back on close.
     with identity_store() as db:
         reviewers.append_audit(db, "a", {"event": "other"})
@@ -324,7 +355,8 @@ def test_request_outcome_withholds_results_on_failure(identity_store, admins, st
         tail.payload = {"event": "changed", "request_id": later}
     for org, key in [("b", staged), ("a", ""), ("a", staged)]:
         with pytest.raises(SystemExit):
-            reviewers.main(["--organization", org, "--confirm-organization", org, "--request-outcome", key])
+            reviewers.main(["--organization", org, "--confirm-organization", org, "--request-outcome", key,
+                            "--include-actors"])
         assert not capsys.readouterr().out
 
 

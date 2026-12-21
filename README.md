@@ -678,6 +678,8 @@ The read-only lookup verifies the organization's stored audit chain. It prints J
 
 An `approved` result includes the local `user_id` and, if recorded, a later `disabled_sequence`. Approval history alone cannot confirm current access. If the lookup fails, investigate the organization, request ID and audit history before retrying a decision.
 
+For a restricted attribution review, append `--include-actors` to the request lookup. The `actors` list gives the sequence, event and recorded `operator_id` for staging, decision or cleanup, and any later disablement of the granted reviewer. Older events without an actor show `null`. Compare host accounts against independent login records and administrator IDs against the expected local accounts. Keep the output private. A shared host account alone cannot identify the person who staged a request.
+
 By default the lookup checks only the stored chain. For independent verification, configure `VERITYGRID_AUDIT_CHECKPOINTS` on the trusted host as described in [the implementation plan](IMPLEMENTATION_PLAN.md) and append `--require-checkpoint` to the command above. This option requires a valid signature for the organization, the configured minimum sequence and an exact match to the last sequence and record hash read by the lookup. Success includes `checkpoint_sequence` equal to `verified_through`. Any later event, even an unrelated one, requires a refreshed checkpoint. If the checkpoint is missing, stale or invalid, the command exits with an error and prints no outcome.
 
 ### Disable a reviewer in the private preview
