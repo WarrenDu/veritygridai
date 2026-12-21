@@ -498,7 +498,7 @@ def publish_policy(agent_id: str, organization_id: str, payload: PolicyPublicati
         raise HTTPException(409, "An active organization policy already applies")
     db.execute(update(Policy).filter_by(organization_id=organization_id, agent_id=agent_id, active=True)
                .values(active=False))
-    rules = payload.rules.model_dump(mode="json")
+    rules = payload.rules.stored_rules()
     db.add(Policy(organization_id=organization_id, agent_id=agent_id, version=payload.version,
                   rules=rules, active=True))
     append_audit(db, organization_id, {"event": "policy_published", "agent_id": agent_id, "version": payload.version},
@@ -515,7 +515,7 @@ def preview_policy(agent_id: str, organization_id: str, payload: PolicyPreview, 
         result = {"decision": "BLOCK", "reason_codes": ["UNREGISTERED_TOOL"],
                   "explanation": "The tool is not registered or enabled."}
     else:
-        policy = Policy(rules=payload.rules.model_dump(mode="json"))
+        policy = Policy(rules=payload.rules.stored_rules())
         result = PolicyEngine().evaluate(policy, agent_id, payload.tool, payload.parameters, version=tool.version)
     return {**result, "mode": "POLICY_PREVIEW"}
 

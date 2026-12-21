@@ -1,24 +1,33 @@
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import Policy
-from .tool_registry import REFUND_V1, OrderID, get_contract
+from .tool_registry import REFUND_V1, OrderID, SideEffect, get_contract
 
 
-class RefundPolicy(BaseModel):
+class ToolPermissions(BaseModel):
     model_config = ConfigDict(extra="forbid")
     allow_tools: list[str]
     deny_tools: list[str]
     agent_denies: dict[str, list[str]] = Field(default_factory=dict)
     agent_allows: dict[str, list[str]] = Field(default_factory=dict)
+    effect_rules: dict[SideEffect, Literal["BLOCK", "REQUIRE_APPROVAL"]] = Field(default_factory=dict)
+
+
+class RefundPolicy(ToolPermissions):
     allow_orders: list[OrderID] | None = None
     deny_orders: list[OrderID] = Field(default_factory=list)
     daily_limit: Decimal = Field(gt=0, decimal_places=2)
     monthly_limit: Decimal | None = Field(default=None, gt=0, decimal_places=2)
     approval_threshold: Decimal = Field(ge=0, decimal_places=2)
+
+    def stored_rules(self) -> dict:
+        # Keep publications without effect restrictions readable by earlier gateways.
+        return self.model_dump(mode="json", exclude=set() if self.effect_rules else {"effect_rules"})
 
 
 def active_refund_policies(db: Session, organization_id: str, agent_id: str) -> list[Policy]:
@@ -35,24 +44,31 @@ class PolicyEngine:
             rules = RefundPolicy.model_validate(policy.rules)
         except ValidationError:
             return self._result("BLOCK", "INVALID_POLICY", "The policy does not match the supported schema.")
-        deny_tools = set(rules.deny_tools)
-        allow_tools = set(rules.allow_tools)
-        agent_deny_tools = set(rules.agent_denies.get(agent_id, []))
-        agent_allow_tools = set(rules.agent_allows.get(agent_id, []))
-
-        if tool_name in deny_tools or tool_name in agent_deny_tools:
+        if tool_name in rules.deny_tools or tool_name in rules.agent_denies.get(agent_id, ()):
             return self._result("BLOCK", "EXPLICIT_TOOL_DENY", "The tool is explicitly denied.")
-        if tool_name not in allow_tools and tool_name not in agent_allow_tools:
+        if tool_name not in rules.allow_tools and tool_name not in rules.agent_allows.get(agent_id, ()):
             return self._result("BLOCK", "UNAUTHORIZED_TOOL", "The agent is not permitted to use this tool.")
 
-        # Publishing a contract alone must never opt a new tool into refund policy.
         contract = get_contract(tool_name, version)
+        if contract is None:
+            return self._result("BLOCK", "UNSUPPORTED_TOOL", "The tool contract is unavailable.")
+        restriction = rules.effect_rules.get(contract.side_effect)
+        if restriction == "BLOCK":
+            return self._result("BLOCK", "EXPLICIT_EFFECT_DENY", "The policy denies this class of action.")
+
+        # Every contract needs an explicit evaluator, even when its effect requires review.
         if contract is not REFUND_V1:
             return self._result("BLOCK", "UNSUPPORTED_TOOL", "No policy evaluator supports this tool version.")
+        result = self._evaluate_refund(rules, parameters)
+        if result["decision"] == "ALLOW" and restriction == "REQUIRE_APPROVAL":
+            return self._result("REQUIRE_APPROVAL", "EFFECT_APPROVAL_REQUIRED",
+                                "The policy requires approval for this class of action.")
+        return result
 
+    def _evaluate_refund(self, rules: RefundPolicy, parameters: dict) -> dict:
         amount_error = None
         try:
-            inputs = contract.inputs.model_validate(parameters)
+            inputs = REFUND_V1.inputs.model_validate(parameters)
         except ValidationError as exc:
             errors = exc.errors(include_input=False, include_context=False, include_url=False)
             if len(errors) != 1 or errors[0]["loc"] != ("amount",) or errors[0]["type"] == "missing":

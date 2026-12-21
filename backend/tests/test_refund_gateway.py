@@ -1436,6 +1436,53 @@ def test_task_verification_uses_scoped_execution_evidence():
         assert verify(task)["reason_code"] == "EVIDENCE_NOT_FOUND"
 
 
+def test_effect_policy_controls_preview_approval_and_retries(monkeypatch):
+    from unittest.mock import Mock
+    from app.models import ApprovalRequest
+
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    path = "/api/v1/agents/agent-permitted/policies"
+    tenant = {"organization_id": "demo-org"}
+    action = refund_payload(amount="5.00")
+    rules = {"allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "200.00",
+             "approval_threshold": "100.00", "effect_rules": {"financial": "REQUIRE_APPROVAL"}}
+    with client() as api:
+        def publish(version, effect):
+            return api.post(path, params=tenant, headers=ADMIN, json={
+                "version": version, "rules": {**rules, "effect_rules": {"financial": effect}},
+            })
+
+        assert publish("invalid", "ALLOW").status_code == 422
+        preview = api.post(f"{path}/preview", params=tenant, headers=ADMIN, json={
+            "tool": action["tool_name"], "parameters": action["parameters"], "rules": rules,
+        })
+        assert preview.json()["reason_codes"] == ["EFFECT_APPROVAL_REQUIRED"]
+        published = publish("review", "REQUIRE_APPROVAL")
+        assert published.status_code == 201
+        assert published.json()["rules"]["effect_rules"] == rules["effect_rules"]
+        auth = {"Authorization": "Bearer " + action["credential"]}
+        assert api.post("/api/v1/verify", headers=auth, json=action).json()["decision"] == "REQUIRE_APPROVAL"
+        with db.SessionLocal() as session:
+            assert session.query(ApprovalRequest).count() == 0
+
+        def approve(payload):
+            pending = api.post("/api/v1/execute", json=payload).json()
+            assert pending["decision"] == "REQUIRE_APPROVAL"
+            key = pending["approval_id"]
+            assert api.post(f"/api/v1/approvals/{key}/approve", params=tenant, headers=REVIEWER).status_code == 200
+            return {**payload, "approval_id": key}
+
+        approved = approve(action)
+        dispatch.assert_not_called()
+        assert api.post("/api/v1/execute", json=approved).json()["execution_status"] == "SUCCEEDED"
+        second = approve(refund_payload(amount="6.00", idempotency_key="second"))
+        assert publish("freeze", "BLOCK").status_code == 201
+        assert api.post("/api/v1/execute", json=second).json()["reason_codes"] == ["EXPLICIT_EFFECT_DENY"]
+        assert api.post("/api/v1/execute", json=approved).json()["execution_status"] == "SUCCEEDED"
+        dispatch.assert_called_once()
+
+
 def test_published_order_permissions_apply_to_preview_verification_and_dispatch(monkeypatch):
     from unittest.mock import Mock
 

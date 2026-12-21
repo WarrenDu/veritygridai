@@ -171,6 +171,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 
 - [x] 13.1 Resolve tenant registrations against server-owned versioned contracts, validate strict refund inputs and block unsupported tools across preview, verification and execution.
 - [ ] 13.2 Generalized deterministic policy enforcement
+  - [x] Apply registry side-effect restrictions across policy preview, verification and execution. Preserve explicit denials, tool-specific checks and completed retries.
 - [ ] 13.3 Trusted execution adapters
 - [ ] 13.4 Approval and audit integration
 - [ ] 13.5 Policy simulation and dry-run functionality
