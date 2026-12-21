@@ -169,6 +169,12 @@ expect_phase() {
     fi
 }
 cat "$work/password" >&"$input"
+expect_phase REVIEW_OPEN
+"${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --age-request" </dev/null
+echo REQUEST_EXPIRED >&"$input"
+expect_phase EXPIRY_DENIED
+"${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --cleanup-reviewers" </dev/null
+echo RESTAGED >&"$input"
 expect_phase GRANTED
 "${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --grant-id" </dev/null >&"$input"
 expect_phase READY

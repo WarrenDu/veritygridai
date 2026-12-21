@@ -94,6 +94,26 @@ def main():
         assert subject not in admin_status.value.text()
         queue.get_by_text("Approve", exact=True).click()
         queue.get_by_label("Provider subject").fill(subject)
+        print("REVIEW_OPEN", flush=True)
+        if sys.stdin.readline().strip() != "REQUEST_EXPIRED":
+            raise RuntimeError("Request aging failed")
+        with admin.expect_response(ORIGIN + "/auth/reviewers/decision") as expired:
+            queue.get_by_text("Confirm approval").click()
+        assert expired.value.status == 404
+        expect(queue.get_by_text("No pending requests.")).to_be_visible()
+        print("EXPIRY_DENIED", flush=True)
+        if sys.stdin.readline().strip() != "RESTAGED":
+            raise RuntimeError("Reviewer cleanup failed")
+        admin.get_by_text("Refresh", exact=True).click()
+        queue.get_by_text("Approve", exact=True).click()
+        queue.get_by_label("Provider subject").fill("mismatch-" + subject)
+        with admin.expect_response(ORIGIN + "/auth/reviewers/decision") as mismatch:
+            queue.get_by_text("Confirm approval").click()
+        assert mismatch.value.status == 404
+        expect(admin.get_by_text("Request unavailable", exact=False)).to_be_visible()
+        queue.get_by_text("Approve", exact=True).click()
+        expect(queue.get_by_label("Provider subject")).to_have_value("")
+        queue.get_by_label("Provider subject").fill(subject)
         queue.get_by_text("Confirm approval").click()
         expect(admin.get_by_text("Reviewer access granted.")).to_be_visible()
         expect(queue.get_by_text("No pending requests.")).to_be_visible()

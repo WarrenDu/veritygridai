@@ -217,6 +217,14 @@ The PostgreSQL container stores data in temporary memory-backed storage and uses
 
 A passing run verifies current and pending login invalidation for alpha, continued beta access, fresh authentication, logout, denial of beta administrator access, deployment-wide revocation, both audit chains and callback query suppression. The runner stops temporary services and removes its test directories on exit. After an interrupted SSH connection, check the VM for remaining test processes and temporary files. Never reuse test keys or realm settings.
 
+### Reviewer expiry and cleanup drill
+
+Chrome opens an approval form for the synthetic candidate. The VM moves the stored request timestamp back by the review window while the form stays open. Even with the correct provider subject, submission must return 404. The VM checks that the expired request still exists before cleanup.
+
+The runner stages and ages one additional batch of synthetic requests. The trusted-host monitor must return exit code 3 with 101 expired requests, then 3 with one remaining after the first batch, then 0 with none remaining after the second. Each batch is previewed before removal. The runner stages the original candidate again, checks onboarding preflight and verifies that a mismatched subject fails before the correct subject succeeds.
+
+The final audit check matches each expired request to a staging record, checks the host UID for staging and cleanup, and ties the sole approval to the new request and the signed-in administrator. The synthetic host and browser share a fixture. The drill cannot establish independent human verification, acceptance of the 24-hour window or monitoring of missed scheduled jobs.
+
 ### Proxy, expiry and signing key checks
 
 - The fixture seeds one disposable database before starting two independent gateway processes. Each has its own Redis connection. Nginx sends login starts to the first process and callbacks to the second. The test-only `replica` parameter selects between two fixed loopback ports for quota and session checks. Keep this routing confined to the private rehearsal.
