@@ -62,8 +62,8 @@ def create_checkpoint(db: Session, organization_id: str, key: Ed25519PrivateKey)
     return SignedCheckpoint(body=body, signature=key.sign(body.signing_bytes()).hex())
 
 
-def verify_checkpoint(
-    db: Session, organization_id: str, checkpoint: SignedCheckpoint, key: Ed25519PublicKey,
+def _verify_signature(
+    organization_id: str, checkpoint: SignedCheckpoint, key: Ed25519PublicKey,
 ) -> None:
     body = checkpoint.body
     if body.organization_id != organization_id:
@@ -73,6 +73,15 @@ def verify_checkpoint(
     except InvalidSignature:
         raise CheckpointError("Checkpoint signature is invalid") from None
 
+
+def verify_checkpoint(
+    db: Session, organization_id: str, checkpoint: SignedCheckpoint, key: Ed25519PublicKey,
+) -> None:
+    _verify_signature(organization_id, checkpoint, key)
+    _verify_prefix(db, organization_id, checkpoint.body)
+
+
+def _verify_prefix(db: Session, organization_id: str, body: CheckpointBody) -> None:
     head = verified_audit_head(db, organization_id, through_sequence=body.sequence)
     if head is None:
         raise CheckpointError("Audit chain is invalid within the checkpointed records")
@@ -111,30 +120,40 @@ class CheckpointSource(BaseModel):
 _sources = TypeAdapter(dict[str, object])
 
 
-def checkpoint_summary(db: Session, organization_id: str) -> dict:
-    """Compare an independently supplied checkpoint without exposing file paths or key material."""
+def configured_checkpoint(organization_id: str) -> CheckpointBody | None:
+    """Authenticate the configured checkpoint. Callers must compare it to the stored history."""
     raw = os.environ.get("VERITYGRID_AUDIT_CHECKPOINTS")
     if not raw:
-        return {"status": "not_configured"}
+        return None
     try:
         sources = _sources.validate_json(raw)
         if organization_id not in sources:
-            return {"status": "not_configured"}
+            return None
         source = CheckpointSource.model_validate(sources[organization_id])
         if not source.public_key.is_absolute() or not source.checkpoint.is_absolute():
-            return {"status": "unavailable"}
+            raise ValueError("Absolute checkpoint paths required")
         key = _read_verification_key(source.public_key)
         checkpoint = SignedCheckpoint.model_validate_json(source.checkpoint.read_bytes())
     except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
-        return {"status": "unavailable"}
+        raise ValueError("Checkpoint unavailable") from None
     if checkpoint.body.sequence < source.minimum_sequence:
-        return {"status": "failed"}
+        raise CheckpointError("Checkpoint below minimum sequence")
+    _verify_signature(organization_id, checkpoint, key)
+    return checkpoint.body
+
+
+def checkpoint_summary(db: Session, organization_id: str) -> dict:
+    """Compare an independently supplied checkpoint without exposing file paths or key material."""
     try:
-        verify_checkpoint(db, organization_id, checkpoint, key)
+        body = configured_checkpoint(organization_id)
+        if body is None:
+            return {"status": "not_configured"}
+        _verify_prefix(db, organization_id, body)
     except CheckpointError:
         return {"status": "failed"}
-    return {"status": "verified", "sequence": checkpoint.body.sequence,
-            "signed_at": checkpoint.body.created_at.isoformat()}
+    except ValueError:
+        return {"status": "unavailable"}
+    return {"status": "verified", "sequence": body.sequence, "signed_at": body.created_at.isoformat()}
 
 
 def _write_checkpoint(path: Path, checkpoint: SignedCheckpoint) -> None:

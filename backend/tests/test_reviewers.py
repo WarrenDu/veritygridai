@@ -243,6 +243,58 @@ def test_request_outcome_tracks_decisions_and_disablement(identity_store, admins
     assert lookup(second) == {"outcome": "rejected", "event_sequence": seq + 3, "verified_through": seq + 4}
 
 
+def test_outcome_requires_exact_signed_head_when_requested(identity_store, admins, staged, monkeypatch, capsys, tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from app.audit_checkpoints import create_checkpoint
+
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    monkeypatch.delenv("VERITYGRID_AUDIT_CHECKPOINTS", raising=False)
+    base = ["--organization", "a", "--confirm-organization", "a", "--require-checkpoint"]
+    args = base + ["--request-outcome", staged]
+    key = Ed25519PrivateKey.generate()
+    public = tmp_path / "public.pem"
+    public.write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+    path = tmp_path / "checkpoint.json"
+
+    def withheld():
+        with pytest.raises(SystemExit, match="Outcome unavailable"):
+            reviewers.main(args)
+        assert not capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as invalid:
+        reviewers.main(base + ["--expire"])
+    assert invalid.value.code == 2
+    withheld()
+    monkeypatch.setenv("VERITYGRID_AUDIT_CHECKPOINTS", json.dumps({
+        "a": {"public_key": str(public), "checkpoint": str(path), "minimum_sequence": 1},
+    }))
+    withheld()
+    with identity_store() as db:
+        uid = reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
+        checkpoint = create_checkpoint(db, "a", key)
+        path.write_text(checkpoint.model_dump_json())
+    reviewers.main(args)
+    approved = json.loads(capsys.readouterr().out)
+    assert approved["checkpoint_sequence"] == approved["verified_through"] == checkpoint.body.sequence
+    assert approved["user_id"] == uid
+    # Sign a different next event in a transaction that rolls back on close.
+    with identity_store() as db:
+        reviewers.append_audit(db, "a", {"event": "other"})
+        alternative = create_checkpoint(db, "a", key)
+    with identity_store() as db:
+        reviewers.disable(db, **admins[0], user_id=uid)
+    withheld()  # The approval is covered, but the later disablement is not.
+    path.write_text(alternative.model_dump_json())
+    withheld()
+    with identity_store() as db:
+        path.write_text(create_checkpoint(db, "a", key).model_dump_json())
+    reviewers.main(args)
+    disabled = json.loads(capsys.readouterr().out)
+    assert disabled["disabled_sequence"] == disabled["checkpoint_sequence"] == checkpoint.body.sequence + 1
+
+
 def test_request_outcome_withholds_results_on_failure(identity_store, admins, staged, monkeypatch, capsys):
     monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
     monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
