@@ -33,6 +33,12 @@ Newly issued credentials carry an expiration and operation scopes. The gateway c
 
 Deployment identities bind high-entropy bearer tokens to one organization, one operator role, and an expiry. The deployment configuration stores token hashes and management audit events carry named operator IDs. Deployment mode disables demo operator tokens and refuses startup when the database still contains active public demo agent credentials. Rotation and revocation take effect as replicas restart with the updated configuration.
 
+## Tool contract boundary
+
+Treat tool names, parameters and tenant registration rows as data. Only the server registry can bind an exact name and version to a schema, effect classification and adapter. Reject unknown versions without falling back to a default. The policy engine requires an explicit grant and a supported evaluator. A new registry entry cannot inherit the refund evaluator or bypass the pause, resource, approval and spending checks. A declared effect does not relax authorization.
+
+Keep published input semantics immutable and assign changed contracts new versions. The existing approval fingerprint includes the selected version. Preserve completed execution replay and reconciliation of already reserved refunds when a tool is disabled. Reassess idempotency across versions before enabling a second executable contract.
+
 ## Organization emergency controls
 
 Only an authenticated administrator scoped to the organization can read or change its emergency controls. The durable control record is separate from per-agent policy. SQLite's immediate transaction and PostgreSQL's transaction-scoped advisory lock serialize control changes and protected execution. A dispatch that acquired the lock first can finish before the pause commits. New dispatches ordered after that commit block. The control update and attributed audit event commit together.
