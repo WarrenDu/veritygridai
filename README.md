@@ -628,6 +628,8 @@ This creates an active identity, its first admin membership and an audit event t
 
 From `backend` with the `oidc` extra installed, run `python -m app.oidc_preflight review.json` to validate an operator-approved configuration offline. Add `--check-provider` to compare discovery metadata and public keys over HTTPS. See the [configuration format and review procedure](IMPLEMENTATION_PLAN.md#oidc-deployment-preflight). Keep credentials out of this file. Neither command enables browser login.
 
+After signing key rotation, run `python -m app.oidc_preflight review.json --check-provider --require-exact-pins` to fail the check if the file still trusts an RS256 key the provider no longer advertises. Use the ordinary provider check during planned overlap. Both checks reject unapproved provider signing keys.
+
 ## Emergency browser session recovery (12.2)
 
 The public gateway keeps browser sign-in disabled. To preview human session recovery on a trusted host, set `VERITYGRID_DATABASE_URL` securely and run `python -m app.session_recovery --organization example-org` from backend. Review the [incident procedure](IMPLEMENTATION_PLAN.md#phase-122---emergency-browser-session-recovery) before applying. Recovery invalidates pending logins and revokes existing browser sessions. It leaves operator tokens and agent credentials unchanged.

@@ -140,7 +140,9 @@ ready 18445
 ready 18448
 echo "Both isolated HTTPS gateways ready ($database)"
 preflight() {
-    "${vm[@]}" "$env_cmd venv/bin/python -m app.oidc_preflight '$1.json' --check-provider --check-dashboard --ca-file cert.pem" </dev/null
+    local strict=""
+    if [[ ${2:-} == exact ]]; then strict=--require-exact-pins; fi
+    "${vm[@]}" "$env_cmd venv/bin/python -m app.oidc_preflight '$1.json' --check-provider $strict --check-dashboard --ca-file cert.pem" </dev/null
 }
 preflight overlap
 curl -fs --retry 10 --retry-connrefused --retry-delay 1 --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null
@@ -193,13 +195,18 @@ echo AGED >&"$input"
 expect_phase SWITCH
 select_signer 18447
 preflight overlap
+if preflight overlap exact >"$work/overlap.log" 2>&1; then
+    echo "Exact pin check unexpectedly accepted the overlap configuration" >&2
+    exit 1
+fi
+grep -Fq 'OIDC provider check failed. Unadvertised pins = 1.' "$work/overlap.log"
 echo STANDBY >&"$input"
 expect_phase RETIRE
 for replica in 1 2; do
     "${vm[@]}" "cd '$remote' && pid=\$(cat server$replica.pid) && test \"\$(readlink /proc/\$pid/cwd)\" = '$remote' && kill -USR1 \"\$pid\" && timeout 5 sh -c 'until test -f retired$replica.ready; do sleep 0.1; done'" </dev/null
 done
 select_signer 18446
-if preflight retired >"$work/denied.log" 2>&1; then
+if preflight retired exact >"$work/denied.log" 2>&1; then
     echo "Retired signer unexpectedly accepted" >&2
     exit 1
 fi
@@ -208,7 +215,7 @@ echo "Retired signer rejected by preflight"
 echo ORIGINAL >&"$input"
 expect_phase RESTORE
 select_signer 18447
-preflight retired
+preflight retired exact
 echo STANDBY >&"$input"
 expect_phase RESET_ALL
 recover_and_verify --all-organizations all-organizations

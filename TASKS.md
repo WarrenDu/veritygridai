@@ -132,6 +132,7 @@
 - [x] 12.2 Split sign-in and callback across two private gateway processes and verify shared quotas, cookie clearing, expiry and revocation on both.
 - [x] 12.2 Repeat the two-gateway Keycloak rehearsal against disposable PostgreSQL 17 using the release application role and verify the SQLite fallback.
 - [x] 12.2 Complete the [release configuration review](IMPLEMENTATION_PLAN.md#phase-12-rollout-review) and test the token-only fallback in local production-mode Compose and the dashboard workflow.
+- [x] 12.2 Add an optional exact signing key comparison to provider preflight and use it in the private rotation rehearsal after overlap.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before enabling browser routes.
 - [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.
 - [x] 12.2 Verify a specific emergency revocation against each affected audit chain, login generation and session state. Test cookie clearing and fresh sign-in after recovery locally.
