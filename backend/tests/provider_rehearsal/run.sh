@@ -87,7 +87,8 @@ python3 "$fixture/pins.py" "$work"
 tar -C "$work" -cf - overlap.json retired.json | "${vm[@]}" "cd '$remote' && umask 077 && tar xf -"
 env_cmd="cd '$remote' && export VERITYGRID_DATABASE_URL=sqlite:///rehearsal.db PYTHONPATH=. &&"
 ssh -n -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
-    -L 127.0.0.1:18445:127.0.0.1:18444 -R 127.0.0.1:18443:127.0.0.1:18443 \
+    -L 127.0.0.1:18445:127.0.0.1:18445 -R 127.0.0.1:18443:127.0.0.1:18443 \
+    -R 127.0.0.1:18444:127.0.0.1:18444 \
     -R 127.0.0.1:16379:127.0.0.1:16379 -R 127.0.0.1:13101:127.0.0.1:13101 "$@" \
     "$env_cmd umask 077 && venv/bin/alembic upgrade head && exec timeout 300 venv/bin/python tests/provider_rehearsal/serve.py >access.log 2>server.log" &
 tunnel=$!
@@ -102,7 +103,7 @@ done
 curl -fsS --cacert "$work/cert.pem" -H "Host: 127.0.0.1:18444" https://127.0.0.1:18445/auth/session >/dev/null
 echo "Isolated HTTPS gateway ready"
 preflight() {
-    "${vm[@]}" "$env_cmd venv/bin/python -m app.oidc_preflight '$1.json' --check-provider --ca-file cert.pem" </dev/null
+    "${vm[@]}" "$env_cmd venv/bin/python -m app.oidc_preflight '$1.json' --check-provider --check-dashboard --ca-file cert.pem" </dev/null
 }
 preflight overlap
 curl -fs --retry 10 --retry-connrefused --retry-delay 1 --cacert "$work/cert.pem" https://127.0.0.1:18444/auth/session >/dev/null

@@ -35,6 +35,14 @@ def complete(page, password, username="operator"):
     page.locator("#kc-login").click()
 
 
+def complete_first_login(page, password):
+    # Diagnose failed callbacks without logging the query string or response body.
+    with page.expect_response(lambda r: r.url.startswith(ORIGIN + "/auth/callback?")) as callback:
+        complete(page, password)
+    if callback.value.status != 303:
+        sys.exit(f"Initial callback returned HTTP {callback.value.status}")
+
+
 def check_cookies(page):
     cookies = {c["name"]: c for c in page.context.cookies(ORIGIN)}
     assert "__Host-vg-flow" not in cookies
@@ -68,7 +76,7 @@ def main():
         ])
         admin = start(browser, "alpha", "ADMIN")
         with admin.expect_response(ORIGIN + "/auth/session") as admin_status:
-            complete(admin, password)
+            complete_first_login(admin, password)
         expect(admin.get_by_text("Active agents")).to_be_visible()
         queue = admin.get_by_role("region", name="Pending reviewer requests")
         expect(queue.get_by_role("listitem")).to_have_count(1)

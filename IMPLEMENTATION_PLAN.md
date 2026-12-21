@@ -178,7 +178,9 @@ The opt-in rehearsal runs the isolated adapter in a temporary Python environment
 
 ### Repeat the drill
 
-Use a trusted single-user Linux test host with Bash, Docker, OpenSSL, curl, Git, Python 3, Chrome and Playwright. The VM needs Python 3.11 or newer with venv, GNU timeout, pip package access, a pinned SSH host key and authorized loopback forwarding in both directions. Use Linux Docker host networking for the loopback Nginx container. Reserve ports 13101, 16379 and 18443 through 18447 on the host, and 13101, 16379, 18443 and 18444 on the VM. Use an SSH destination that limits remote forwarding to loopback. Leave other users off these hosts during the run. Use a clean checkout and build the dashboard from the same revision.
+Use a trusted single-user Linux test host with Bash, Docker, OpenSSL, curl, Git, Python 3, Chrome and Playwright. The VM needs Python 3.11 or newer with venv, GNU timeout, pip package access, a pinned SSH host key and authorized loopback forwarding in both directions. Use Linux Docker host networking for the loopback Nginx container. Reserve ports 13101, 16379 and 18443 through 18447 on the host, and 13101, 16379 and 18443 through 18445 on the VM. Use an SSH destination that limits remote forwarding to loopback. Leave other users off these hosts during the run. Use a clean checkout and build the dashboard from the same revision.
+
+Check clock synchronization between the host and guest after booting or restoring a VM. ID token validation uses zero leeway. The VM's dashboard preflight reaches Nginx through reverse forwarding on port 18444. Nginx connects back to the isolated application on port 18445. This preserves the configured dashboard origin and exercises the proxy response headers during both signing key overlap and retirement.
 
 From the repository root run the following with your test VM alias in place of `demo-vm`. Set `BROWSER_PYTHON` to a Python executable with Playwright installed if it differs from `python3`.
 
@@ -198,6 +200,15 @@ A passing run verifies current and pending login invalidation for alpha, continu
 - The fixture preloads both public keys from fixed TLS endpoints. After sign-in with the original signer, Nginx switches to the standby. The runner checks its public key and completes another login during overlap. A test-only signal swaps the verifier to the standby key alone. Returning to the original signer must now produce a 401 without a session. The standby must still permit a fresh login. This simulates key rollover using separate disposable instances. It does not exercise an in-place production key manager or a cluster rollout.
 
 Before enabling public sign-in, repeat the checks with the intended issuer, proxy topology, certificate chain, quotas, application replicas and telemetry. The local fixture assumes exclusive loopback access and cannot establish production readiness on its own.
+
+### Private rehearsal result, 2026-12-21 UTC
+
+The Phase 12 rehearsal based on `88fc7c2` with the ingress preflight changes passed on a disposable Ubuntu VM snapshot using Chrome 159, Keycloak 26.8.3, Nginx, Redis and SQLite. An earlier attempt timed out waiting for the first authenticated session. The successful run followed guest clock synchronization. The timeout alone did not establish its cause.
+
+- The dashboard preflight passed through Nginx with each approved signer and after retirement. Preflight rejected the retired signer. Chrome also confirmed denial of the retired signer's login and successful replacement login.
+- The proxy rejected an unexpected authority. The sixteenth callback from the same peer was throttled despite changing forwarding headers. The log checks passed.
+- Reviewer approval, disablement, role denial, cookie checks, idle and absolute expiry, fresh login and logout passed. Recovery verification found zero unrevoked sessions for the scoped organization and later for both organizations. Both stored audit chains verified.
+- The temporary guest stopped and no rehearsal containers or listeners remained. This run used synthetic accounts and test quotas. Deployment-specific acceptance remains open.
 
 ## OIDC deployment preflight
 
