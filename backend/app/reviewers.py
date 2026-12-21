@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .audit import append_audit, verified_audit_head
+from .audit_checkpoints import configured_checkpoint
 from .db import SessionLocal, write_transaction
 from .identities import validate_identity
 from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
@@ -51,7 +52,7 @@ def pending_summary(db: Session, organization_id: str) -> dict:
     return {"items": items, "has_more": len(rows) > QUEUE_LIMIT}
 
 
-def request_outcome(db: Session, *, organization_id: str, request_id: str) -> dict:
+def request_outcome(db: Session, *, organization_id: str, request_id: str, require_checkpoint: bool = False) -> dict:
     """Report recorded events only. A historical grant does not establish current access."""
     if str(UUID(request_id)) != request_id:
         raise ValueError("Invalid request ID")
@@ -83,6 +84,11 @@ def request_outcome(db: Session, *, organization_id: str, request_id: str) -> di
     head = verified_audit_head(db, organization_id, visit=collect)
     if head is None or not result:
         raise ValueError("Reviewer history unavailable")
+    if require_checkpoint:
+        body = configured_checkpoint(organization_id)
+        if body is None or head != (body.sequence, body.record_hash):
+            raise ValueError("Checkpoint does not cover the verified history")
+        result["checkpoint_sequence"] = body.sequence
     return {"verified_through": head[0], **result}
 
 
@@ -207,6 +213,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--organization", required=True)
     parser.add_argument("--confirm-organization", required=True)
+    parser.add_argument("--require-checkpoint", action="store_true", help="Require a signed checkpoint at the audit head")
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--issuer", help="Stage a new reviewer for this issuer")
     modes.add_argument("--request-outcome", metavar="REQUEST_ID", help="Check recorded reviewer events without changes")
@@ -214,12 +221,15 @@ def main(argv=None):
     modes.add_argument("--preview-expired", action="store_true", help="Count one batch without deleting")
     modes.add_argument("--expire", action="store_true", help="Delete one batch of expired requests")
     args = parser.parse_args(argv)
+    if args.require_checkpoint and args.request_outcome is None:
+        parser.error("--require-checkpoint requires --request-outcome")
     if not os.getenv("VERITYGRID_DATABASE_URL") or not args.organization or args.organization != args.confirm_organization:
         parser.error("Set an explicit database URL and confirm the target organization.")
     try:
         if args.request_outcome is not None:
             with SessionLocal() as db:
-                outcome = request_outcome(db, organization_id=args.organization, request_id=args.request_outcome)
+                outcome = request_outcome(db, organization_id=args.organization, request_id=args.request_outcome,
+                                          require_checkpoint=args.require_checkpoint)
             print(json.dumps(outcome))
             return
         if args.cleanup_status:
@@ -242,6 +252,8 @@ def main(argv=None):
             request_id = stage(db, organization_id=args.organization, issuer=args.issuer, subject=subject)
     except (EOFError, GetPassWarning, OSError, ValueError, SQLAlchemyError):
         if args.request_outcome is not None:
+            if args.require_checkpoint:
+                raise SystemExit("Outcome unavailable. Check the request, audit history and signed checkpoint.") from None
             raise SystemExit("Outcome unavailable. Check the organization, request ID and audit history.") from None
         raise SystemExit("Reviewer operation failed. Check the target, administrator, host account and migrations.") from None
     print(f"Reviewer request {request_id} staged. No access granted.")

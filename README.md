@@ -656,7 +656,9 @@ python -m app.reviewers --organization example-org --confirm-organization exampl
 
 The read-only lookup verifies the organization's stored audit chain. It prints JSON with the recorded `outcome`, its `event_sequence` and the last sequence checked in `verified_through`. A result of `staged` means no decision or cleanup was recorded through that sequence. The 24-hour deadline may already have passed. Cleanup records `expired`. Rejection records `rejected`.
 
-An `approved` result includes the local `user_id` and, if recorded, a later `disabled_sequence`. Approval history alone cannot confirm current access. This check does not compare the chain against an external checkpoint. If the lookup fails, investigate the organization, request ID and audit history before retrying a decision.
+An `approved` result includes the local `user_id` and, if recorded, a later `disabled_sequence`. Approval history alone cannot confirm current access. If the lookup fails, investigate the organization, request ID and audit history before retrying a decision.
+
+By default the lookup checks only the stored chain. For independent verification, configure `VERITYGRID_AUDIT_CHECKPOINTS` on the trusted host as described in [the implementation plan](IMPLEMENTATION_PLAN.md) and append `--require-checkpoint` to the command above. This option requires a valid signature for the organization, the configured minimum sequence and an exact match to the last sequence and record hash read by the lookup. Success includes `checkpoint_sequence` equal to `verified_through`. Any later event, even an unrelated one, requires a refreshed checkpoint. If the checkpoint is missing, stale or invalid, the command exits with an error and prints no outcome.
 
 ### Disable a reviewer in the private preview
 
