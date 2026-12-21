@@ -233,9 +233,10 @@ docker logs "$proxy" >"$work/proxy.log" 2>&1
 grep -Fq '127.0.0.2 GET /auth/callback 429 127.0.0.1:18445' "$work/proxy.log"
 grep -Fq 'POST /auth/login 303 127.0.0.1:18445' "$work/proxy.log"
 grep -Fq 'GET /auth/callback 303 127.0.0.1:18448' "$work/proxy.log"
-# Each revoked cookie jar is checked on replica two, then independently on replica one.
+[[ $(grep -Fc 'POST /auth/logout 204 127.0.0.1:18445' "$work/proxy.log") -eq 2 ]]
+# Five expiry or revocation checks and two explicit logouts reach both replicas.
 for port in 18445 18448; do
-    [[ $(grep -Fc "GET /auth/session 200 127.0.0.1:$port" "$work/proxy.log") -ge 5 ]]
+    [[ $(grep -Fc "GET /auth/session 200 127.0.0.1:$port" "$work/proxy.log") -ge 7 ]]
 done
 if grep -Eq 'log-canary|code=|state=|nonce=|session_state=' "$work/proxy.log"; then exit 1; fi
 if grep -Fq -f "$work/password" "$work/proxy.log"; then exit 1; fi
