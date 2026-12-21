@@ -81,6 +81,42 @@ def test_metadata_drift_stops_before_key_fetch(config, change):
         preflight.check_provider(preflight.Deployment(**config), transport=httpx.MockTransport(handler))
 
 
+def test_exact_pins_requires_explicit_provider_check(tmp_path, capsys):
+    with patch.object(httpx.Client, "send") as send:
+        with pytest.raises(SystemExit) as error:
+            preflight.main([str(tmp_path / "review.json"), "--require-exact-pins", "--check-dashboard"])
+        assert error.value.code == 2
+        assert "--require-exact-pins requires --check-provider" in capsys.readouterr().err
+        send.assert_not_called()
+
+
+def test_exact_pins_after_rotation(config, pins, tmp_path, capsys):
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps(config))
+    args = [str(path), "--check-provider"]
+    strict = [*args, "--require-exact-pins"]
+
+    def respond(request, **kwargs):
+        if str(request.url) == config["jwks_uri"]:
+            return httpx.Response(200, json={"keys": advertised})
+        return httpx.Response(200, json=metadata(config))
+
+    with patch.object(httpx.Client, "send", side_effect=respond):
+        advertised = pins[1:]
+        preflight.main(args)
+        assert "Unadvertised pins = 1" in capsys.readouterr().out
+        with pytest.raises(SystemExit, match="Unadvertised pins = 1"):
+            preflight.main(strict)
+        assert not capsys.readouterr().out
+
+        path.write_text(json.dumps({**config, "signing_keys": pins[1:]}))
+        preflight.main(strict)
+        assert "Unadvertised pins = 0" in capsys.readouterr().out
+        advertised = pins[:1]
+        with pytest.raises(SystemExit, match="Unapproved provider signing key"):
+            preflight.main(strict)
+
+
 def test_discovery_only_uses_pinned_urls_and_never_expands_trust(config, pins):
     def handler(request):
         assert request.method == "GET"

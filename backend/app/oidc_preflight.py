@@ -174,9 +174,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("config", type=Path)
     parser.add_argument("--check-provider", action="store_true", help="Fetch discovery and public keys over HTTPS")
+    parser.add_argument("--require-exact-pins", action="store_true",
+                        help="Fail if any approved RS256 key is absent from the provider after rotation")
     parser.add_argument("--check-dashboard", action="store_true", help="Check anonymous sign-in and session responses")
     parser.add_argument("--ca-file", type=Path, help="Trusted CA bundle for HTTPS checks")
     args = parser.parse_args(argv)
+    if args.require_exact_pins and not args.check_provider:
+        parser.error("--require-exact-pins requires --check-provider")
     if args.ca_file and not (args.check_provider or args.check_dashboard):
         parser.error("--ca-file requires --check-provider or --check-dashboard")
     try:
@@ -190,8 +194,12 @@ def main(argv=None):
             raise SystemExit(f"OIDC provider check failed. {exc}") from None
         except Exception:
             raise SystemExit("OIDC provider check failed. Verify TLS, metadata, capabilities and key pins.") from None
+        # check_provider already verifies unique key IDs and matching thumbprints.
+        unadvertised = len(settings.signing_keys) - count
+        if args.require_exact_pins and unadvertised:
+            raise SystemExit(f"OIDC provider check failed. Unadvertised pins = {unadvertised}.")
         print(f"Provider metadata verified. Advertised RS256 keys verified = {count}. "
-              f"Unadvertised pins = {len(settings.signing_keys) - count}.")
+              f"Unadvertised pins = {unadvertised}.")
     if args.check_dashboard:
         try:
             check_dashboard(settings, context=ssl.create_default_context(cafile=args.ca_file))
