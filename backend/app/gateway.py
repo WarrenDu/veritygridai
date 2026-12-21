@@ -14,7 +14,7 @@ from .audit import append_audit
 from .controls import read_organization_control
 from .credentials import Scope, grant_allows
 from .db import write_transaction
-from .downstream import DownstreamAttempt, DownstreamOutcome, DownstreamUnavailable, RefundAdapter
+from .downstream import DownstreamAttempt, DownstreamOutcome, DownstreamUnavailable, Operation, RefundAdapter, can_submit
 from .environment import SyntheticRefundEnvironment
 from .models import (
     Agent,
@@ -29,7 +29,7 @@ from .models import (
 )
 from .policies import PolicyEngine, active_refund_policies
 from .refund_spending import RefundSpending, recorded_refund
-from .tool_registry import Adapter, resolve_tool
+from .tool_registry import REFUND_V1, Adapter, ToolContract, resolve_tool
 
 
 class Gateway:
@@ -88,7 +88,7 @@ class Gateway:
     def _verify(
         self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict,
         *, create_approval: bool = False,
-    ) -> tuple[dict, str | None, Adapter | None]:
+    ) -> tuple[dict, str | None, ToolContract | None]:
         started = time.perf_counter()
         agent = self.db.query(Agent).filter(
             Agent.id == agent_id,
@@ -141,7 +141,7 @@ class Gateway:
         )
 
         if decision["decision"] != "REQUIRE_APPROVAL":
-            return decision, None, tool.adapter if decision["decision"] == "ALLOW" else None
+            return decision, None, tool if decision["decision"] == "ALLOW" else None
 
         fingerprint = self._fingerprint(
             organization_id, agent_id, session_id, tool_name, parameters,
@@ -167,7 +167,7 @@ class Gateway:
                 "approval_id": approval.id,
                 "decision_id": decision["decision_id"],
             })
-        return decision, fingerprint, tool.adapter
+        return decision, fingerprint, tool
 
     def execute(
         self,
@@ -217,7 +217,7 @@ class Gateway:
             pending = self.db.scalar(select(DownstreamRefund).filter_by(
                 organization_id=organization_id, idempotency_key=idempotency_key,
             ))
-            result = self._downstream_attempt(intent, pending, submit=False) if pending else self._execute_intent(
+            result = self._downstream_attempt(intent, pending, operation="lookup") if pending else self._execute_intent(
                 intent, session_id, tool_name, parameters, approval_id,
             )
             if isinstance(result, dict):
@@ -248,11 +248,11 @@ class Gateway:
                     return self._execution_blocked("ORGANIZATION_PAUSED")
                 if (
                     self.downstream is None
+                    or not can_submit(self.downstream, REFUND_V1, replay=True)
                     or self.downstream.adapter_id != reservation.adapter_id
-                    or getattr(self.downstream, "supports_recovery_replay", False) is not True
                 ):
                     return self._execution_blocked("DOWNSTREAM_REPLAY_UNAVAILABLE")
-            attempt = self._downstream_attempt(intent, reservation, submit=action == "replay")
+            attempt = self._downstream_attempt(intent, reservation, operation="replay" if action == "replay" else "lookup")
             append_audit(self.db, organization_id, {
                 "event": "downstream_refund_recovery_requested",
                 "operation_id": operation_id,
@@ -281,7 +281,9 @@ class Gateway:
             receipt = record.result["receipt"]
             original = record.result["tool_result"]
             lookup = getattr(self.downstream, "lookup_receipt", None)
-            if (self.downstream is None or not callable(lookup) or self.downstream.adapter_id != receipt["adapter_id"]
+            if (self.downstream is None or not callable(lookup)
+                    or getattr(self.downstream, "contract", None) is not REFUND_V1
+                    or getattr(self.downstream, "adapter_id", None) != receipt["adapter_id"]
                     or record.status != "SUCCEEDED" or original["status"] != "SUCCEEDED"):
                 return self._execution_blocked("RECEIPT_LOOKUP_UNAVAILABLE")
 
@@ -301,7 +303,8 @@ class Gateway:
             if record.status != "SUCCEEDED" or record.result.get("tool_result") != original:
                 return self._execution_blocked("RECEIPT_BINDING_CHANGED")
             status = "UNCONFIRMED"
-            if (outcome is not None and outcome.receipt_id == receipt["receipt_id"]
+            if (isinstance(outcome, DownstreamOutcome) and outcome.receipt_id == receipt["receipt_id"]
+                    and isinstance(outcome.amount, Decimal) and outcome.amount.is_finite()
                     and outcome.order_id == original["order_id"] and outcome.amount == Decimal(original["amount"])):
                 if outcome.status == "SUCCEEDED":
                     status = "CONFIRMED"
@@ -344,7 +347,7 @@ class Gateway:
     ) -> dict | DownstreamAttempt:
         organization_id = intent.organization_id
         agent_id = intent.agent_id
-        decision, expected_approval, adapter = self._verify(
+        decision, expected_approval, contract = self._verify(
             organization_id, agent_id, session_id, tool_name, parameters, create_approval=approval_id is None
         )
         if approval_id is not None and decision["decision"] == "ALLOW":
@@ -380,7 +383,13 @@ class Gateway:
             })
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": decision["reason_codes"]}
 
-        if adapter is Adapter.REFUND and tool_name == "issue_refund":
+        if contract is REFUND_V1 and contract.adapter is Adapter.REFUND and tool_name == contract.name:
+            if self.downstream is not None and not can_submit(self.downstream, contract, replay=False):
+                append_audit(self.db, organization_id, {
+                    "event": "execution_blocked", "reason": "INVALID_ADAPTER_BINDING",
+                    "decision_id": decision["decision_id"],
+                })
+                return self._execution_blocked("INVALID_ADAPTER_BINDING")
             amount = str(parameters.get("amount", ""))
             refund_amount = Decimal(amount)
             policy = self.db.query(Policy).filter_by(
@@ -452,7 +461,7 @@ class Gateway:
                         "event": "downstream_refund_reserved", "operation_id": reservation.id,
                         "decision_id": decision["decision_id"],
                     })
-                    return self._downstream_attempt(intent, reservation, submit=True)
+                    return self._downstream_attempt(intent, reservation, operation="submit")
         else:
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["UNSUPPORTED_TOOL"]}
 
@@ -460,27 +469,34 @@ class Gateway:
 
     @staticmethod
     def _downstream_attempt(
-        intent: ExecutionIntent, reservation: DownstreamRefund, *, submit: bool,
+        intent: ExecutionIntent, reservation: DownstreamRefund, *, operation: Operation,
     ) -> DownstreamAttempt:
         return DownstreamAttempt(
             operation_id=reservation.id, organization_id=intent.organization_id, idempotency_key=intent.idempotency_key,
             agent_id=intent.agent_id, action_hash=intent.action_hash, adapter_id=reservation.adapter_id,
-            order_id=reservation.order_id, amount=Decimal(reservation.amount), submit=submit,
+            order_id=reservation.order_id, amount=Decimal(reservation.amount), operation=operation,
         )
 
     def _resolve_downstream(self, attempt: DownstreamAttempt, *, operator_id: str | None = None) -> dict:
         pending = {
             "execution_status": "PENDING", "decision": "ALLOW", "reason_codes": ["DOWNSTREAM_OUTCOME_UNKNOWN"],
         }
-        if self.downstream is None or self.downstream.adapter_id != attempt.adapter_id:
+        if (self.downstream is None or getattr(self.downstream, "contract", None) is not REFUND_V1
+                or getattr(self.downstream, "adapter_id", None) != attempt.adapter_id):
             return pending
         try:
-            if attempt.submit:
+            if attempt.operation in ("submit", "replay"):
+                if not can_submit(self.downstream, REFUND_V1, replay=attempt.operation == "replay"):
+                    return pending
                 outcome = self.downstream.submit(
                     attempt.operation_id, attempt.organization_id, attempt.order_id, attempt.amount,
                 )
-            else:
+            elif attempt.operation == "lookup":
+                if not callable(getattr(self.downstream, "lookup", None)):
+                    return pending
                 outcome = self.downstream.lookup(attempt.operation_id, attempt.organization_id)
+            else:
+                return pending
         except (DownstreamUnavailable, TimeoutError):
             return pending
         if not self._matches_downstream_outcome(attempt, outcome):
@@ -497,6 +513,12 @@ class Gateway:
             intent = self.db.get(ExecutionIntent, (attempt.organization_id, attempt.idempotency_key))
             if reservation is None or intent is None or intent.execution_id is not None:
                 return self._execution_blocked("EXECUTION_INTENT_UNAVAILABLE")
+            # The provider call ran outside the write lock. Only settle the original binding.
+            if (reservation.organization_id != attempt.organization_id
+                    or reservation.idempotency_key != attempt.idempotency_key
+                    or reservation.agent_id != attempt.agent_id
+                    or self._downstream_attempt(intent, reservation, operation=attempt.operation) != attempt):
+                return pending
             result = {"status": outcome.status, "order_id": reservation.order_id, "amount": reservation.amount}
             if outcome.status == "FAILED":
                 result["reason"] = outcome.reason or "DOWNSTREAM_FAILED"
@@ -513,7 +535,8 @@ class Gateway:
 
     @staticmethod
     def _matches_downstream_outcome(attempt: DownstreamAttempt, outcome: DownstreamOutcome | None) -> bool:
-        return (outcome is not None and outcome.status in ("SUCCEEDED", "FAILED")
+        return (isinstance(outcome, DownstreamOutcome) and outcome.status in ("SUCCEEDED", "FAILED")
+                and isinstance(outcome.amount, Decimal) and outcome.amount.is_finite()
                 and outcome.order_id == attempt.order_id and outcome.amount == attempt.amount)
 
     def _record_execution(

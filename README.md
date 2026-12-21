@@ -311,6 +311,18 @@ The gateway's `RefundAdapter` interface lets a test supply a simulated downstrea
 
 Before contacting an adapter, the gateway commits a reservation and a stable operation ID. The adapter must use that ID as its downstream idempotency key and support looking up the outcome. It must return a terminal failure only if it can confirm no refund occurred. Use a distinct adapter ID per downstream account and preserve that ID across restarts.
 
+### Trusted refund adapter configuration
+
+Server code binds a refund adapter to the exact `REFUND_V1` contract. Set `contract = REFUND_V1`, provide callable `submit` and `lookup` methods and declare both of the following capabilities. Use an account identifier of 1–100 ASCII letters, digits or `_.:-`, beginning with a letter or digit. Keep credentials out of the identifier.
+
+| Deduplication declaration | `supports_recovery_replay` | Behavior |
+| --- | --- | --- |
+| `Idempotency.BOUNDED` | `False` | Initial submission and lookup only, as in the Stripe test fixture |
+| `Idempotency.HOLD_LIFETIME` | `False` | Initial submission and lookup only |
+| `Idempotency.HOLD_LIFETIME` | `True` | Also permits an authorized manual replay with the original operation ID, as in the local sandbox |
+
+Update injected test adapters before upgrading the gateway. Missing or inconsistent write configuration returns `INVALID_ADAPTER_BINDING` before approval consumption or reservation. Once the hold is committed, an unavailable adapter or ambiguous outcome leaves it pending. Restore the matching account and contract for lookup. Never change accounts or deduplication semantics under an existing adapter ID. An ordinary agent retry only looks up an existing hold.
+
 An ambiguous result returns `PENDING`. Retry the exact request with the original idempotency key to look up the outcome. A lookup that returns no terminal result leaves the reservation open. It never triggers another submission. A confirmed success converts the reservation to ledger spending, and a confirmed failure releases the hold. The budget panel includes unresolved holds in remaining budget and shows them separately from posted spending.
 
 A pause blocks new reservations. Requests admitted before the pause may already be in flight, and the gateway can still reconcile them while paused.

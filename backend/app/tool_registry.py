@@ -9,8 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import RegisteredTool
-
 
 class SideEffect(StrEnum):
     READ_ONLY = "read_only"
@@ -78,6 +76,9 @@ def get_contract(name: str, version: str) -> ToolContract | None:
 
 def resolve_tool(db: Session, organization_id: str, name: str) -> ToolContract | None:
     """Check availability only. The gateway still requires authenticated policy grants."""
+    # Offline adapter checks import contracts without loading gateway database settings.
+    from .models import RegisteredTool
+
     versions = db.scalars(select(RegisteredTool.version).where(
         RegisteredTool.organization_id == organization_id,
         RegisteredTool.name == name,
