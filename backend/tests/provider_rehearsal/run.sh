@@ -3,6 +3,11 @@
 set -euo pipefail
 umask 077
 test "$#" -gt 0 || { echo "Supply SSH options and a demo host" >&2; exit 2; }
+database=${REHEARSAL_DATABASE:-sqlite}
+case "$database" in
+    sqlite|postgres) ;;
+    *) echo "REHEARSAL_DATABASE must be sqlite or postgres" >&2; exit 2 ;;
+esac
 vm=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes "$@")
 fixture=backend/tests/provider_rehearsal
 work=$(mktemp -d)
@@ -77,6 +82,27 @@ proxy=$(docker run --rm -d --network host \
 containers+=("$proxy")
 containers+=("$(docker run --rm -d -p 127.0.0.1:16379:6379 redis:7-alpine redis-server --save "" --appendonly no)")
 containers+=("$(docker run --rm -d -p 127.0.0.1:13101:3000 "${DASHBOARD_IMAGE:?Set DASHBOARD_IMAGE to a local dashboard build}")")
+db_forward=()
+db_env="VERITYGRID_DATABASE_URL=sqlite:///rehearsal.db"
+if [[ "$database" == postgres ]]; then
+    # Keep both passwords out of SSH commands, URLs and the browser driver.
+    password=$(openssl rand -hex 32)
+    printf '127.0.0.1:15432:veritygrid:veritygrid:%s\n' "$password" >"$work/pgpass"
+    printf 'POSTGRES_PASSWORD=%s\nVG_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$password" >"$work/pg.env"
+    unset password
+    pg=$(docker run --rm -d -p 127.0.0.1:15432:5432 --tmpfs /var/lib/postgresql/data \
+        -e POSTGRES_DB=veritygrid --env-file "$work/pg.env" \
+        -v "$(realpath deploy/postgres-init.sql):/docker-entrypoint-initdb.d/01-role.sql:ro" postgres:17-alpine)
+    containers+=("$pg")
+    for i in {1..45}; do
+        if docker exec "$pg" pg_isready -q -h 127.0.0.1 -U veritygrid -d veritygrid; then break; fi
+        sleep 1
+    done
+    docker exec "$pg" pg_isready -h 127.0.0.1 -U veritygrid -d veritygrid
+    "${vm[@]}" "cd '$remote' && umask 077 && cat >pgpass" <"$work/pgpass"
+    db_forward=(-R 127.0.0.1:15432:127.0.0.1:15432)
+    db_env="VERITYGRID_DATABASE_URL=postgresql+psycopg://veritygrid@127.0.0.1:15432/veritygrid PGPASSFILE=$remote/pgpass"
+fi
 git ls-files -z -- backend/app backend/migrations backend/alembic.ini backend/pyproject.toml >"$work/inputs"
 tar -cf - --null -T "$work/inputs" backend/tests/provider_rehearsal/serve.py |
     "${vm[@]}" "cd '$remote' && tar xf - --strip-components=1 && python3 -m venv venv && venv/bin/pip install --disable-pip-version-check -q '.[oidc]'"
@@ -86,8 +112,9 @@ for port in 18446 18447; do
 done
 python3 "$fixture/pins.py" "$work"
 tar -C "$work" -cf - overlap.json retired.json | "${vm[@]}" "cd '$remote' && umask 077 && tar xf -"
-env_cmd="cd '$remote' && export VERITYGRID_DATABASE_URL=sqlite:///rehearsal.db PYTHONPATH=. &&"
+env_cmd="cd '$remote' && export $db_env PYTHONPATH=. &&"
 ssh -n -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
+    "${db_forward[@]}" \
     -L 127.0.0.1:18445:127.0.0.1:18445 -R 127.0.0.1:18443:127.0.0.1:18443 \
     -L 127.0.0.1:18448:127.0.0.1:18448 \
     -R 127.0.0.1:18444:127.0.0.1:18444 \
@@ -111,7 +138,7 @@ for i in {1..60}; do
 done
 ready 18445
 ready 18448
-echo "Both isolated HTTPS gateways ready"
+echo "Both isolated HTTPS gateways ready ($database)"
 preflight() {
     "${vm[@]}" "$env_cmd venv/bin/python -m app.oidc_preflight '$1.json' --check-provider --check-dashboard --ca-file cert.pem" </dev/null
 }
@@ -199,4 +226,8 @@ for port in 18445 18448; do
 done
 if grep -Eq 'log-canary|code=|state=|nonce=|session_state=' "$work/proxy.log"; then exit 1; fi
 if grep -Fq -f "$work/password" "$work/proxy.log"; then exit 1; fi
+if [[ "$database" == postgres ]]; then
+    cut -d: -f5 "$work/pgpass" >"$work/db-marker"
+    if grep -Fq -f "$work/db-marker" "$work/proxy.log"; then exit 1; fi
+fi
 echo "PASS - reviewer disablement, Nginx, signing key rollover, idle and absolute expiry, Keycloak, scoped and global recovery, role denial, logout, audit chains and query suppression"
