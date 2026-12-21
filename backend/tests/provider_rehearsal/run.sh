@@ -134,7 +134,14 @@ cat "$work/password" >&"$input"
 expect_phase GRANTED
 "${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --grant-id" </dev/null >&"$input"
 expect_phase READY
-"${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --organization alpha --confirm-revoke org/alpha" </dev/null
+recover_and_verify() {
+    local scope=$1 confirmation=$2 result receipt
+    result=$("${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery $scope --confirm-revoke $confirmation" </dev/null)
+    receipt=${result##*Recovery ID = }
+    [[ "$receipt" =~ ^[0-9a-f-]{36}$ ]] || return 1
+    "${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery $scope --verify-recovery $receipt" </dev/null
+}
+recover_and_verify "--organization alpha" org/alpha
 echo RECOVERED >&"$input"
 expect_phase AGE
 "${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --age-sessions" </dev/null
@@ -158,7 +165,8 @@ select_signer 18447
 preflight retired
 echo STANDBY >&"$input"
 expect_phase RESET_ALL
-"${vm[@]}" "$env_cmd venv/bin/python -m app.session_recovery --all-organizations --confirm-revoke all-organizations && venv/bin/python tests/provider_rehearsal/serve.py --verify" </dev/null
+recover_and_verify --all-organizations all-organizations
+"${vm[@]}" "$env_cmd venv/bin/python tests/provider_rehearsal/serve.py --verify" </dev/null
 echo RECOVERED >&"$input"
 expect_phase PASSED
 wait "$driver"

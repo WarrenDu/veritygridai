@@ -129,6 +129,7 @@
 - [x] 12.2 Isolate the preview app, require separate dashboard and authorization hosts, protect error responses and check in Chrome that provider requests carry no dashboard cookies or referrer.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before enabling browser routes.
 - [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.
+- [x] 12.2 Verify a specific emergency revocation against each affected audit chain, login generation and session state. Test cookie clearing and fresh sign-in after recovery locally.
 - [ ] 12.2 Review cookie transport, session lifecycle and recovery before enabling browser sign-in and logout.
 
 ### 12.3 - Reviewer onboarding

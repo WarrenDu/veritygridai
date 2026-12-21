@@ -634,6 +634,8 @@ The public gateway keeps browser sign-in disabled. To preview human session reco
 
 The gateway container uses `python -m app.server` to omit query strings from access logs. Use the same launcher locally for these protections. Forwarded headers are ignored by default. Review the [gateway settings](IMPLEMENTATION_PLAN.md#gateway-launch-settings) before enabling proxy trust.
 
+After an emergency revocation, save the printed recovery ID. While sign-in remains suspended, repeat the same scope with `--verify-recovery ID` in place of `--confirm-revoke` and its argument. This checks the stored audit chains, login counters and session records without revoking anything. Verify old cookies and pending callbacks separately before reopening sign-in.
+
 ## Reviewer onboarding preview (12.3)
 
 ### Check reviewer onboarding before staging

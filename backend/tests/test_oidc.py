@@ -682,12 +682,48 @@ def test_login_quotas_separate_callback_ignore_forwarded_headers_and_fail_closed
         assert browser.get("/auth/session").status_code == 200
 
 
+def test_browser_recovery_clears_revoked_cookies_and_allows_fresh_login(identity_store, flow):
+    from fastapi.testclient import TestClient
+    from app.oidc_browser import CSRF, FLOW, SESSION, browser_preview
+    from app.session_recovery import recover, verify_recovery
+
+    login = flow[0]
+    preview = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60))
+    with TestClient(preview, base_url=ORIGIN, follow_redirects=False) as browser:
+        def sign_in():
+            start = browser.post("/auth/login?organization=a&role=ADMIN", headers={"origin": ORIGIN})
+            state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+            callback = browser.get("/auth/callback", params={"state": state, "code": "fixture-code"})
+            assert callback.status_code == 303 and FLOW not in browser.cookies
+            cookies = {c.name: c for c in browser.cookies.jar}
+            for name in (SESSION, CSRF):
+                cookie = cookies[name]
+                assert cookie.secure and cookie.path == "/" and not cookie.domain_specified
+                assert cookie.has_nonstandard_attr("HttpOnly") == (name == SESSION)
+                assert cookie.get_nonstandard_attr("SameSite") == "lax"
+            return browser.cookies[SESSION], browser.cookies[CSRF]
+
+        token, csrf = sign_in()
+        with identity_store() as db:
+            _, count, receipt = recover(db, organization_id="a", apply=True)
+            assert count == 1 and verify_recovery(db, organization_id="a", recovery_id=receipt) == 1
+        headers = {"origin": ORIGIN, "x-csrf-token": csrf}
+        assert browser.post("/auth/logout", headers=headers).status_code == 401
+        assert browser.get("/auth/session").json() == {"authenticated": False, "expired": True}
+        assert SESSION not in browser.cookies and CSRF not in browser.cookies
+        fresh, proof = sign_in()
+        assert fresh != token and proof != csrf
+        assert browser.post("/auth/logout", headers=headers).status_code == 403
+        assert browser.get("/auth/session").json()["authenticated"] is True
+
+
 def test_recovery_blocks_inflight_callback_and_permits_fresh_login(identity_store, flow):
     from app.session_recovery import recover
 
     login, args, _, calls = flow
     with identity_store() as db:
-        assert recover(db, organization_id="a", apply=True) == (1, 0)
+        _, count, recovery_id = recover(db, organization_id="a", apply=True)
+        assert count == 0 and recovery_id
         with pytest.raises(HTTPException) as denied:
             login.finish(db, **args)
         assert denied.value.status_code == 401 and len(calls) == 1

@@ -182,6 +182,70 @@ def test_recovery_preview_confirmation_and_scope(identity_store, login, monkeypa
             assert token not in output
 
 
+def test_verify_recovery_matches_run_and_scope_without_writes(identity_store, login, monkeypatch, capsys):
+    from app import session_recovery as recovery
+
+    monkeypatch.setattr(recovery, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    one = ["--organization", "a"]
+    all_orgs = ["--all-organizations"]
+    recovery.main(one + ["--confirm-revoke", "org/a"])
+    receipt = capsys.readouterr().out.split("Recovery ID = ")[1].strip()
+    verify = ["--verify-recovery", receipt]
+    recovery.main(one + verify)
+    assert "Organizations checked = 1" in capsys.readouterr().out
+    for args in [all_orgs + verify, ["--organization", "b"] + verify, one + ["--verify-recovery", "invalid"],
+                 one + verify + ["--confirm-revoke", "org/a"]]:
+        with pytest.raises(SystemExit):
+            recovery.main(args)
+    with identity_store() as db:
+        assert sessions.login_generation(db, "a") == 1
+        assert sessions.login_generation(db, "b") == 0
+        assert len(db.scalars(select(AuditRecord).where(AuditRecord.organization_id == "a")).all()) == 3
+    recovery.main(all_orgs + ["--confirm-revoke", "all-organizations"])
+    latest = capsys.readouterr().out.split("Recovery ID = ")[1].strip()
+    assert latest != receipt
+    with pytest.raises(SystemExit, match="verification failed"):
+        recovery.main(one + verify)
+    with pytest.raises(SystemExit, match="verification failed"):
+        recovery.main(one + ["--verify-recovery", latest])
+    recovery.main(all_orgs + ["--verify-recovery", latest])
+    assert "Organizations checked = 2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", ["new_session", "audit_damage", "counter_reset", "removed_org"])
+def test_verify_recovery_rejects_changed_state(identity_store, login, change):
+    from app.models import Organization, SessionGeneration
+    from app.session_recovery import recover, verify_recovery
+
+    with identity_store() as db:
+        _, _, receipt = recover(db, organization_id=None, apply=True)
+    if change == "new_session":
+        with identity_store() as db:
+            fresh = sessions.issue_after_verification(db, generation=1, issuer=ORIGIN, subject="human",
+                                                       organization_id="b", role="REVIEWER")
+    elif change == "removed_org":
+        with identity_store.begin() as db:
+            db.add(Organization(id="c", name="c"))
+        with identity_store() as db:
+            _, _, receipt = recover(db, organization_id=None, apply=True)
+        with identity_store.begin() as db:
+            db.delete(db.get(SessionGeneration, "c"))
+            db.delete(db.scalar(select(AuditRecord).where(AuditRecord.organization_id == "c")))
+            db.flush()
+            db.delete(db.get(Organization, "c"))
+    else:
+        with identity_store.begin() as db:
+            if change == "audit_damage":
+                db.scalar(select(AuditRecord).where(AuditRecord.organization_id == "b")).record_hash = "0" * 64
+            else:
+                db.delete(db.get(SessionGeneration, "b"))
+    with identity_store() as db, pytest.raises(ValueError):
+        verify_recovery(db, organization_id=None, recovery_id=receipt)
+    if change == "new_session":
+        assert check(identity_store, fresh, organization_id="b", role="REVIEWER")
+
+
 def test_recovery_rolls_back_every_tenant_on_audit_failure(identity_store, login, monkeypatch):
     from app import session_recovery as recovery
 
