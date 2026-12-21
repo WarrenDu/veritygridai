@@ -1,0 +1,19 @@
+groups:
+  - name: veritygrid-reviewers
+    rules:
+      - alert: ReviewerCheckStale
+        expr: |
+          (time() - veritygrid_reviewer_cleanup_last_check_timestamp_seconds{job="veritygrid-reviewers"} > 300)
+          or (up{job="veritygrid-reviewers"} unless on(instance, job) veritygrid_reviewer_cleanup_last_check_timestamp_seconds)
+          or absent(up{job="veritygrid-reviewers"})
+        for: 10s
+        annotations:
+          summary: Check the reviewer status schedule, snapshot and scrape.
+      - alert: ReviewerCleanupOverdue
+        expr: veritygrid_reviewer_cleanup_oldest_overdue_seconds{job="veritygrid-reviewers"} >= 900
+        annotations:
+          summary: Review expired requests on the trusted host.
+      - alert: ReviewerMultipleBatches
+        expr: veritygrid_reviewer_cleanup_expired_count{job="veritygrid-reviewers"} > veritygrid_reviewer_cleanup_batch_limit{job="veritygrid-reviewers"}
+        annotations:
+          summary: More than one manual cleanup batch is waiting.
