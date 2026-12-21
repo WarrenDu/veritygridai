@@ -219,6 +219,46 @@ def test_queue_is_bounded_scoped_and_minimized(identity_store, admins, monkeypat
         assert len(reviewers.pending_summary(db, "b")["items"]) == 1
 
 
+def test_request_outcome_tracks_decisions_and_disablement(identity_store, admins, staged, monkeypatch, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    args = ["--organization", "a", "--confirm-organization", "a", "--request-outcome"]
+
+    def lookup(key):
+        reviewers.main(args + [key])
+        return json.loads(capsys.readouterr().out)
+
+    initial = lookup(staged)
+    seq = initial["verified_through"]
+    assert initial == {"outcome": "staged", "event_sequence": seq, "verified_through": seq}
+    with identity_store() as db:
+        uid = reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
+        second = reviewers.stage(db, organization_id="a", issuer=ISSUER, subject="second")
+        reviewers.decide(db, **admins[0], request_id=second, approve=False)
+        reviewers.disable(db, **admins[0], user_id=uid)
+    assert lookup(staged) == {
+        "outcome": "approved", "user_id": uid, "event_sequence": seq + 1,
+        "disabled_sequence": seq + 4, "verified_through": seq + 4,
+    }
+    assert lookup(second) == {"outcome": "rejected", "event_sequence": seq + 3, "verified_through": seq + 4}
+
+
+def test_request_outcome_withholds_results_on_failure(identity_store, admins, staged, monkeypatch, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    with identity_store() as db:
+        reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
+        later = reviewers.stage(db, organization_id="a", issuer=ISSUER, subject="later")
+    with identity_store.begin() as db:
+        tail = db.scalar(select(AuditRecord).where(AuditRecord.organization_id == "a")
+                         .order_by(AuditRecord.sequence.desc()))
+        tail.payload = {"event": "changed", "request_id": later}
+    for org, key in [("b", staged), ("a", ""), ("a", staged)]:
+        with pytest.raises(SystemExit):
+            reviewers.main(["--organization", org, "--confirm-organization", org, "--request-outcome", key])
+        assert not capsys.readouterr().out
+
+
 def test_cleanup_status_reports_full_scoped_backlog(identity_store, monkeypatch, capsys):
     monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
     monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
@@ -278,6 +318,7 @@ def test_expiry_cleanup_confirmation_audit_and_restage(identity_store, admins, m
     with identity_store() as db:
         assert reviewers.expire(db, organization_id="a", apply=True) == 0
         assert reviewers.stage(db, organization_id="a", issuer=ISSUER, subject=SUBJECT) != first
+        assert reviewers.request_outcome(db, organization_id="a", request_id=first)["outcome"] == "expired"
         assert db.get(PendingReviewer, other) is not None
         events = [e for e in db.scalars(select(AuditRecord.payload).order_by(AuditRecord.sequence))
                   if e.get("request_id") == first]

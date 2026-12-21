@@ -4,6 +4,7 @@ from datetime import timedelta, timezone
 import json
 import os
 from getpass import GetPassWarning, getpass
+from uuid import UUID
 import warnings
 
 from fastapi import HTTPException
@@ -11,7 +12,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .audit import append_audit
+from .audit import append_audit, verified_audit_head
 from .db import SessionLocal, write_transaction
 from .identities import validate_identity
 from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
@@ -48,6 +49,41 @@ def pending_summary(db: Session, organization_id: str) -> dict:
             created = created.replace(tzinfo=timezone.utc)
         items.append({"request_id": request_id, "expires_at": (created + REVIEW_WINDOW).isoformat()})
     return {"items": items, "has_more": len(rows) > QUEUE_LIMIT}
+
+
+def request_outcome(db: Session, *, organization_id: str, request_id: str) -> dict:
+    """Report recorded events only. A historical grant does not establish current access."""
+    if str(UUID(request_id)) != request_id:
+        raise ValueError("Invalid request ID")
+    result = {}
+
+    def collect(sequence, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid audit payload")
+        event = payload.get("event")
+        if event == "reviewer_disabled" and "user_id" in result and payload.get("user_id") == result["user_id"]:
+            result["disabled_sequence"] = sequence
+            return
+        if payload.get("request_id") != request_id or event not in (
+            "reviewer_staged", "reviewer_approved", "reviewer_rejected", "reviewer_expired",
+        ):
+            return
+        if event == "reviewer_staged":
+            if result:
+                raise ValueError("Duplicate staging event")
+        elif result.get("outcome") != "staged":
+            raise ValueError("Inconsistent reviewer history")
+        if event == "reviewer_approved":
+            user_id = payload.get("user_id")
+            if not isinstance(user_id, str) or str(UUID(user_id)) != user_id:
+                raise ValueError("Invalid grant ID")
+            result["user_id"] = user_id
+        result.update(outcome=event.removeprefix("reviewer_"), event_sequence=sequence)
+
+    head = verified_audit_head(db, organization_id, visit=collect)
+    if head is None or not result:
+        raise ValueError("Reviewer history unavailable")
+    return {"verified_through": head[0], **result}
 
 
 def cleanup_status(db: Session, *, organization_id: str) -> dict:
@@ -173,6 +209,7 @@ def main(argv=None):
     parser.add_argument("--confirm-organization", required=True)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--issuer", help="Stage a new reviewer for this issuer")
+    modes.add_argument("--request-outcome", metavar="REQUEST_ID", help="Check recorded reviewer events without changes")
     modes.add_argument("--cleanup-status", action="store_true", help="Report expired backlog as JSON, exit 3 if nonempty")
     modes.add_argument("--preview-expired", action="store_true", help="Count one batch without deleting")
     modes.add_argument("--expire", action="store_true", help="Delete one batch of expired requests")
@@ -180,6 +217,11 @@ def main(argv=None):
     if not os.getenv("VERITYGRID_DATABASE_URL") or not args.organization or args.organization != args.confirm_organization:
         parser.error("Set an explicit database URL and confirm the target organization.")
     try:
+        if args.request_outcome is not None:
+            with SessionLocal() as db:
+                outcome = request_outcome(db, organization_id=args.organization, request_id=args.request_outcome)
+            print(json.dumps(outcome))
+            return
         if args.cleanup_status:
             with SessionLocal() as db:
                 status = cleanup_status(db, organization_id=args.organization)
@@ -199,6 +241,8 @@ def main(argv=None):
         with SessionLocal() as db:
             request_id = stage(db, organization_id=args.organization, issuer=args.issuer, subject=subject)
     except (EOFError, GetPassWarning, OSError, ValueError, SQLAlchemyError):
+        if args.request_outcome is not None:
+            raise SystemExit("Outcome unavailable. Check the organization, request ID and audit history.") from None
         raise SystemExit("Reviewer operation failed. Check the target, administrator, host account and migrations.") from None
     print(f"Reviewer request {request_id} staged. No access granted.")
 

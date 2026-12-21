@@ -646,6 +646,18 @@ Staging grants no access. Retain the request ID for an independent review. The i
 
 In the private sign-in preview, match the organization and request ID against a trusted record. Independently verify the candidate with the configured identity provider. Choose **Approve**, enter the exact provider subject and confirm. Never enter a password, token or email alias in this field. A successful approval creates reviewer access and requires a fresh login. **Reject** requires confirmation and consumes the request without granting access. If the result is uncertain, refresh and check the audit trail before retrying. A missing request alone does not prove approval.
 
+### Check a reviewer decision after a lost response
+
+On the trusted backend host, use the same explicit database selection as staging. Replace the example organization and request UUID with the values from the staging record.
+
+```sh
+python -m app.reviewers --organization example-org --confirm-organization example-org --request-outcome 11111111-1111-4111-8111-111111111111
+```
+
+The read-only lookup verifies the organization's stored audit chain. It prints JSON with the recorded `outcome`, its `event_sequence` and the last sequence checked in `verified_through`. A result of `staged` means no decision or cleanup was recorded through that sequence. The 24-hour deadline may already have passed. Cleanup records `expired`. Rejection records `rejected`.
+
+An `approved` result includes the local `user_id` and, if recorded, a later `disabled_sequence`. Approval history alone cannot confirm current access. This check does not compare the chain against an external checkpoint. If the lookup fails, investigate the organization, request ID and audit history before retrying a decision.
+
 ### Disable a reviewer in the private preview
 
 1. Verify the organization and the original request against the trusted audit trail. Copy the local `user_id` from the corresponding `reviewer_approved` event. The request ID and provider subject identify different things.
