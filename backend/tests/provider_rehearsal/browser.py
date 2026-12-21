@@ -40,7 +40,8 @@ def complete_first_login(page, password):
     with page.expect_response(lambda r: r.url.startswith(ORIGIN + "/auth/callback?")) as callback:
         complete(page, password)
     if callback.value.status != 303:
-        sys.exit(f"Initial callback returned HTTP {callback.value.status}")
+        print(f"Initial callback returned HTTP {callback.value.status}", file=sys.stderr)
+        raise RuntimeError("Initial callback failed")
 
 
 def check_cookies(page):
@@ -55,6 +56,14 @@ def check_cookies(page):
 
 
 def expect_revoked(page):
+    # Use a separate cookie jar so the second worker's deletion cannot mask the first worker's result.
+    copy = page.context.browser.new_context(storage_state={"cookies": page.context.cookies(ORIGIN), "origins": []})
+    try:
+        response = copy.new_page().goto(ORIGIN + "/auth/session?replica=2")
+        assert response.json() == {"authenticated": False, "expired": True}
+        assert not any(c["name"].startswith("__Host-vg-") for c in copy.cookies())
+    finally:
+        copy.close()
     with page.expect_response(ORIGIN + "/auth/session") as check:
         page.reload()
     assert check.value.json() == {"authenticated": False, "expired": True}

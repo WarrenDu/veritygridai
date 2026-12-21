@@ -129,6 +129,7 @@
 - [x] 12.2 Isolate the preview app, require separate dashboard and authorization hosts, protect error responses and check in Chrome that provider requests carry no dashboard cookies or referrer.
 - [x] 12.2 Add an opt-in anonymous HTTPS check for dashboard response protections and signed-out session data. Validate it against the local TLS preview.
 - [x] 12.2 Run the dashboard check through Nginx during private Keycloak rotation and verify scoped and deployment-wide recovery IDs on the demo VM.
+- [x] 12.2 Split sign-in and callback across two private gateway processes and verify shared quotas, cookie clearing, expiry and revocation on both.
 - [x] 12.2 Complete the [release configuration review](IMPLEMENTATION_PLAN.md#phase-12-rollout-review) and test the token-only fallback in local production-mode Compose and the dashboard workflow.
 - [ ] 12.2 Verify deployment-specific provider settings, proxy trust, callback log redaction, quota sizing, key rotation and recovery before enabling browser routes.
 - [x] 12.2 Reject conflicting cookies and logout proofs, require the configured HTTPS host and test automatic expiry, failed logout recovery and cross-tab sign-out in Chrome.

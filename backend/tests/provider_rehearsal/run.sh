@@ -13,10 +13,11 @@ cleanup() {
     if [[ -n ${tunnel:-} ]]; then kill "$tunnel" 2>/dev/null; wait "$tunnel" 2>/dev/null; fi
     for id in "${containers[@]}"; do docker stop -t 2 "$id" >/dev/null; done
     if [[ "$remote" =~ ^/tmp/vg-rehearsal\.[a-zA-Z0-9]{8}$ ]]; then
-        "${vm[@]}" "cd '$remote' && if test -s server.pid; then
-            pid=\$(cat server.pid)
+        "${vm[@]}" "cd '$remote' && for file in server1.pid server2.pid; do
+            test -s \$file || continue
+            pid=\$(cat \$file)
             if test \"\$(readlink /proc/\$pid/cwd)\" = '$remote'; then kill -TERM \"\$pid\"; fi
-        fi" </dev/null
+        done" </dev/null
         "${vm[@]}" "rm -rf -- '$remote'" </dev/null
     fi
     rm -rf -- "$work"
@@ -88,20 +89,29 @@ tar -C "$work" -cf - overlap.json retired.json | "${vm[@]}" "cd '$remote' && uma
 env_cmd="cd '$remote' && export VERITYGRID_DATABASE_URL=sqlite:///rehearsal.db PYTHONPATH=. &&"
 ssh -n -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
     -L 127.0.0.1:18445:127.0.0.1:18445 -R 127.0.0.1:18443:127.0.0.1:18443 \
+    -L 127.0.0.1:18448:127.0.0.1:18448 \
     -R 127.0.0.1:18444:127.0.0.1:18444 \
     -R 127.0.0.1:16379:127.0.0.1:16379 -R 127.0.0.1:13101:127.0.0.1:13101 "$@" \
-    "$env_cmd umask 077 && venv/bin/alembic upgrade head && exec timeout 300 venv/bin/python tests/provider_rehearsal/serve.py >access.log 2>server.log" &
+    "$env_cmd umask 077 && venv/bin/alembic upgrade head && venv/bin/python tests/provider_rehearsal/serve.py --seed &&
+        exec timeout 300 bash -c '
+            venv/bin/python tests/provider_rehearsal/serve.py 1 >access1.log 2>server1.log &
+            venv/bin/python tests/provider_rehearsal/serve.py 2 >access2.log 2>server2.log &
+            wait -n'" &
 tunnel=$!
+ready() {
+    curl -fs --max-time 3 --cacert "$work/cert.pem" -H "Host: 127.0.0.1:18444" "https://127.0.0.1:$1/auth/session" >/dev/null
+}
 for i in {1..60}; do
-    if curl -fs --max-time 3 --cacert "$work/cert.pem" -H "Host: 127.0.0.1:18444" https://127.0.0.1:18445/auth/session >/dev/null 2>&1; then break; fi
+    if ready 18445 && ready 18448; then break; fi
     if ! kill -0 "$tunnel" 2>/dev/null; then
-        "${vm[@]}" "cd '$remote' && grep -Eo '^[[:alnum:].]+(Error|Exception):' server.log | tail -3" </dev/null
+        "${vm[@]}" "cd '$remote' && grep -Eo '^[[:alnum:].]+(Error|Exception):' server*.log | tail -3" </dev/null
         exit 1
     fi
     sleep 1
 done
-curl -fsS --cacert "$work/cert.pem" -H "Host: 127.0.0.1:18444" https://127.0.0.1:18445/auth/session >/dev/null
-echo "Isolated HTTPS gateway ready"
+ready 18445
+ready 18448
+echo "Both isolated HTTPS gateways ready"
 preflight() {
     "${vm[@]}" "$env_cmd venv/bin/python -m app.oidc_preflight '$1.json' --check-provider --check-dashboard --ca-file cert.pem" </dev/null
 }
@@ -116,10 +126,10 @@ echo "Unexpected dashboard authority rejected at the proxy"
 for i in {1..16}; do
     status=$(curl -sS --interface 127.0.0.2 --cacert "$work/cert.pem" -o /dev/null -w '%{http_code}' \
         -H "X-Forwarded-For: 192.0.2.$i" -H "X-Forwarded-Proto: http" \
-        "https://127.0.0.1:18444/auth/callback?code=log-canary-$i")
+        "https://127.0.0.1:18444/auth/callback?code=log-canary-$i&replica=$((1 + i % 2))")
     if (( i <= 15 )); then [[ "$status" == 400 ]]; else [[ "$status" == 429 ]]; fi
 done
-echo "Proxy quota enforced for the actual peer"
+echo "Shared proxy quota enforced across both replicas"
 coproc DRIVER { "${BROWSER_PYTHON:-python3}" -u "$fixture/browser.py" "$pin"; }
 driver=$DRIVER_PID
 input=${DRIVER[1]}
@@ -152,7 +162,9 @@ select_signer 18447
 preflight overlap
 echo STANDBY >&"$input"
 expect_phase RETIRE
-"${vm[@]}" "cd '$remote' && pid=\$(cat server.pid) && test \"\$(readlink /proc/\$pid/cwd)\" = '$remote' && kill -USR1 \"\$pid\" && timeout 5 sh -c 'until test -f retired.ready; do sleep 0.1; done'" </dev/null
+for replica in 1 2; do
+    "${vm[@]}" "cd '$remote' && pid=\$(cat server$replica.pid) && test \"\$(readlink /proc/\$pid/cwd)\" = '$remote' && kill -USR1 \"\$pid\" && timeout 5 sh -c 'until test -f retired$replica.ready; do sleep 0.1; done'" </dev/null
+done
 select_signer 18446
 if preflight retired >"$work/denied.log" 2>&1; then
     echo "Retired signer unexpectedly accepted" >&2
@@ -171,10 +183,20 @@ recover_and_verify --all-organizations all-organizations
 echo RECOVERED >&"$input"
 expect_phase PASSED
 wait "$driver"
-"${vm[@]}" "cd '$remote' && grep -q '127.0.0.2.*GET /auth/callback HTTP/.*429' access.log && ! grep -Eq 'code=|state=|nonce=|session_state=' access.log server.log" </dev/null
+"${vm[@]}" "cd '$remote' &&
+    grep -q 'POST /auth/login HTTP/.*303' access1.log &&
+    grep -q 'GET /auth/callback HTTP/.*303' access2.log &&
+    grep -q '127.0.0.2.*GET /auth/callback HTTP/.*400' access2.log &&
+    grep -q '127.0.0.2.*GET /auth/callback HTTP/.*429' access1.log &&
+    ! grep -Eq 'code=|state=|nonce=|session_state=|log-canary' access*.log server*.log" </dev/null
 docker logs "$proxy" >"$work/proxy.log" 2>&1
-grep -q '127.0.0.2 GET /auth/callback 429' "$work/proxy.log"
-grep -q 'GET /auth/callback 303' "$work/proxy.log"
+grep -Fq '127.0.0.2 GET /auth/callback 429 127.0.0.1:18445' "$work/proxy.log"
+grep -Fq 'POST /auth/login 303 127.0.0.1:18445' "$work/proxy.log"
+grep -Fq 'GET /auth/callback 303 127.0.0.1:18448' "$work/proxy.log"
+# Each revoked cookie jar is checked on replica two, then independently on replica one.
+for port in 18445 18448; do
+    [[ $(grep -Fc "GET /auth/session 200 127.0.0.1:$port" "$work/proxy.log") -ge 5 ]]
+done
 if grep -Eq 'log-canary|code=|state=|nonce=|session_state=' "$work/proxy.log"; then exit 1; fi
 if grep -Fq -f "$work/password" "$work/proxy.log"; then exit 1; fi
 echo "PASS - reviewer disablement, Nginx, signing key rollover, idle and absolute expiry, Keycloak, scoped and global recovery, role denial, logout, audit chains and query suppression"
