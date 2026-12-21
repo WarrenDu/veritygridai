@@ -111,7 +111,11 @@ The optional oidc dependency group adds Authlib, joserfc and httpx2. The test ex
 
 The provider object takes operator-pinned HTTPS endpoints, an exact issuer, one dashboard origin, client credentials and trusted public keys. Authlib negotiates the authorization code flow with S256 PKCE. The backend validates RS256 ID tokens and resolves pre-provisioned identities. Redis holds a five-minute, single-use transaction bound to a separate random browser cookie. Callback processing consumes the transaction before the token request. The session cookie is Secure, HttpOnly and SameSite=Lax. A separate Secure cookie supplies the CSRF value for the logout header.
 
-Only the test app mounts the router. Do not mount it in production until the remaining review, dashboard integration and end-to-end browser tests are complete.
+The test fixtures create a separate FastAPI application with `browser_preview`. The production gateway has no browser authentication routes. Keep the preview private pending deployment and reviewer workflow reviews.
+
+Use distinct hosts for the dashboard and the provider authorization endpoint. Cookies can cross ports on a single host. Both preflight and provider construction check this boundary. At ingress, validate the incoming authority before rewriting Host and verify the original HTTPS scheme. The rehearsal proxy returns 421 for an unexpected dashboard authority.
+
+The preview disables automatic trailing-slash redirects so a malformed callback cannot redirect with its query intact. Responses prevent caching, framing and MIME sniffing. Only the successful sign-in document uses `Referrer-Policy: same-origin` to preserve the native form's Origin header. Authentication responses and errors use `no-referrer`. Verify these headers at ingress, including on proxy-generated errors, and inspect error logs separately for sensitive values.
 
 ## Remaining 12.2 session architecture (review required)
 

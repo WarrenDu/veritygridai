@@ -12,13 +12,20 @@ ORIGIN = "https://127.0.0.1:18444"
 def start(browser, org, role):
     page = browser.new_page()
     page.set_default_timeout(15000)
-    page.goto(ORIGIN + "/sign-in")
+    document = page.goto(ORIGIN + "/sign-in")
+    assert document.headers["cache-control"] == "no-store"
+    assert document.headers["referrer-policy"] == "same-origin"
+    assert document.headers["x-frame-options"] == "DENY"
+    assert "frame-ancestors 'none'" in document.headers["content-security-policy"]
     page.get_by_label("Organization ID").fill(org)
     page.get_by_label("Role").select_option(role)
     page.get_by_text("Continue to sign in").click()
     page.locator("#username").wait_for()
     if urlsplit(page.url).netloc != "localhost:18443" or urlsplit(page.url).scheme != "https":
         raise RuntimeError("Unexpected provider")
+    assert not any(c["name"].startswith("__Host-vg-") for c in page.context.cookies(page.url))
+    flow, = [c for c in page.context.cookies(ORIGIN) if c["name"] == "__Host-vg-flow"]
+    assert flow["secure"] and flow["httpOnly"] and flow["sameSite"] == "Lax" and flow["path"] == "/"
     return page
 
 

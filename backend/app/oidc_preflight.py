@@ -9,7 +9,7 @@ import httpx
 from joserfc.jwk import KeySet
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .oidc import Provider, pin_keys, validate_endpoint
+from .oidc import Provider, pin_keys, validate_browser_hosts, validate_endpoint
 from .server import server_options
 
 MAX_BYTES = 262144
@@ -70,6 +70,7 @@ class Deployment(BaseModel):
                 raise ValueError("Noncanonical endpoint")
         if self.origin != "https://" + urlsplit(self.origin).netloc:
             raise ValueError("Expected a dashboard origin")
+        validate_browser_hosts(self.origin, self.authorization_endpoint)
         if not self.client_id.strip() or not self.client_id.isprintable():
             raise ValueError("Missing client ID")
         if any(not ip or "," in ip for ip in self.trusted_proxy_ips):

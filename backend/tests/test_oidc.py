@@ -117,18 +117,69 @@ def test_invalid_or_unknown_claims_create_no_session(identity_store, flow, chang
         assert db.scalar(select(OperatorSession.token_digest)) is None
 
 
+@pytest.mark.parametrize("origin,endpoint", [
+    (ORIGIN, ORIGIN + "/authorize"),
+    (ORIGIN, "https://DASHBOARD.example:8443/authorize"),
+    (ORIGIN, "https://dashboard.example./authorize"),
+    ("https://[::1]", "https://[0:0:0:0:0:0:0:1]:8443/authorize"),
+    ("https://127.0.0.1", "https://0x7f000001/authorize"),
+])
+def test_provider_cannot_receive_dashboard_cookies(provider, origin, endpoint):
+    with pytest.raises(ValueError):
+        replace(provider, origin=origin, authorization_endpoint=endpoint)
+
+
+def test_preview_protects_errors_and_rejects_callback_redirects(flow):
+    from fastapi.testclient import TestClient
+    from sqlalchemy.exc import SQLAlchemyError
+    from app.oidc_browser import browser_preview
+
+    def offline():
+        raise SQLAlchemyError("sensitive-marker")
+
+    login = flow[0]
+    preview = browser_preview(login, offline, limiter=LoginRateLimiter(login.store, 10, 60))
+    @preview.get("/sign-in")
+    def broken_document():
+        raise RuntimeError("sensitive-marker")
+
+    with TestClient(preview, base_url=ORIGIN, follow_redirects=False, raise_server_exceptions=False) as client:
+        for method, path, code in [
+            ("GET", "/sign-in", 500),
+            ("GET", "/auth/session", 200),
+            ("GET", "/auth/callback/?code=sensitive-marker", 404),
+            ("POST", "/auth/callback?code=sensitive-marker", 405),
+            ("POST", "/auth/login?organization=sensitive-marker", 400),
+            ("POST", "/auth/login?organization=a&role=ADMIN&extra=sensitive-marker", 400),
+            ("POST", "/auth/login?organization=a&role=ADMIN", 503),
+            ("GET", "/auth/callback?code=sensitive-marker&state=bad", 503),
+            ("POST", "/auth/logout", 403),
+            ("GET", "/openapi.json", 404),
+        ]:
+            response = client.request(method, path, headers={"origin": ORIGIN})
+            assert response.status_code == code
+            assert "location" not in response.headers and "set-cookie" not in response.headers
+            assert "sensitive-marker" not in response.text
+            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["referrer-policy"] == "no-referrer"
+            assert response.headers["x-frame-options"] == "DENY"
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        for path in ("/sign-in", "/auth/callback/", "/auth/session"):
+            response = client.get(path, headers={"host": "unexpected.example"})
+            assert response.status_code == 403 and "location" not in response.headers
+
+
 def test_cookie_login_logout_on_isolated_app(identity_store, flow):
     from datetime import timedelta
     from app.models import Agent, ApprovalRequest, utcnow
-    from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from app.main import app
-    from app.oidc_browser import CSRF, SESSION, browser_router
+    from app.oidc_browser import CSRF, SESSION, browser_preview
 
     assert not any(route.path.startswith("/auth/") for route in app.routes if hasattr(route, "path"))
     login, _, _, calls = flow
-    isolated = FastAPI()
-    isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60)))
+    isolated = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60))
     with TestClient(isolated, base_url=ORIGIN, follow_redirects=False) as browser:
         path = "/auth/login?organization=a&role=ADMIN"
         assert browser.post(path).status_code == 403
@@ -191,10 +242,9 @@ def test_cookie_login_logout_on_isolated_app(identity_store, flow):
 
 def test_private_reviewer_decisions(identity_store, flow):
     import json
-    from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from app.models import AuditRecord, OrganizationMembership, UserIdentity
-    from app.oidc_browser import CSRF, SESSION, browser_router
+    from app.oidc_browser import CSRF, SESSION, browser_preview
     from app.reviewers import stage
 
     login, args, _, _ = flow
@@ -202,8 +252,7 @@ def test_private_reviewer_decisions(identity_store, flow):
         admin = login.finish(db, **args)
         candidate = stage(db, organization_id="a", issuer=ISSUER, subject="private-candidate")
         other = stage(db, organization_id="a", issuer="https://other.example", subject="private-candidate")
-    isolated = FastAPI()
-    isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 12, 60)))
+    isolated = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 12, 60))
     path = "/auth/reviewers/decision"
     headers = {"origin": ORIGIN, "x-csrf-token": admin.csrf}
     approval = dict(organization="a", request_id=candidate, decision="approve", subject="private-candidate")
@@ -247,10 +296,9 @@ def test_private_reviewer_decisions(identity_store, flow):
 
 
 def test_private_disable_is_scoped_and_single_use(identity_store, flow):
-    from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from app.models import AuditRecord, OrganizationMembership, UserIdentity
-    from app.oidc_browser import CSRF, SESSION, browser_router
+    from app.oidc_browser import CSRF, SESSION, browser_preview
     from app.reviewers import decide, stage
 
     login, args, _, _ = flow
@@ -268,8 +316,7 @@ def test_private_disable_is_scoped_and_single_use(identity_store, flow):
                                               issuer=ISSUER, subject="candidate")
             for org, generation in [("a", 1), ("a", 1), ("b", 0)]
         ]
-    isolated = FastAPI()
-    isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60)))
+    isolated = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60))
     path = "/auth/reviewers/disable"
     headers = {"origin": ORIGIN, "x-csrf-token": admin.csrf}
     payload = dict(organization="a", user_id=uid, decision="disable")
@@ -344,13 +391,12 @@ def preview_origin(flow, identity_store, tmp_path):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
-    from fastapi import FastAPI
     from fastapi.responses import RedirectResponse, Response
     import httpx
     import uvicorn
     from app.server import server_options
 
-    from app.oidc_browser import browser_router
+    from app.oidc_browser import browser_preview
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
@@ -369,8 +415,7 @@ def preview_origin(flow, identity_store, tmp_path):
         login = flow[0]
         login.provider = replace(login.provider, origin=origin,
                                  authorization_endpoint=f"https://localhost:{port}/authorize")
-        isolated = FastAPI()
-        isolated.include_router(browser_router(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60)))
+        isolated = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60))
 
         @isolated.get("/authorize")
         def authorize(state: str):
@@ -430,14 +475,22 @@ def test_browser_login(preview_origin, identity_store):
         context = browser.new_context(ignore_https_errors=True)
         page = context.new_page()
         page.set_default_timeout(10000)
-        page.goto(preview_origin + "/sign-in")
+        document = page.goto(preview_origin + "/sign-in")
+        assert document.headers["referrer-policy"] == "same-origin"
+        assert document.headers["cache-control"] == "no-store"
+        assert document.headers["x-frame-options"] == "DENY"
+        assert "frame-ancestors 'none'" in document.headers["content-security-policy"]
         cases = [(1440, "a", "ADMIN", "logout"), (375, "b", "REVIEWER", "expiry"),
                  (375, "b", "REVIEWER", "disabled")]
         for width, org, role, scenario in cases:
             page.set_viewport_size({"width": width, "height": 820})
             page.get_by_label("Organization ID").fill(org)
             page.get_by_label("Role").select_option(role)
-            page.get_by_text("Continue to sign in").click()
+            with page.expect_request(lambda req: urlsplit(req.url).path == "/authorize") as authorization:
+                page.get_by_text("Continue to sign in").click()
+            provider_headers = authorization.value.all_headers()
+            assert "__Host-vg-" not in provider_headers.get("cookie", "")
+            assert "referer" not in provider_headers
             expect(page.locator("h2")).to_have_text(org)
             assert SESSION not in page.evaluate("document.cookie")
             assert CSRF in page.evaluate("document.cookie")
@@ -598,15 +651,13 @@ def test_endpoint_change_consumes_transaction_without_sending_code(flow, identit
 
 
 def test_login_quotas_separate_callback_ignore_forwarded_headers_and_fail_closed(identity_store, flow):
-    from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from redis.exceptions import ConnectionError
-    from app.oidc_browser import browser_router
+    from app.oidc_browser import browser_preview
 
     login, _, _, calls = flow
     limiter = LoginRateLimiter(login.store, 1, 60)
-    isolated = FastAPI()
-    isolated.include_router(browser_router(login, identity_store, limiter=limiter))
+    isolated = browser_preview(login, identity_store, limiter=limiter)
     with TestClient(isolated, base_url=ORIGIN, follow_redirects=False) as browser:
         path = "/auth/login?organization=a&role=ADMIN"
         first = browser.post(path, headers={"origin": ORIGIN})

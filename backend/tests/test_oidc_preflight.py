@@ -44,6 +44,8 @@ def test_offline_by_default_no_secrets_in_diagnostics(config, tmp_path, capsys):
     {"trusted_proxy_ips": ["*"]}, {"trusted_proxy_ips": ["10.0.0.0/8"]},
     {"trusted_proxy_ips": ["127.0.0.1,192.0.2.1"]}, {"requests_per_window": True},
     {"requests_per_window": 0}, {"window_seconds": -1}, {"window_seconds": "60"},
+    {"authorization_endpoint": "https://console.example:8443/authorize"},
+    {"origin": "https://127.0.0.1", "authorization_endpoint": "https://127.1/authorize"},
     {"origin": "https://console.example/path"}, {"jwks_uri": "http://id.example/keys"},
     {"issuer": "https://user:password@id.example"}, {"signing_keys": []},
     {"authorization_endpoint": "https://id.example/../authorize"}, {"client_secret": "no"},
