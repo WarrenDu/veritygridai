@@ -93,6 +93,22 @@ The Security Center requests `include_checkpoint=true` on the admin audit verifi
 
 An absent tenant configuration reports `not_configured`. Missing or unreadable files and malformed configuration report `unavailable`. A rejected signature, organization mismatch, sequence below the floor or discrepancy in the stored prefix reports `failed`. Investigate failures before relying on the history. The response omits paths, keys, signatures and audit payloads.
 
+## Phase 12 rollout review
+
+**Decision for the release based on `b7ca318`** — Retain operator-token access. Keep browser sign-in, logout and reviewer administration private. The release gateway does not mount the preview application. The ordinary dashboard cannot complete browser sign-in on its own.
+
+The review covered the private Keycloak rehearsal and a separate local run of the production Compose configuration with disposable PostgreSQL, Redis and synthetic operator identities. The latter used the release images, ran migrations and reached healthy status. The gateway and dashboard returned 404 for all six private routes without redirects or cookies. Each accepted the correct token for the organization overview and review queue and denied missing, wrong-role and other-organization access. Chrome showed the unavailable message and both token links.
+
+The dashboard workflow runs `python backend/tests/provider_rehearsal/release.py` against the ordinary local stack before exercising the isolated preview. To repeat it, use disposable local services on ports 8000 and 3000 with synthetic admin and reviewer tokens for `demo-org`. Supply the two test tokens to the test process as `VERITYGRID_DEMO_ADMIN_TOKEN` and `VERITYGRID_DEMO_REVIEWER_TOKEN`. In production-mode tests, configure only the corresponding hashed operator identities in the gateway. Never supply live credentials to this test.
+
+| Open decision | Evidence still needed for the intended deployment |
+| --- | --- |
+| Provider and ingress | Record the approved issuer, callback registration, proxy addresses, TLS checks, traffic-based quotas, log redaction across telemetry and signing key rollover. Use the [deployment preflight](#oidc-deployment-preflight). |
+| Session lifecycle | Verify cookie transport at the real ingress, idle and absolute expiry, logout, stale callbacks and emergency recovery on every replica. Follow the [incident procedure](#phase-122---emergency-browser-session-recovery). |
+| Reviewer administration | Obtain owner acceptance of the decision window, individual host attribution, monitored cleanup and independent identity checks using the [review checklist](#reviewer-onboarding-deployment-review). |
+
+If a later rollout fails, suspend sign-ins and callbacks, restore the token-only release, verify that private routes are unavailable and follow the recovery procedure for any sessions issued. Retain the migrated schema and audit records.
+
 ## Phase 12.1 - User identities and organization memberships
 
 Revision 0008 stores a generated local ID and a unique, case-sensitive issuer and subject pair. Accounts start pending until activated. A disable timestamp takes precedence and the current maintenance helper refuses reactivation. Memberships use a composite organization and user primary key, an exact ADMIN or REVIEWER role and an optional disable timestamp. No credentials or sessions are stored. No existing operator or agent grants are imported.
