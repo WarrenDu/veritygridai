@@ -130,3 +130,66 @@ def test_failure_reports_safe_reason_only(config, tmp_path, capsys):
     with patch.object(preflight, "check_provider", side_effect=preflight.ProviderMismatch("Discovery mismatch.")):
         with pytest.raises(SystemExit, match="Discovery mismatch"):
             preflight.main([str(path), "--check-provider"])
+
+
+def dashboard_response(path, **changes):
+    page = path == "/sign-in"
+    headers = {
+        "Content-Type": "text/html; charset=utf-8" if page else "application/json",
+        "Cache-Control": "private, no-store", "Referrer-Policy": "same-origin" if page else "no-referrer",
+        "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+        "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff",
+    }
+    headers.update(changes.get("headers", {}))
+    body = b"<html>Sign in</html>" if page else b'{"authenticated":false}'
+    return httpx.Response(changes.get("status", 200), headers=headers, content=changes.get("body", body))
+
+
+def test_dashboard_only_contacts_anonymous_routes(config):
+    calls = []
+
+    def handler(request):
+        assert request.method == "GET" and not request.url.query
+        assert "cookie" not in request.headers and "authorization" not in request.headers
+        calls.append(str(request.url))
+        return dashboard_response(request.url.path)
+
+    preflight.check_dashboard(preflight.Deployment(**config), transport=httpx.MockTransport(handler))
+    assert calls == [config["origin"] + path for path in ("/sign-in", "/auth/session")]
+
+
+@pytest.mark.parametrize("path,changes", [
+    ("/sign-in", {"status": 302, "headers": {"Location": "https://other.example/"}}),
+    ("/sign-in", {"headers": {"Set-Cookie": "sid=private; Path=/"}}),
+    ("/sign-in", {"headers": {"Referrer-Policy": "no-referrer"}}),
+    ("/sign-in", {"headers": {"Content-Security-Policy": "frame-ancestors *; frame-ancestors 'none'"}}),
+    ("/sign-in", {"headers": {"X-Frame-Options": "SAMEORIGIN"}}),
+    ("/sign-in", {"body": b""}),
+    ("/sign-in", {"body": b"x" * (preflight.MAX_BYTES + 1)}),
+    ("/auth/session", {"headers": {"Cache-Control": "public"}}),
+    ("/auth/session", {"headers": {"Content-Type": "text/html"}}),
+    ("/auth/session", {"headers": {"Referrer-Policy": "same-origin"}}),
+    ("/auth/session", {"body": b'{"authenticated":true}'}),
+    ("/auth/session", {"body": b'{"authenticated":0}'}),
+    ("/auth/session", {"body": b'{"authenticated":true,"authenticated":false}'}),
+    ("/auth/session", {"body": b'{"authenticated":false,"organization":"private"}'}),
+])
+def test_dashboard_rejects_unexpected_responses(config, path, changes):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return dashboard_response(request.url.path, **(changes if request.url.path == path else {}))
+
+    with pytest.raises(ValueError):
+        preflight.check_dashboard(preflight.Deployment(**config), transport=httpx.MockTransport(handler))
+    assert calls == (["/sign-in"] if path == "/sign-in" else ["/sign-in", "/auth/session"])
+
+
+def test_dashboard_cli_suppresses_response_details(config, tmp_path, capsys):
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps(config))
+    with patch.object(preflight, "check_dashboard", side_effect=httpx.ReadError("private-error")):
+        with pytest.raises(SystemExit, match="Dashboard check failed") as error:
+            preflight.main([str(path), "--check-dashboard"])
+    assert "private-error" not in str(error.value) + str(capsys.readouterr())

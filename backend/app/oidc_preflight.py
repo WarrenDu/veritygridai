@@ -89,17 +89,50 @@ def load_settings(path: Path) -> Deployment:
         return Deployment.model_validate(_document(stream.read(MAX_BYTES + 1)))
 
 
-def _get(client, url):
+def _fetch(client, url):
     # Only request operator-configured URLs. Never follow redirects or metadata links.
     with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response:
         if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
-            raise ValueError("Unexpected provider response")
+            raise ValueError("Unexpected response")
         data = bytearray()
         for block in response.iter_bytes():
             if len(data) + len(block) > MAX_BYTES:
-                raise ValueError("Oversized provider response")
+                raise ValueError("Oversized response")
             data.extend(block)
-        return _document(data)
+        return response.headers, data
+
+
+def _get(client, url):
+    return _document(_fetch(client, url)[1])
+
+
+def check_dashboard(settings: Deployment, *, context=None, transport=None) -> None:
+    """Check the anonymous browser surface through the configured HTTPS origin."""
+    with httpx.Client(verify=context if context is not None else True, transport=transport,
+                      trust_env=False, follow_redirects=False, timeout=5) as client:
+        for path, media, referrer in (
+            ("/sign-in", "text/html", "same-origin"),
+            ("/auth/session", "application/json", "no-referrer"),
+        ):
+            headers, data = _fetch(client, settings.origin + path)
+            if ("set-cookie" in headers or "location" in headers
+                    or headers.get("content-type", "").split(";")[0].strip().lower() != media
+                    or headers.get("referrer-policy") != referrer
+                    or headers.get("x-frame-options", "").lower() != "deny"
+                    or headers.get("x-content-type-options", "").lower() != "nosniff"
+                    or "no-store" not in {v.strip().lower() for v in headers.get("cache-control", "").split(",")}):
+                raise ValueError("Unexpected dashboard headers")
+            directives = [d.split() for d in headers.get("content-security-policy", "").lower().split(";")]
+            for name in ("frame-ancestors", "base-uri", "object-src"):
+                if [d for d in directives if d and d[0] == name] != [[name, "'none'"]]:
+                    raise ValueError("Unexpected content security policy")
+            if path == "/sign-in":
+                if not data.strip():
+                    raise ValueError("Empty sign-in page")
+            else:
+                state = _document(data)
+                if set(state) != {"authenticated"} or state["authenticated"] is not False:
+                    raise ValueError("Unexpected anonymous session")
 
 
 def check_provider(settings: Deployment, *, context=None, transport=None) -> int:
@@ -141,10 +174,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("config", type=Path)
     parser.add_argument("--check-provider", action="store_true", help="Fetch discovery and public keys over HTTPS")
-    parser.add_argument("--ca-file", type=Path, help="Trusted CA bundle for a private provider")
+    parser.add_argument("--check-dashboard", action="store_true", help="Check anonymous sign-in and session responses")
+    parser.add_argument("--ca-file", type=Path, help="Trusted CA bundle for HTTPS checks")
     args = parser.parse_args(argv)
-    if args.ca_file and not args.check_provider:
-        parser.error("--ca-file requires --check-provider")
+    if args.ca_file and not (args.check_provider or args.check_dashboard):
+        parser.error("--ca-file requires --check-provider or --check-dashboard")
     try:
         settings = load_settings(args.config)
     except Exception:
@@ -158,9 +192,15 @@ def main(argv=None):
             raise SystemExit("OIDC provider check failed. Verify TLS, metadata, capabilities and key pins.") from None
         print(f"Provider metadata verified. Advertised RS256 keys verified = {count}. "
               f"Unadvertised pins = {len(settings.signing_keys) - count}.")
-    else:
+    if args.check_dashboard:
+        try:
+            check_dashboard(settings, context=ssl.create_default_context(cafile=args.ca_file))
+        except Exception:
+            raise SystemExit("Dashboard check failed. Verify TLS, response headers and anonymous session state.") from None
+        print("Dashboard sign-in headers and anonymous session verified.")
+    if not args.check_provider and not args.check_dashboard:
         print("Offline configuration valid. Provider was not contacted.")
-    print("Browser login remains disabled. Deployment review is still required.")
+    print("Preflight does not enable browser login. Deployment review is still required.")
 
 
 if __name__ == "__main__":
