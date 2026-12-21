@@ -137,14 +137,14 @@ def _existing(db, issuer, subject):
     )) is not None
 
 
-def _active_admins(organization_id):
-    return select(OrganizationMembership.user_id).join(
+def _has_active_admin(db: Session, organization_id: str, issuer: str) -> bool:
+    return db.scalar(select(OrganizationMembership.user_id).join(
         UserIdentity, UserIdentity.id == OrganizationMembership.user_id,
     ).where(
         OrganizationMembership.organization_id == organization_id,
         OrganizationMembership.role == "ADMIN", OrganizationMembership.disabled_at.is_(None),
-        UserIdentity.activated_at.is_not(None), UserIdentity.disabled_at.is_(None),
-    )
+        UserIdentity.issuer == issuer, UserIdentity.activated_at.is_not(None), UserIdentity.disabled_at.is_(None),
+    ).limit(1)) is not None
 
 
 def onboarding_preflight(db: Session, *, organization_id: str, issuer: str) -> dict:
@@ -153,7 +153,7 @@ def onboarding_preflight(db: Session, *, organization_id: str, issuer: str) -> d
     if db.get(Organization, organization_id) is None:
         raise ValueError("Unknown organization")
     actor = _host_actor()
-    admin = db.scalar(_active_admins(organization_id).where(UserIdentity.issuer == issuer).limit(1))
+    has_admin = _has_active_admin(db, organization_id, issuer)
     now = utcnow()
     expired, future, mismatched = db.execute(select(
         func.count().filter(PendingReviewer.created_at <= now - REVIEW_WINDOW),
@@ -163,7 +163,7 @@ def onboarding_preflight(db: Session, *, organization_id: str, issuer: str) -> d
     return {
         "host_actor": actor,
         "review_window_seconds": int(REVIEW_WINDOW.total_seconds()),
-        "active_admin_for_issuer": admin is not None,
+        "active_admin_for_issuer": has_admin,
         "expired_count": expired,
         "future_count": future,
         "eligible_other_issuer_count": mismatched,
@@ -174,11 +174,11 @@ def stage(db: Session, *, organization_id: str, issuer: str, subject: str) -> st
     """Trusted host only. Independently verify the provider subject before staging."""
     validate_identity(issuer, subject)
     with write_transaction(db):
-        admin = db.scalar(_active_admins(organization_id).limit(1))
+        has_admin = _has_active_admin(db, organization_id, issuer)
         pending = db.scalar(select(PendingReviewer.id).where(
             PendingReviewer.issuer == issuer, PendingReviewer.subject == subject,
         ))
-        if not admin or pending or _existing(db, issuer, subject):
+        if not has_admin or pending or _existing(db, issuer, subject):
             raise ValueError("Cannot stage this reviewer.")
         request = PendingReviewer(organization_id=organization_id, issuer=issuer, subject=subject, created_at=utcnow())
         db.add(request)

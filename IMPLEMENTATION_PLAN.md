@@ -283,7 +283,7 @@ The private rehearsal provisions its own test-only pins from two direct TLS conn
 
 ## Phase 12.3 - Internal reviewer onboarding
 
-Revision `0011` stores a pending request separately from identities and memberships. The trusted-host staging command requires an active human admin in the target organization. One issuer and subject pair can have at most one pending request. The bootstrap command also checks this reservation. Deploy the migration before updated workers, and avoid running older identity maintenance tools during enrollment.
+Revision `0011` stores a pending request separately from identities and memberships. The trusted-host staging command requires an active human admin in the target organization with the candidate's exact issuer. One issuer and subject pair can have at most one pending request. The bootstrap command also checks this reservation. Deploy the migration before updated workers, and avoid running older identity maintenance tools during enrollment.
 
 The internal decision function binds the request ID to the organization authorized by the administrator session. Rejection consumes the request. Approval creates a new active identity and one REVIEWER membership, consumes the request and records the human audit actor under one write lock. Approval advances the organization's login generation to force a fresh authorization flow. Other in-flight logins for that organization must restart, while established sessions remain valid.
 
@@ -303,7 +303,7 @@ Cleanup is a separate trusted-host operation. Expiry blocks decisions even when 
 
 ### Reviewer onboarding deployment review
 
-Local review found a difference between staging and approval. Staging accepts any active human administrator in the organization, while approval uses the browser provider's exact issuer. Run `--preflight-issuer` for each organization using the approved provider configuration. The report is a snapshot. A matching administrator record does not establish that the administrator can sign in.
+Run `--preflight-issuer` for each organization using the approved provider configuration. Staging repeats the administrator check inside the write transaction. The host accepts an issuer supplied by the operator, so verify it against the browser configuration. A matching administrator record does not establish that the administrator can sign in.
 
 Keep administrator routes private until the deployment owner records the following evidence for each environment. Record the date, responsible operators and evidence references without copying provider subjects or credentials into the review.
 

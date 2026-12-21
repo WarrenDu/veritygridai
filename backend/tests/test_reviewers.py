@@ -148,6 +148,23 @@ def test_host_confirmation_and_no_implicit_admin(identity_store, monkeypatch, ca
         identities.bootstrap_admin(db, organization_id="b", issuer=ISSUER, subject=SUBJECT)
 
 
+def test_staging_requires_admin_for_exact_issuer_in_target_org(identity_store):
+    other = ISSUER + "/other"
+    for org, issuer in [("a", ISSUER), ("b", other)]:
+        with identity_store() as db:
+            identities.bootstrap_admin(db, organization_id=org, issuer=issuer, subject=org)
+    with identity_store() as db:
+        assert not reviewers.onboarding_preflight(db, organization_id="a", issuer=other)["active_admin_for_issuer"]
+        before = set(db.scalars(select(AuditRecord.id)))
+    with identity_store() as db, pytest.raises(ValueError, match="Cannot stage"):
+        reviewers.stage(db, organization_id="a", issuer=other, subject=SUBJECT)
+    with identity_store() as db:
+        assert db.scalar(select(PendingReviewer)) is None
+        assert set(db.scalars(select(AuditRecord.id))) == before
+    with identity_store() as db:
+        assert reviewers.stage(db, organization_id="b", issuer=other, subject=SUBJECT)
+
+
 def test_disabled_admin_cannot_approve_or_receive_new_requests(identity_store, admins, staged):
     with identity_store.begin() as db:
         admin = db.scalar(select(OrganizationMembership).where(OrganizationMembership.organization_id == "a"))
