@@ -150,6 +150,7 @@
 - [x] Support confirmed approval and rejection in the isolated administrator dashboard with exact provider identity matching for grants and a fresh queue after each decision.
 - [x] Rehearse scoped reviewer disablement and immediate session revocation from the private dashboard.
 - [x] Report the full expired reviewer backlog and oldest overdue age per organization from a read-only trusted-host command.
+- [x] Publish optional reviewer cleanup metrics for missed status checks, overdue requests and backlogs larger than one batch.
 - [x] Look up reviewer decisions and subsequent disablement by request ID on a trusted host after verifying the organization's stored audit chain.
 - [x] Allow operators to require a signed checkpoint covering the entire audit history used for a reviewer outcome.
 - [x] Add read-only onboarding checks for the selected issuer, active administrator, host actor and pending request timing. Document the deployment evidence needed for review.

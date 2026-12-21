@@ -702,6 +702,24 @@ python -m app.reviewers --organization example-org --confirm-organization exampl
 
 The command prints JSON with `expired_count`, `oldest_overdue_seconds` (whole seconds since the oldest deadline, or `null` for an empty backlog) and `batch_limit`. It omits request IDs and provider identities. Exit code 0 means clear. Exit code 3 means expired requests still reserve identities. Treat any other exit code as a failed check. If monitoring periodically, alert on missed checks and on backlogs that persist beyond your cleanup interval.
 
+To publish a snapshot for the Prometheus node exporter textfile collector, add `--metrics-dir` to the read-only check. Use an existing restricted directory and a dedicated scrape target for each organization. Each run replaces the same filename and the gauges contain no organization label. Sharing a target would mix results.
+
+```sh
+python -m app.reviewers --organization example-org --confirm-organization example-org --cleanup-status --metrics-dir /var/lib/veritygrid/reviewer-metrics
+```
+
+Both clear and backlog results atomically replace `veritygrid_reviewer_cleanup.prom`. A failed read or publication leaves the previous snapshot in place. The timestamp records a successful **check**. It says nothing about when someone last removed expired requests. No cleanup or scheduling is enabled by this option.
+
+For a target scraped as `job="reviewer-cleanup", instance="example"`, these example PromQL conditions assume checks every minute and a 15-minute cleanup interval. Adjust both thresholds to the approved schedule and monitor scrape failures separately.
+
+| Alert condition | PromQL |
+| --- | --- |
+| Missing check or snapshot older than five minutes | `absent(veritygrid_reviewer_cleanup_last_check_timestamp_seconds{job="reviewer-cleanup",instance="example"}) or (time() - veritygrid_reviewer_cleanup_last_check_timestamp_seconds{job="reviewer-cleanup",instance="example"} > 300)` |
+| Oldest request overdue by at least 15 minutes | `veritygrid_reviewer_cleanup_oldest_overdue_seconds{job="reviewer-cleanup",instance="example"} >= 900` |
+| More than one batch waiting | `veritygrid_reviewer_cleanup_expired_count{job="reviewer-cleanup",instance="example"} > veritygrid_reviewer_cleanup_batch_limit{job="reviewer-cleanup",instance="example"}` |
+
+An empty queue reports zero overdue seconds in the metrics file. Check the count to distinguish it from a request exactly at its deadline.
+
 To clear a backlog, preview one organization's expired batch and then remove it if appropriate.
 
 ```powershell

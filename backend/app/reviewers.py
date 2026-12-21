@@ -4,6 +4,7 @@ from datetime import timedelta, timezone
 import json
 import os
 from getpass import GetPassWarning, getpass
+from pathlib import Path
 from uuid import UUID
 import warnings
 
@@ -18,6 +19,7 @@ from .db import SessionLocal, write_transaction
 from .identities import validate_identity, validate_issuer
 from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
 from .sessions import MutationProof, authorized_session, invalidate_pending_logins
+from .textfile_metrics import publish_gauges
 
 
 REVIEW_WINDOW = timedelta(hours=24)
@@ -253,6 +255,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--organization", required=True)
     parser.add_argument("--confirm-organization", required=True)
+    parser.add_argument("--metrics-dir", type=Path, help="Publish cleanup status for a dedicated node exporter target")
     parser.add_argument("--require-checkpoint", action="store_true", help="Require a signed checkpoint at the audit head")
     parser.add_argument("--include-actors", action="store_true", help="Include recorded operator IDs in a request outcome")
     modes = parser.add_mutually_exclusive_group(required=True)
@@ -263,6 +266,8 @@ def main(argv=None):
     modes.add_argument("--preview-expired", action="store_true", help="Count one batch without deleting")
     modes.add_argument("--expire", action="store_true", help="Delete one batch of expired requests")
     args = parser.parse_args(argv)
+    if args.metrics_dir and not args.cleanup_status:
+        parser.error("--metrics-dir requires --cleanup-status")
     if args.require_checkpoint and args.request_outcome is None:
         parser.error("--require-checkpoint requires --request-outcome")
     if args.include_actors and args.request_outcome is None:
@@ -287,6 +292,16 @@ def main(argv=None):
         if args.cleanup_status:
             with SessionLocal() as db:
                 status = cleanup_status(db, organization_id=args.organization)
+            if args.metrics_dir:
+                try:
+                    publish_gauges(args.metrics_dir, "veritygrid_reviewer_cleanup", {
+                        "last_check_timestamp_seconds": int(utcnow().timestamp()),
+                        "expired_count": status["expired_count"],
+                        "oldest_overdue_seconds": status["oldest_overdue_seconds"] or 0,
+                        "batch_limit": status["batch_limit"],
+                    })
+                except OSError:
+                    raise SystemExit("Cannot publish reviewer cleanup metrics.") from None
             print(json.dumps(status))
             if status["expired_count"]:
                 raise SystemExit(3)

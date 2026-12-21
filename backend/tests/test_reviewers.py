@@ -445,6 +445,52 @@ def test_cleanup_status_reports_full_scoped_backlog(identity_store, monkeypatch,
     assert not capsys.readouterr().out
 
 
+def test_cleanup_metrics_only_publish_successful_scoped_checks(identity_store, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
+    monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
+    now = utcnow()
+    monkeypatch.setattr(reviewers, "utcnow", lambda: now)
+    directory = tmp_path / "metrics"
+    directory.mkdir()
+    args = ["--organization", "a", "--confirm-organization", "a", "--metrics-dir", str(directory)]
+    path = directory / "veritygrid_reviewer_cleanup.prom"
+    with identity_store.begin() as db:
+        db.add(PendingReviewer(organization_id="b", issuer=ISSUER, subject="private",
+                               created_at=now - timedelta(days=2)))
+    reviewers.main(args + ["--cleanup-status"])
+    assert json.loads(capsys.readouterr().out)["oldest_overdue_seconds"] is None
+    assert "veritygrid_reviewer_cleanup_oldest_overdue_seconds 0\n" in path.read_text()
+    with identity_store.begin() as db:
+        db.add(PendingReviewer(organization_id="a", issuer=ISSUER, subject=SUBJECT,
+                               created_at=now - reviewers.REVIEW_WINDOW - timedelta(seconds=61)))
+    with pytest.raises(SystemExit) as backlog:
+        reviewers.main(args + ["--cleanup-status"])
+    assert backlog.value.code == 3
+    assert json.loads(capsys.readouterr().out)["expired_count"] == 1
+    snapshot = path.read_text()
+    assert [line for line in snapshot.splitlines() if not line.startswith("#")] == [
+        f"veritygrid_reviewer_cleanup_last_check_timestamp_seconds {int(now.timestamp())}",
+        "veritygrid_reviewer_cleanup_expired_count 1",
+        "veritygrid_reviewer_cleanup_oldest_overdue_seconds 61",
+        f"veritygrid_reviewer_cleanup_batch_limit {reviewers.CLEANUP_LIMIT}",
+    ]
+    with pytest.raises(SystemExit) as invalid:
+        reviewers.main(args + ["--expire"])
+    assert invalid.value.code == 2
+
+    def fail_replace(*args):
+        raise PermissionError("private directory")
+
+    monkeypatch.setattr(reviewers.Path, "replace", fail_replace)
+    with pytest.raises(SystemExit, match="Cannot publish reviewer cleanup metrics"):
+        reviewers.main(args + ["--cleanup-status"])
+    assert not capsys.readouterr().out
+    assert list(directory.iterdir()) == [path] and path.read_text() == snapshot
+    with identity_store() as db:
+        assert len(db.scalars(select(PendingReviewer)).all()) == 2
+        assert db.scalar(select(AuditRecord)) is None
+
+
 def test_expiry_cleanup_confirmation_audit_and_restage(identity_store, admins, monkeypatch, capsys):
     monkeypatch.setattr(reviewers, "SessionLocal", identity_store)
     monkeypatch.setenv("VERITYGRID_DATABASE_URL", "fixture")
