@@ -55,7 +55,7 @@ def test_registration_is_scoped_and_never_falls_back_to_another_version(identity
 def test_order_status_grant_is_independent_of_refund_authority():
     contract = registry.get_contract("get_order_status", "1")
     assert contract is registry.ORDER_STATUS_V1
-    assert contract.adapter is registry.Adapter.POLICY_ONLY
+    assert contract.adapter is registry.Adapter.ORDER_STATUS
     assert contract.side_effect is registry.SideEffect.READ_ONLY
     engine = PolicyEngine()
     rules = {"allow_tools": [], "deny_tools": [], "daily_limit": "100", "approval_threshold": "50",

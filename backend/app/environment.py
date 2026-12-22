@@ -1,4 +1,23 @@
 from decimal import Decimal
+from enum import StrEnum
+from types import MappingProxyType
+
+
+class OrderStatus(StrEnum):
+    PROCESSING = "processing"
+    SHIPPED = "shipped"
+
+
+class SyntheticOrderStatus:
+    """Local fixture only. No shared refund catalog or caller-supplied data source."""
+
+    _statuses = MappingProxyType({
+        ("demo-org", "ORDER-1024"): OrderStatus.SHIPPED,
+        ("demo-org", "ORDER-2000"): OrderStatus.PROCESSING,
+    })
+
+    def lookup(self, organization_id: str, order_id: str) -> OrderStatus | None:
+        return self._statuses.get((organization_id, order_id))
 
 
 class SyntheticRefundEnvironment:

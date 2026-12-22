@@ -171,7 +171,7 @@ def test_invalid_refund_inputs_leave_no_intent_or_authority(monkeypatch, invalid
     ({"effect_rules": {"read_only": "REQUIRE_APPROVAL"}}, {"order_id": "ORDER-1024"},
      "REQUIRE_APPROVAL", "EFFECT_APPROVAL_REQUIRED"),
 ])
-def test_order_status_policy_is_advisory_only(monkeypatch, overrides, parameters, decision, reason):
+def test_order_status_without_adapter_is_advisory_only(monkeypatch, overrides, parameters, decision, reason):
     from app.models import ApprovalRequest, DownstreamRefund, ExecutionIntent, ExecutionRecord, RegisteredTool
 
     monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected dispatch"))
@@ -210,6 +210,156 @@ def test_order_status_policy_is_advisory_only(monkeypatch, overrides, parameters
         checks = [row["payload"] for row in records if row["payload"]["event"] == "verification"]
         assert [row["decision"] for row in checks] == [decision, "BLOCK", "BLOCK"]
         assert all(row["side_effect"] == "read_only" and row["tool_version"] == "1" for row in checks)
+
+
+@pytest.fixture
+def order_reader(monkeypatch):
+    from app.environment import SyntheticOrderStatus
+    from app.models import RegisteredTool
+
+    adapter = SyntheticOrderStatus()
+    monkeypatch.setattr(main_module.app.state, "synthetic_order_status", adapter, raising=False)
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected refund"))
+    action = refund_payload(tool_name="get_order_status", parameters={"order_id": "ORDER-1024"})
+    with client() as api:
+        with db.SessionLocal.begin() as session:
+            session.add(RegisteredTool(organization_id="demo-org", name="get_order_status"))
+        rules = {"allow_tools": ["get_order_status"], "deny_tools": [], "daily_limit": "100",
+                 "approval_threshold": "0", "allow_orders": ["ORDER-1024", "ORDER-2000", "ORDER-999"]}
+        path = "/api/v1/agents/agent-permitted/policies?organization_id=demo-org"
+        assert api.post(path, headers=ADMIN, json={"version": "reader", "rules": rules}).status_code == 201
+        yield api, adapter, action
+
+
+def test_order_status_read_and_retry_are_minimal_and_audited(order_reader):
+    from decimal import Decimal
+    from app.models import ApprovalRequest, DownstreamRefund, ExecutionRecord
+
+    api, _, action = order_reader
+    first = api.post("/api/v1/execute", json=action).json()
+    assert first["execution_status"] == "SUCCEEDED"
+    assert first["execution"] == {"status": "SUCCEEDED", "order_status": "shipped"}
+    assert api.post("/api/v1/execute", json=action).json() == first
+    for changes in ({"session_id": "another"}, {"parameters": {"order_id": "ORDER-2000"}}):
+        conflict = api.post("/api/v1/execute", json={**action, **changes}).json()
+        assert conflict["reason_codes"] == ["IDEMPOTENCY_CONFLICT"]
+    assert api.post("/api/v1/execute", json=refund_payload()).json()["reason_codes"] == ["IDEMPOTENCY_CONFLICT"]
+    with db.SessionLocal() as session:
+        assert session.query(ExecutionRecord).one().id == first["execution_id"]
+        assert session.query(ApprovalRequest).count() == session.query(DownstreamRefund).count() == 0
+    budget = api.get("/api/v1/agents/agent-permitted/budget?organization_id=demo-org", headers=ADMIN).json()
+    assert Decimal(budget["daily"]["spent"]) == Decimal(budget["daily"]["reserved"]) == 0
+    audit = api.get("/api/v1/audit/records?organization_id=demo-org", headers=ADMIN)
+    for private in ("shipped", "ORDER-1024", action["credential"], action["idempotency_key"], action["session_id"]):
+        assert private not in audit.text
+    linked = [row["payload"]["event"] for row in audit.json() if row["payload"].get("execution_id") == first["execution_id"]]
+    assert linked == ["tool_executed", "order_status_retried"]
+    assert api.get("/api/v1/audit/verify?organization_id=demo-org", headers=ADMIN).json()["valid"]
+
+
+def test_order_status_retry_rechecks_authority_before_lookup(order_reader, monkeypatch):
+    api, adapter, action = order_reader
+    assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+    monkeypatch.setattr(adapter, "lookup", lambda *_: pytest.fail("Unauthorized lookup"))
+
+    def blocked(reason, **changes):
+        response = api.post("/api/v1/execute", json={**action, **changes}).json()
+        assert response == {"decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": [reason]}
+
+    blocked("INVALID_CREDENTIAL", credential="invalid-credential")
+    blocked("INVALID_APPROVAL", approval_id="foreign")
+    blocked("INVALID_PARAMETERS", parameters={"order_id": "ORDER-1024", "amount": "1"})
+    change_pause(api, "pause")
+    blocked("ORGANIZATION_PAUSED")
+    change_pause(api, "resume")
+    path = "/api/v1/agents/agent-permitted/policies?organization_id=demo-org"
+    for version, overrides, reason in [
+        ("restricted", {"allow_orders": []}, "UNAUTHORIZED_RESOURCE"),
+        ("review", {"effect_rules": {"read_only": "REQUIRE_APPROVAL"}}, "READ_APPROVAL_UNAVAILABLE"),
+        ("revoked", {"deny_tools": ["get_order_status"]}, "EXPLICIT_TOOL_DENY"),
+    ]:
+        rules = {"allow_tools": ["get_order_status"], "deny_tools": [], "daily_limit": "100",
+                 "approval_threshold": "0", **overrides}
+        assert api.post(path, headers=ADMIN, json={"version": version, "rules": rules}).status_code == 201
+        blocked(reason)
+    snapshot = api.get(TOOLS, headers=ADMIN).json()
+    tool = next(t for t in snapshot["tools"] if t["name"] == "get_order_status")
+    assert api.put(TOOLS, headers=ADMIN, json={
+        "registration_id": tool["id"], "expected_version": snapshot["version"], "tool_version": "1",
+        "active": False, "reason": "Disable order reads",
+    }).status_code == 200
+    blocked("UNREGISTERED_TOOL")
+
+
+def test_order_status_rollback_and_concurrent_retry(order_reader, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app import gateway
+    from app.models import ExecutionIntent, ExecutionRecord
+
+    api, _, action = order_reader
+    append = gateway.append_audit
+
+    def fail_execution_audit(session, org, payload):
+        if payload["event"] == "tool_executed":
+            raise RuntimeError("audit unavailable")
+        return append(session, org, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway, "append_audit", fail_execution_audit)
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            api.post("/api/v1/execute", json=action)
+    with db.SessionLocal() as session:
+        assert session.query(ExecutionIntent).count() == session.query(ExecutionRecord).count() == 0
+
+    start = Barrier(2, timeout=15)
+
+    def submit():
+        start.wait()
+        return api.post("/api/v1/execute", json=action).json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(submit) for _ in range(2)]
+        first, second = [request.result(timeout=30) for request in requests]
+    assert first == second and first["execution_status"] == "SUCCEEDED"
+    with db.SessionLocal() as session:
+        assert session.query(ExecutionRecord).one().id == session.query(ExecutionIntent).one().execution_id
+
+
+def test_order_status_rejects_unexpected_adapter_fields_and_stale_results(order_reader, monkeypatch):
+    from app.environment import OrderStatus
+
+    api, adapter, action = order_reader
+    assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+    for value, reason in [
+        (None, "ORDER_UNAVAILABLE"),
+        ({"customer_id": "private", "status": "shipped"}, "ORDER_UNAVAILABLE"),
+        (OrderStatus.PROCESSING, "IDEMPOTENCY_CONFLICT"),
+    ]:
+        monkeypatch.setattr(adapter, "lookup", lambda *_: value)
+        response = api.post("/api/v1/execute", json=action).json()
+        assert response["reason_codes"] == [reason] and "execution" not in response
+
+
+def test_order_status_tenant_isolation_and_missing_order(order_reader):
+    from app.models import Agent, Policy, RegisteredTool
+
+    api, _, action = order_reader
+    with db.SessionLocal.begin() as session:
+        main_module.create_organization(session, "other", "Other tenant")
+        original = session.get(Agent, action["agent_id"])
+        session.add(Agent(id="other-reader", name="Reader", organization_id="other",
+                          credential_hash=original.credential_hash))
+        session.add(RegisteredTool(organization_id="other", name="get_order_status"))
+        session.add(Policy(organization_id="other", agent_id="other-reader", version="reader",
+                           rules=session.query(Policy).filter_by(version="reader").one().rules))
+    assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+    foreign = {**action, "organization_id": "other", "agent_id": "other-reader"}
+    missing = {**action, "parameters": {"order_id": "ORDER-999"}, "idempotency_key": "missing"}
+    for payload in (foreign, missing):
+        assert api.post("/api/v1/execute", json=payload).json() == {
+            "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["ORDER_UNAVAILABLE"],
+        }
 
 
 def test_changed_contract_version_cannot_consume_existing_approval(monkeypatch):

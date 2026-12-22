@@ -17,7 +17,7 @@ class SideEffect(StrEnum):
 
 
 class Adapter(StrEnum):
-    POLICY_ONLY = "policy_only"
+    ORDER_STATUS = "order_status"
     # The existing gateway owns dispatch, reservations and downstream recovery.
     REFUND = "refund"
 
@@ -63,7 +63,7 @@ REFUND_V1 = ToolContract(
 
 ORDER_STATUS_V1 = ToolContract(
     name="get_order_status", version="1", inputs=OrderStatusInputV1,
-    side_effect=SideEffect.READ_ONLY, adapter=Adapter.POLICY_ONLY,
+    side_effect=SideEffect.READ_ONLY, adapter=Adapter.ORDER_STATUS,
 )
 
 

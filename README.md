@@ -9,6 +9,7 @@ Use Python 3.11 or later in a virtual environment. From the repository root, run
 ```shell
 python -m pip install "./backend[test]" ./sdk/python
 python examples/read_policy.py
+python examples/read_order_status.py
 python examples/review_refund.py
 ```
 
@@ -78,9 +79,13 @@ The default policy returns `mode=SIMULATION` and `decision=REQUIRE_APPROVAL` wit
 
 ## Check order status access
 
-`get_order_status` v1 supports policy preview, simulation and advisory verification. It accepts exactly one parameter, `order_id`, using the same `ORDER-` prefix and 1–12 digits as refunds. The gateway evaluates permission without accessing an order, confirming that it exists or returning customer data. The execution endpoint blocks this contract and cannot open an approval for it.
+`get_order_status` v1 accepts exactly one parameter, `order_id`, using the same `ORDER-` prefix and 1–12 digits as refunds. Preview, simulation and advisory verification evaluate permission without checking whether an order exists.
 
-Run `python examples/read_policy.py` to try both decisions. Only the example seeds the disposable registration and reader policy. Other tenants need an active registration and an explicit `get_order_status` grant. The policy's `allow_orders` and `deny_orders` apply to both tools. Use `effect_rules.read_only` for the order status check and `effect_rules.financial` for refunds.
+Run `python examples/read_policy.py` to compare policy decisions. The policy's `allow_orders` and `deny_orders` apply to both tools. Use `effect_rules.read_only` for the order status check and `effect_rules.financial` for refunds.
+
+Run [the synthetic order read](examples/read_order_status.py) with `python examples/read_order_status.py`. The example installs an in-memory catalog, tenant registration and reader grant in a disposable gateway. It returns `shipped` for `ORDER-1024`, repeats the same request with the same execution ID, then blocks access to `ORDER-2000`. No customer or payment fields are returned.
+
+The default server has no order status adapter. Only trusted server code can install the fixture. A read requires an execute-scoped credential and a current policy allow, even on an exact retry. If policy requires human review, execution returns `READ_APPROVAL_UNAVAILABLE` without opening an approval. A supplied approval ID cannot authorize a read.
 
 ## Python SDK
 
@@ -229,7 +234,7 @@ To apply the rules, send `{"version":"refund-v2","rules":{...}}` to the policy p
 
 Add `"effect_rules": {"financial": "REQUIRE_APPROVAL"}` to the rules above to require review even for the `50.00` refund. Preview returns `EFFECT_APPROVAL_REQUIRED` when the ordinary evaluator would allow it. Only execution opens a request. Change the rule to `"BLOCK"` to stop new financial actions, including approved actions awaiting execution.
 
-The keys `read_only`, `write` and `financial` match the exact class assigned by the server registry. A `write` rule does not cover `financial`. Only the financial refund contract is currently enabled. The only accepted values are `BLOCK` and `REQUIRE_APPROVAL`. Omitting a class leaves its existing checks intact. An effect rule cannot grant tool access, make invalid inputs valid, bypass limits or authorize an unsupported version.
+The keys `read_only`, `write` and `financial` match the exact class assigned by the server registry. A `write` rule does not cover `financial`. The only accepted values are `BLOCK` and `REQUIRE_APPROVAL`. Omitting a class leaves its existing checks intact. An effect rule cannot grant tool access, make invalid inputs valid, bypass limits or authorize an unsupported version.
 
 Upgrade every gateway before publishing a policy with these rules. Older gateways reject unknown policy fields. Completed retries still return recorded results, and existing reservations retain their recovery path.
 

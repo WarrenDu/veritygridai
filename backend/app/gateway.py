@@ -16,7 +16,7 @@ from .controls import read_organization_control
 from .credentials import Scope, grant_allows
 from .db import write_transaction
 from .downstream import DownstreamAttempt, DownstreamOutcome, DownstreamUnavailable, Operation, RefundAdapter, can_submit
-from .environment import SyntheticRefundEnvironment
+from .environment import OrderStatus, SyntheticOrderStatus, SyntheticRefundEnvironment
 from .models import (
     Agent,
     ApprovalRequest,
@@ -30,7 +30,7 @@ from .models import (
 )
 from .policies import PolicyEngine, active_refund_policies
 from .refund_spending import RefundSpending, recorded_refund
-from .tool_registry import REFUND_V1, Adapter, ToolContract, resolve_tool
+from .tool_registry import ORDER_STATUS_V1, REFUND_V1, Adapter, ToolContract, resolve_tool
 
 
 @dataclass(frozen=True)
@@ -48,12 +48,14 @@ class Gateway:
         self, db: Session, environment: SyntheticRefundEnvironment,
         *, check_rate_limit: Callable[[str, str, Scope], None] | None = None,
         downstream: RefundAdapter | None = None,
+        order_status: SyntheticOrderStatus | None = None,
     ) -> None:
         self.db = db
         self.environment = environment
         self.policy_engine = PolicyEngine()
         self.check_rate_limit = check_rate_limit
         self.downstream = downstream
+        self.order_status = order_status
 
     def _eligible_agent(self, organization_id: str, agent_id: str, scope: Scope) -> Agent | None:
         agent = (
@@ -153,12 +155,16 @@ class Gateway:
         started = time.perf_counter()
         result = self._evaluate(organization_id, agent_id, session_id, tool_name, parameters)
         tool = result.contract
-        # An advisory result cannot open a review or dispatch a policy-only contract.
+        # Read approvals have no execution path. Only the explicitly installed
+        # synthetic adapter can serve an unconditional policy allow.
         if (for_execution or create_approval) and result.decision != "BLOCK" and tool is not REFUND_V1:
-            result = PolicyEvaluation(
-                "BLOCK", ["UNSUPPORTED_TOOL"], "This contract supports policy evaluation only.",
-                result.policy_version, tool,
-            )
+            if (tool is not ORDER_STATUS_V1 or tool.adapter is not Adapter.ORDER_STATUS
+                    or type(self.order_status) is not SyntheticOrderStatus):
+                result = PolicyEvaluation("BLOCK", ["UNSUPPORTED_TOOL"], "No execution adapter is available.",
+                                          result.policy_version, tool)
+            elif result.decision == "REQUIRE_APPROVAL":
+                result = PolicyEvaluation("BLOCK", ["READ_APPROVAL_UNAVAILABLE"], "Read approvals are unavailable.",
+                                          result.policy_version, tool)
         decision = self._record_decision(
             started, organization_id, agent_id, session_id, tool_name, parameters,
             result.decision, result.reason_codes, result.explanation, result.policy_version, contract=tool,
@@ -206,12 +212,20 @@ class Gateway:
         idempotency_key: str,
         approval_id: str | None = None,
     ) -> dict:
-        action_hash = self._fingerprint(organization_id, agent_id, session_id, tool_name, parameters, None)
+        # Pin the read contract without changing existing refund fingerprints.
+        binding = [ORDER_STATUS_V1.version] if tool_name == ORDER_STATUS_V1.name else None
+        action_hash = self._fingerprint(organization_id, agent_id, session_id, tool_name, parameters, binding)
         key = (organization_id, idempotency_key)
         with write_transaction(self.db):
             agent = self.authenticate(organization_id, agent_id, credential, "execute")
             if agent is None:
                 return self._execution_blocked("INVALID_CREDENTIAL")
+            if tool_name == ORDER_STATUS_V1.name:
+                # Reauthorize before any cache access. The in-memory read and its
+                # evidence commit under the same lock, without a refund reservation.
+                return self._execute_order_status(
+                    organization_id, agent_id, session_id, parameters, idempotency_key, action_hash, approval_id,
+                )
             credential_hash = agent.credential_hash
             cached = self._cached_execution(organization_id, idempotency_key, agent_id, action_hash)
             if cached is not None:
@@ -252,6 +266,56 @@ class Gateway:
                 return result
 
         return self._resolve_downstream(result)
+
+    def _execute_order_status(
+        self, organization_id: str, agent_id: str, session_id: str, parameters: dict,
+        key: str, action_hash: str, approval_id: str | None,
+    ) -> dict:
+        decision, _, contract = self._verify(
+            organization_id, agent_id, session_id, ORDER_STATUS_V1.name, parameters, for_execution=True,
+        )
+        decision_id = decision["decision_id"]
+
+        def block(reason: str) -> dict:
+            append_audit(self.db, organization_id, {
+                "event": "execution_blocked", "decision_id": decision_id, "reason": reason,
+            })
+            return self._execution_blocked(reason)
+
+        if decision["decision"] != "ALLOW":
+            return block(decision["reason_codes"][0])
+        if contract is not ORDER_STATUS_V1 or self.order_status is None:
+            return block("UNSUPPORTED_TOOL")
+        if approval_id is not None:
+            return block("INVALID_APPROVAL")
+        intent = self.db.get(ExecutionIntent, (organization_id, key))
+        if intent is not None and (intent.agent_id != agent_id or intent.action_hash != action_hash):
+            return block("IDEMPOTENCY_CONFLICT")
+        existing = self.db.scalar(select(ExecutionRecord).filter_by(organization_id=organization_id, idempotency_key=key))
+        if existing is not None or intent is not None:
+            if (existing is None or intent is None or existing.id != intent.execution_id
+                    or existing.tool_name != contract.name or existing.agent_id != agent_id
+                    or existing.result.get("action_hash") != action_hash):
+                return block("IDEMPOTENCY_CONFLICT")
+
+        status = self.order_status.lookup(organization_id, parameters["order_id"])
+        if not isinstance(status, OrderStatus):
+            return block("ORDER_UNAVAILABLE")
+        result = {"status": "SUCCEEDED", "order_status": status.value}
+        if existing is not None:
+            # Never return a stored payload directly, even on an exact retry.
+            if existing.status != "SUCCEEDED" or existing.result.get("tool_result") != result:
+                return block("IDEMPOTENCY_CONFLICT")
+            append_audit(self.db, organization_id, {
+                "event": "order_status_retried", "decision_id": decision_id, "execution_id": existing.id,
+            })
+            return {"execution_status": "SUCCEEDED", "decision": "ALLOW",
+                    "execution_id": existing.id, "execution": result}
+
+        intent = ExecutionIntent(organization_id=organization_id, agent_id=agent_id,
+                                 idempotency_key=key, action_hash=action_hash)
+        self.db.add(intent)
+        return self._record_execution(intent, contract.name, result, utcnow(), decision_id)
 
     def recover_downstream_refund(
         self, organization_id: str, operation_id: str, action: Literal["reconcile", "replay"],

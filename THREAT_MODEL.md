@@ -37,7 +37,15 @@ Deployment identities bind high-entropy bearer tokens to one organization, one o
 
 Treat tool names, parameters and tenant registration rows as data. Only the server registry can bind an exact name and version to a schema, effect classification and adapter. Reject unknown versions without falling back to a default. The policy engine requires an explicit grant and a supported evaluator. A new registry entry cannot inherit the refund evaluator or bypass the pause, resource, approval and spending checks. A declared effect does not relax authorization.
 
-Keep published input semantics immutable and assign changed contracts new versions. The existing approval fingerprint includes the selected version. Preserve completed execution replay and reconciliation of already reserved refunds when a tool is disabled. Reassess idempotency across versions before enabling a second executable contract.
+Keep published input semantics immutable and assign changed contracts new versions. The existing approval fingerprint includes the selected version. Preserve completed refund replay and reconciliation of already reserved refunds when a tool is disabled.
+
+### Synthetic order read boundary
+
+Only trusted server code can install the local order status fixture. The default server leaves it absent. The fixture indexes status by authenticated organization and validated order ID. An unknown order and a missing tenant binding produce the same failure. A grant permits only a status value from the fixed enumeration. No refund catalog, external service, credential or caller-specified destination participates in the lookup.
+
+Every read, including a retry, checks the execute scope, pause state, exact registration, grant, resource scope and effect rule under the gateway write lock. A supplied approval or a policy requiring review cannot authorize a read. The key is scoped to the tenant and bound to the agent, session, tool, contract version and parameters. A retry requires matching intent and execution records and a fresh lookup matching the recorded result. A changed result requires a new key. The local lookup must remain bounded and free of network calls.
+
+The decision row retains the validated order ID for allowed actions. The execution record contains the synthetic status. Audit events link the decision and execution by ID and omit the order and status value. An audit failure rolls back the read evidence before a response is returned. Any live order source needs its own data access and retention review.
 
 Side-effect restrictions use the exact classification from the resolved server contract. An effect block overrides an agent grant. A review requirement can only narrow an otherwise allowed action. The gateway still checks the exact tool version, tool-specific rules, approval binding and execution budgets. Changing a contract's classification requires a reviewed new version.
 
@@ -45,7 +53,7 @@ Side-effect restrictions use the exact classification from the resolved server c
 
 Only an authenticated administrator scoped to the organization can read or change its emergency controls. The durable control record is separate from per-agent policy. SQLite's immediate transaction and PostgreSQL's transaction-scoped advisory lock serialize control changes and protected execution. A dispatch that acquired the lock first can finish before the pause commits. New dispatches ordered after that commit block. The control update and attributed audit event commit together.
 
-Each genuine transition increments the control version. Approval fingerprints include that version, so prior approvals cannot authorize new dispatch after a pause and resume. Legacy fingerprints also require a fresh approval. Historical approval status is retained for review. Resume restores deterministic policy checks, including explicit denies. An authenticated, execution-scoped retry of an exactly matching completed action returns the stored result without dispatching a tool.
+Each genuine transition increments the control version. Approval fingerprints include that version, so prior approvals cannot authorize new dispatch after a pause and resume. Legacy fingerprints also require a fresh approval. Historical approval status is retained for review. Resume restores deterministic policy checks, including explicit denies. An authenticated, execution-scoped retry of an exactly matching completed refund returns the stored result without dispatching a tool. A pause blocks order reads, including retries.
 
 Missing, invalid, or unreadable control state prevents new dispatch. The service records a block when its audit store is reachable and fails the request if it cannot use the database safely. SQLite startup initializes legacy databases once, and PostgreSQL migration initializes existing organizations. Subsequent startups do not recreate missing control state. All serving replicas must support the control before operators rely on it.
 
