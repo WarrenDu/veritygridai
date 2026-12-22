@@ -74,9 +74,10 @@ td small { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .empty, .detail { padding: 1.4rem; }
 .detail-empty { min-height: 96px; }
 .pagination { padding: .8rem 1rem; border-top: 1px solid var(--line); color: var(--muted); }
-.refund { display: grid; gap: .25rem; margin-block: 1.25rem; padding: .85rem 1rem; border-radius: 8px; background: #eff4fc; }
-.refund span { color: var(--muted); font-size: .875rem; }
-.refund strong { font-size: 1.75rem; }
+.approval-summary { display: grid; gap: .25rem; margin-block: 1.25rem; padding: .85rem 1rem; border-radius: 8px; background: #eff4fc; overflow-wrap: anywhere; }
+.approval-summary span { color: var(--muted); font-size: .875rem; }
+.approval-summary strong { font-size: 1.75rem; }
+.workspace .detail-heading, .workspace .review-actions { flex-wrap: wrap; }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .6rem 1rem; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }

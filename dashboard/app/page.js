@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 import { ConnectionForm, OperatorHeader } from "./operator";
+import { approvalSummary } from "./approvals.mjs";
 
 const pageSize = 20;
-const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 async function approvals(session, path = "", query = {}, options = {}) {
@@ -17,20 +17,6 @@ async function approvals(session, path = "", query = {}, options = {}) {
   if (response.status === 404) throw new Error("This request is unavailable. It may have expired or already been reviewed.");
   if (!response.ok) throw new Error(`The gateway could not complete the request (HTTP ${response.status}).`);
   return response.json();
-}
-
-function amount(value) {
-  return value == null ? "—" : money.format(Number(value));
-}
-
-function approvalReason(request) {
-  if (request.approval_reason === "EFFECT_APPROVAL_REQUIRED") {
-    return "The policy requires approval for every financial action.";
-  }
-  if (request.approval_reason === "HUMAN_APPROVAL_REQUIRED" && request.policy_rules?.approval_threshold != null) {
-    return `This refund exceeded the policy’s ${amount(request.policy_rules.approval_threshold)} approval threshold.`;
-  }
-  return "The gateway required human approval for this request.";
 }
 
 function Status({ value }) {
@@ -47,6 +33,7 @@ export default function ApprovalQueue() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const summary = selected && approvalSummary(selected);
 
   async function run(operation) {
     setBusy(true);
@@ -121,7 +108,7 @@ export default function ApprovalQueue() {
     <>
       <OperatorHeader section="approvals" session={session} busy={busy} onDisconnect={disconnect} />
       <main id="main" tabIndex={-1} className="shell">
-        <div className="intro"><h1>Approval queue</h1><p>Review refund requests that need a human decision.</p></div>
+        <div className="intro"><h1>Approval queue</h1><p>Review requests to check order status or issue a refund.</p></div>
         {!session ? (
           <ConnectionForm reviewer action="Load approval queue" busy={busy} error={error} onConnect={connect} />
         ) : (
@@ -138,13 +125,16 @@ export default function ApprovalQueue() {
             <div className="workspace">
               <section className="panel" aria-label="Requests">
                 {rows.length ? <div className="table-scroll"><table>
-                  <thead><tr><th scope="col">Order / agent</th><th scope="col">Refund</th><th scope="col">Status</th></tr></thead>
-                  <tbody>{rows.slice(0, pageSize).map((row) => <tr key={row.id} data-selected={selected?.id === row.id}>
+                  <thead><tr><th scope="col">Order / agent</th><th scope="col">Action</th><th scope="col">Status</th></tr></thead>
+                  <tbody>{rows.slice(0, pageSize).map((row) => {
+                    const item = approvalSummary(row);
+                    return <tr key={row.id} data-selected={selected?.id === row.id}>
                     <td><button className="row-link" disabled={busy} onClick={() => select(row.id)}
-                      aria-pressed={selected?.id === row.id} aria-label={`Review ${row.parameters.order_id ?? row.tool_name}, ${row.agent_id}, ${row.id}`}>
+                      aria-pressed={selected?.id === row.id} aria-label={`Review ${row.parameters.order_id ?? row.tool_name}, ${row.agent_id}, ${row.id}, ${item.action}`}>
                       {row.parameters.order_id ?? row.tool_name}</button><small>{row.agent_id}</small></td>
-                    <td className="amount">{amount(row.parameters.amount)}</td><td><Status value={row.status} /></td>
-                  </tr>)}</tbody>
+                    <td>{item.action}</td><td><Status value={item.status} /></td>
+                  </tr>;
+                  })}</tbody>
                 </table></div> : <div className="empty"><h2>{pendingOnly ? "No pending requests" : "No requests found"}</h2>
                   <p>New requests will appear here after you refresh.</p></div>}
                 {(offset > 0 || rows.length > pageSize) && <div className="pagination">
@@ -155,29 +145,31 @@ export default function ApprovalQueue() {
               </section>
               <section className="panel detail" aria-label="Request details">
                 {selected ? <>
-                  <div className="detail-heading"><h2>Request details</h2><Status value={selected.status} /></div>
-                  <div className="refund"><span>Refund amount</span><strong>{amount(selected.parameters.amount)}</strong></div>
+                  <div className="detail-heading"><h2>Request details</h2><Status value={summary.status} /></div>
+                  <div className="approval-summary"><span>{summary.label}</span><strong>{summary.value}</strong></div>
                   <dl>
                     <dt>Order</dt><dd>{selected.parameters.order_id ?? "—"}</dd>
                     <dt>Agent</dt><dd>{selected.agent_id}</dd>
+                    <dt>Session</dt><dd>{selected.session_id ?? "Not recorded"}</dd>
                     <dt>Tool</dt><dd>{selected.tool_name}</dd>
                     <dt>Tool version</dt><dd>{selected.tool_version ?? "Not recorded"}</dd>
                     <dt>Side effect</dt><dd>{selected.side_effect ?? "Not recorded"}</dd>
                     <dt>Policy version</dt><dd>{selected.policy_version}</dd>
                     <dt>Requested</dt><dd>{date.format(new Date(selected.created_at))}</dd>
                     <dt>Expires</dt><dd>{date.format(new Date(selected.expires_at))}</dd>
+                    {selected.consumed_at && <><dt>Used at</dt><dd>{date.format(new Date(selected.consumed_at))}</dd></>}
                   </dl>
-                  <p className="reason">{approvalReason(selected)}</p>
-                  {selected.status === "PENDING" ? <>
+                  <p className="reason">{summary.reason}</p>
+                  {summary.status === "PENDING" ? <>
                     <label>Review comment <span className="optional">(optional)</span>
                       <textarea rows={3} maxLength={1000} value={comment} disabled={busy} onChange={(event) => setComment(event.target.value)} />
                     </label>
                     <div className="review-actions">
                       <button className="danger" disabled={busy} onClick={() => review("reject")}>Reject</button>
-                      <button className="primary" disabled={busy} onClick={() => review("approve")}>Approve</button>
+                      {summary.approve && <button className="primary" disabled={busy} onClick={() => review("approve")}>{summary.approve}</button>}
                     </div>
                   </> : selected.comment && <p className="reason"><strong>Review comment</strong><br />{selected.comment}</p>}
-                </> : <div className="detail-empty"><h2>Request details</h2><p>Select a request to inspect its policy and refund details.</p></div>}
+                </> : <div className="detail-empty"><h2>Request details</h2><p>Select a request to inspect the action, agent and policy.</p></div>}
               </section>
             </div>
           </>
