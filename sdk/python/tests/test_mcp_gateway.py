@@ -17,7 +17,8 @@ from veritygrid import VerityGrid
 from veritygrid.mcp_gateway import create_server
 
 
-def test_mcp_gateway_is_discoverable_over_stdio():
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mcp_gateway_is_discoverable_over_stdio(enabled):
     config = StdioServerParameters(
         command=sys.executable,
         args=["-m", "veritygrid.mcp_gateway"],
@@ -27,6 +28,7 @@ def test_mcp_gateway_is_discoverable_over_stdio():
             "VERITYGRID_ORGANIZATION_ID": "org",
             "VERITYGRID_AGENT_ID": "agent",
             "VERITYGRID_SESSION_ID": "session",
+            "VERITYGRID_MCP_READ_REVIEWS": "1" if enabled else "0",
         },
     )
 
@@ -41,12 +43,138 @@ def test_mcp_gateway_is_discoverable_over_stdio():
                 assert set(read.inputSchema["required"]) == {"order_id", "idempotency_key"}
                 assert read.inputSchema["properties"]["tool_version"]["const"] == "1"
                 assert "order_status" in read.outputSchema["properties"]
+                for name in ("request_order_status_approval", "get_reviewed_order_status"):
+                    assert (name in tools) == enabled
+                    if enabled:
+                        assert tools[name].inputSchema["properties"] == read.inputSchema["properties"]
+                        assert set(tools[name].outputSchema["properties"]) == {
+                            "decision", "execution_status", "reason_codes", "order_status",
+                        }
                 assert set(tools["simulate_order_status"].inputSchema["properties"]) == {"order_id", "tool_version"}
                 simulation = tools["simulate_refund"]
                 assert simulation.inputSchema["properties"]["tool_version"]["const"] == "1"
                 assert simulation.outputSchema["properties"]["mode"]["const"] == "SIMULATION"
 
     asyncio.run(discover())
+
+
+def test_mcp_review_is_private_bound_and_single_use():
+    calls = []
+    args = {"order_id": "ORDER-1024", "idempotency_key": "read-key"}
+
+    def respond(request):
+        assert request.url.path == "/api/v1/execute"
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            return httpx.Response(200, json={
+                "decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": "private-review",
+            })
+        if len(calls) == 2:
+            return httpx.Response(200, json={
+                "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["INVALID_APPROVAL"],
+            })
+        return httpx.Response(200, json={
+            "decision": "ALLOW", "execution_status": "SUCCEEDED",
+            "execution_id": "315b47f6-1305-4451-8c17-784d11f8b461",
+            "execution": {"status": "SUCCEEDED", "order_status": "shipped"},
+        })
+
+    async def exercise(server, other):
+        request, resume = "request_order_status_approval", "get_reviewed_order_status"
+        for tool in (request, resume):
+            for invalid in ({"order_id": "other"}, {"tool_version": "2"}, {"idempotency_key": " "}):
+                with pytest.raises(ToolError):
+                    await server.call_tool(tool, {**args, **invalid})
+        assert not calls
+        pending = await server.call_tool(request, args)
+        assert pending[1]["decision"] == "REQUIRE_APPROVAL"
+        assert "private-review" not in str(pending) and "fixture-credential" not in str(pending)
+        for target, change in ((other, {}), (server, {"order_id": "ORDER-2000"}),
+                               (server, {"idempotency_key": "wrong"})):
+            _, blocked = await target.call_tool(resume, {**args, **change})
+            assert blocked["reason_codes"] == ["READ_REVIEW_NOT_FOUND"]
+        assert len(calls) == 1
+        _, early = await server.call_tool(resume, args)
+        assert early["reason_codes"] == ["INVALID_APPROVAL"] and early.get("order_status") is None
+        approved = await server.call_tool(resume, args)
+        assert approved[1]["order_status"] == "shipped"
+        assert "private-review" not in str(approved) and "execution_id" not in str(approved)
+        _, replay = await server.call_tool(resume, args)
+        assert replay["reason_codes"] == ["READ_REVIEW_NOT_FOUND"]
+
+    with VerityGrid(
+        "fixture-credential", organization_id="org", agent_id="agent", session_id="session",
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        asyncio.run(exercise(create_server(client, enable_read_reviews=True),
+                             create_server(client, enable_read_reviews=True)))
+    common = {
+        "organization_id": "org", "agent_id": "agent", "session_id": "session",
+        "credential": "fixture-credential", "tool_name": "get_order_status",
+        "parameters": {"order_id": "ORDER-1024"}, "idempotency_key": "read-key",
+    }
+    assert calls == [{**common, "request_read_approval": True}] + [{**common, "approval_id": "private-review"}] * 2
+
+
+def test_mcp_review_expiry_and_errors_do_not_fall_back(monkeypatch):
+    calls = []
+
+    def respond(request):
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            return httpx.Response(200, json={
+                "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["READ_APPROVAL_NOT_REQUIRED"],
+            })
+        if len(calls) == 2:
+            return httpx.Response(200, json={
+                "decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": "private-review",
+            })
+        raise httpx.ReadTimeout("private-review")
+
+    async def exercise(server):
+        args = {"order_id": "ORDER-1024", "idempotency_key": "review"}
+        monkeypatch.setattr("veritygrid.mcp_gateway.monotonic", lambda: 10)
+        _, denied = await server.call_tool("request_order_status_approval", args)
+        assert denied["reason_codes"] == ["READ_APPROVAL_NOT_REQUIRED"]
+        await server.call_tool("request_order_status_approval", args)
+        with pytest.raises(ToolError) as error:
+            await server.call_tool("get_reviewed_order_status", args)
+        assert "private-review" not in str(error.value)
+        monkeypatch.setattr("veritygrid.mcp_gateway.monotonic", lambda: 910)
+        _, expired = await server.call_tool("get_reviewed_order_status", args)
+        assert expired["reason_codes"] == ["READ_REVIEW_NOT_FOUND"]
+        assert len(calls) == 3
+
+    with VerityGrid(
+        "fixture-credential", organization_id="org", agent_id="agent", session_id="session",
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        asyncio.run(exercise(create_server(client, enable_read_reviews=True)))
+
+
+def test_mcp_review_cache_evicts_oldest_without_looking_up_order(monkeypatch):
+    monkeypatch.setattr("veritygrid.mcp_gateway._MAX_READ_REVIEWS", 2)
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["request_read_approval"] is True
+        return httpx.Response(200, json={
+            "decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": "private-review",
+        })
+
+    async def exercise(server):
+        for key in ("first", "second", "third"):
+            await server.call_tool("request_order_status_approval", {"order_id": "ORDER-1", "idempotency_key": key})
+        _, result = await server.call_tool("get_reviewed_order_status", {
+            "order_id": "ORDER-1", "idempotency_key": "first",
+        })
+        assert result["reason_codes"] == ["READ_REVIEW_NOT_FOUND"]
+
+    with VerityGrid(
+        "fixture-credential", organization_id="org", agent_id="agent", session_id="session",
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        asyncio.run(exercise(create_server(client, enable_read_reviews=True)))
 
 
 def test_mcp_simulation_validates_inputs_and_sanitizes_gateway_errors():

@@ -655,6 +655,7 @@ From the repository root, install the Python SDK with `python -m pip install "./
 | `VERITYGRID_AGENT_ID` | Registered agent ID |
 | `VERITYGRID_AGENT_KEY` | Agent credential, supplied through the MCP client's secret environment |
 | `VERITYGRID_SESSION_ID` | Stable session ID for the operation, including approval and retries |
+| `VERITYGRID_MCP_READ_REVIEWS` | Optional. Set to `1` to expose the two reviewed order lookup tools. Disabled by default. |
 
 All tools use the configured agent identity. For refunds, pass the amount as a positive decimal string.
 
@@ -667,6 +668,16 @@ All tools use the configured agent identity. For refunds, pass the amount as a p
 | `execute_refund` | Submits through the backend's policy, approval and idempotency checks. |
 
 For an exact refund retry, reuse the order, amount and idempotency key. When a refund requests approval, have an operator review the request, then retry with the approved ID.
+
+### Human review through MCP
+
+Upgrade the gateway to a version that supports [single-use order approvals](#require-human-approval-for-one-order-lookup) before enabling this option. Use a separate stdio process and session ID for each trusted client. The server only needs the agent credential. Keep reviewer credentials in a separate operator process.
+
+1. Call `request_order_status_approval` with `{"order_id":"ORDER-1024","idempotency_key":"review-1"}`. A `REQUIRE_APPROVAL` response means the order has not been retrieved. A `BLOCK` response ends this workflow.
+2. Have a reviewer decide through the approvals API. The MCP server keeps the approval ID private. The agent has no tool to approve its own request.
+3. After approval, call `get_reviewed_order_status` with the same arguments. Only `SUCCEEDED` returns an order status. Rejected, expired or consumed approvals cannot authorize another lookup.
+
+Both tools accept optional `tool_version` (defaults to `"1"`). Ordinary `get_order_status` calls stay unchanged. The MCP server remembers up to 128 review references in memory and checks a 15-minute local timeout. A restart, timeout, eviction or successful lookup can produce `READ_REVIEW_NOT_FOUND`. For a still-pending review, repeat the request with the original key to recover the reference. This does not extend the gateway's approval deadline. After an ambiguous execution timeout, check the audit records before requesting a new review.
 
 ## Model tool adapters
 

@@ -450,3 +450,9 @@ Run `python -m pytest -q tests/test_refund_gateway.py -k "order_status or approv
 After PR #84, `ModelAdapter.handle_reviewed_read()` lets the host request review and resume the original OpenAI, Anthropic or Ollama order call. The existing tool selection and argument checks apply to both steps. Only the host supplies the key and approval ID. The gateway remains responsible for reauthorization and single use. The model tool schema, ordinary `handle()` calls and MCP behavior are unchanged.
 
 Run `python -m pytest -q sdk/python/tests/test_model_adapters.py` to check provider replies, approval privacy, blocked replays, malformed calls and timeout handling.
+
+### Phase 13.6 follow-up — Reviewed order lookups through MCP
+
+After PR #85, the local stdio gateway can enable two tools with `VERITYGRID_MCP_READ_REVIEWS=1`. The first requests review and the second submits a matching lookup for gateway authorization. Both use the configured agent identity. No reviewer token, approval ID or execution ID is part of these tool schemas. See the [MCP workflow](README.md#human-review-through-mcp).
+
+Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extra installed to check discovery, private replies, mismatched calls, expiry, eviction and transport errors.
