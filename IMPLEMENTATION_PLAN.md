@@ -462,3 +462,9 @@ Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extr
 After PR #86, the reviewer queue identifies order lookups and refunds by tool contract. Reviewers see the agent, session, policy, expiry and scope of the requested action. Only an exact v1 read contract with the expected approval reason offers **Approve one lookup**. The dashboard uses the existing reviewer endpoints and never performs a lookup. The **Used** label reflects `consumed_at` independently of execution success.
 
 Run `npm test` in `dashboard` for the action summaries. The operator browser checks cover a mixed queue, lookup decisions, comments, consumption and refund compatibility at desktop and mobile widths.
+
+### Phase 13.2 follow-up — Compare draft policy decisions
+
+After PR #87, the dashboard policy editor previews a refund, an order lookup or both against the same draft and order ID. Comparison calls the existing policy preview endpoint once per tool. Only refunds include an amount. Each request resolves the current registration independently. The editor displays both outcomes together after both requests succeed and clears them when inputs change.
+
+Run `npm test` in `dashboard` for request and response handling. The operator browser checks cover changing actions, comparing decisions, clearing stale results and mobile layout.
