@@ -6,6 +6,7 @@ const sections = [
   ["overview", "/overview", "Overview", "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"],
   ["approvals", "/", "Approvals", "M4 4h16v16H4z M8 12l3 3 5-6"],
   ["agents", "/agents", "Agents & policies", "M4 7h16v13H4z M12 3v4 M9 12v2 M15 12v2 M1 12h3 M20 12h3"],
+  ["tools", "/tools", "Tools", "M4 5h16 M4 12h16 M4 19h16 M8 2v6 M16 9v6 M10 16v6"],
   ["security", "/security", "Security center", "M12 2l9 4v6q0 6-9 10-9-4-9-10V6z M8 12l3 3 5-6"],
   ["audit", "/audit", "Audit history", "M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M12 7v5l4 2"],
   ["evaluations", "/evaluations", "Evaluations", "M3 3v18h18 M8 16v-5 M13 16V5 M18 16V8"],

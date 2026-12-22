@@ -8,6 +8,7 @@ const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", time
 const eventNames = {
   verification: "Policy decision",
   tool_executed: "Tool executed",
+  tool_registration_changed: "Tool registration changed",
   downstream_refund_reserved: "Downstream refund reserved",
   execution_blocked: "Execution blocked",
   approval_requested: "Approval requested",

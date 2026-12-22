@@ -103,7 +103,7 @@ def exercise(browser, width):
     expect(page.get_by_label("Admin token")).to_be_visible()
     assert token.input_value() == ""
     nav = page.get_by_role("navigation", name="Operator console")
-    for title in ["Overview", "Agents & policies", "Security center", "Audit history", "Emergency controls", "Evaluations", "Approvals"]:
+    for title in ["Overview", "Agents & policies", "Tools", "Security center", "Audit history", "Emergency controls", "Evaluations", "Approvals"]:
         nav.get_by_role("link", name=title, exact=True).click()
         expect(page).to_have_title(title + " | VerityGrid")
         expect(nav.locator('[aria-current="page"]')).to_have_text(title)
@@ -122,6 +122,28 @@ def exercise(browser, width):
             token.fill(admin)
             submit.click()
             expect(disconnect).to_be_visible()
+            if title == "Tools":
+                card = page.get_by_role("region", name="issue_refund")
+                expect(card).to_contain_text("financial")
+                card.get_by_role("button", name="Disable tool").click()
+                confirm = card.get_by_role("button", name="Confirm disable")
+                expect(confirm).to_be_disabled()
+                card.get_by_label("Reason for change").fill("Review refunds")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+                def stale_edit(route):
+                    assert route.request.method == "PUT"
+                    body = route.request.post_data_json
+                    assert body["tool_version"] == "1" and body["active"] is False
+                    assert body["reason"] == "Review refunds" and body["expected_version"] >= 1
+                    route.fulfill(status=409, json={"detail": "Settings changed."})
+
+                page.route("**/organizations/demo-org/tools", stale_edit, times=1)
+                confirm.click()
+                expect(page.get_by_role("main").get_by_role("alert")).to_contain_text("Settings changed")
+                expect(confirm).to_be_disabled()
+                page.get_by_role("button", name="Refresh").click()
+                expect(card.get_by_role("button", name="Disable tool")).to_be_enabled()
             if title == "Security center":
                 expect(page.get_by_role("heading", name="Stored audit chain")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), title

@@ -138,6 +138,10 @@ Open **Agents & policies** and connect with an organization admin token to regis
 
 The selected agent's **Refund budgets** panel shows successful refund spending, the active daily and monthly policy limits, and how much remains until each UTC reset. It includes successful refunds recorded earlier in the same period, including before a policy change. Use **Refresh budget** to read the latest figures. Organization admins can also read the same summary through `GET /api/v1/agents/{agent_id}/budget?organization_id=demo-org`.
 
+Open [Tools](http://localhost:3000/tools) with an organization admin token to inspect registered tools, versions, permission keys and side effects. Select **Disable tool** or **Enable tool**, enter a reason and confirm. Enabling a registration still requires an agent policy grant before use. The gateway blocks unsupported versions and prevents administrators from enabling them.
+
+**Changing a registration invalidates all unused approvals in the organization.** Existing reservations remain in place. If another administrator changes a registration, shared budget or pause state, refresh and review the latest settings before submitting again. In **Audit history**, filter by **Tool registration changed** to see the operator, reason and state transition.
+
 Open **Emergency controls** with an organization admin token to see whether protected execution is paused. Enter a reason and confirm to pause or resume execution. The dashboard shows the latest control version, update time, operator, and reason returned by the gateway.
 
 Open **Audit history** with an organization admin token to browse records in sequence order, filter by event type, and inspect stored payloads and hashes. **Verify audit chain** checks the full stored chain for the organization, regardless of the active filter.
@@ -155,6 +159,8 @@ The [interactive API docs](http://localhost:8000/docs) expose these endpoints un
 | Role | Endpoint | Operation |
 | --- | --- | --- |
 | Admin | `GET /api/v1/agents` | List agents and their active status |
+| Admin | `GET /api/v1/organizations/{organization_id}/tools` | Read the settings version, pause status and registered tool contracts |
+| Admin | `PUT /api/v1/organizations/{organization_id}/tools` | Submit `registration_id`, `tool_version`, `expected_version` (the settings version), `active` and `reason` |
 | Admin | `GET /api/v1/agents/{agent_id}/activity` | Page through an agent's verification, approval, execution, and credential activity |
 | Admin | `POST /api/v1/agents/{agent_id}/rotate` | Replace the credential immediately and return the new secret once |
 | Admin | `POST /api/v1/agents/{agent_id}/disable` | Revoke gateway access for an agent |
