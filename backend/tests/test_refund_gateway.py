@@ -118,10 +118,12 @@ def test_unknown_contract_blocks_preview_verification_and_execution(monkeypatch,
         payload = refund_payload(tool_name=name, amount="150.00")
         preview = api.post("/api/v1/agents/agent-permitted/policies/preview?organization_id=demo-org",
                            headers=ADMIN, json={"tool": name, "parameters": payload["parameters"], "rules": rules})
-        verify = api.post("/api/v1/verify", headers={"Authorization": "Bearer " + payload["credential"]},
-                          json={k: v for k, v in payload.items() if k not in ("credential", "idempotency_key")})
+        auth = {"Authorization": "Bearer " + payload["credential"]}
+        request = {k: v for k, v in payload.items() if k not in ("credential", "idempotency_key")}
+        simulate = api.post("/api/v1/simulate", headers=auth, json=request)
+        verify = api.post("/api/v1/verify", headers=auth, json=request)
         execute = api.post("/api/v1/execute", json=payload)
-        for response in (preview, verify, execute):
+        for response in (preview, simulate, verify, execute):
             assert response.status_code == 200
             assert response.json()["reason_codes"] == ["UNREGISTERED_TOOL"]
         assert execute.json()["execution_status"] == "BLOCKED"
@@ -130,6 +132,32 @@ def test_unknown_contract_blocks_preview_verification_and_execution(monkeypatch,
             decisions = session.query(VerificationDecision).all()
             assert len(decisions) == 2
             assert all(row.decision == "BLOCK" and row.action_parameters == {} for row in decisions)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"order_id": ["ORDER-1024"]}, {"amount": True}, {"amount": "1e2"},
+    {"tool_version": "1"}, {"side_effect": "read_only"}, {"adapter": "other"},
+])
+def test_invalid_refund_inputs_leave_no_intent_or_authority(monkeypatch, invalid):
+    from app.models import ApprovalRequest, DownstreamRefund, ExecutionIntent, ExecutionRecord, VerificationDecision
+
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected dispatch"))
+    action = refund_payload(agent="approval", amount="150.00")
+    action["parameters"].update(invalid)
+    auth = {"Authorization": "Bearer " + action["credential"]}
+    request = {k: v for k, v in action.items() if k not in ("credential", "idempotency_key")}
+    with client() as api:
+        simulated = api.post("/api/v1/simulate", headers=auth, json=request).json()
+        verified = api.post("/api/v1/verify", headers=auth, json=request).json()
+        executed = api.post("/api/v1/execute", json=action).json()
+        assert simulated["decision"] == verified["decision"] == executed["decision"] == "BLOCK"
+        assert simulated["reason_codes"] == verified["reason_codes"] == executed["reason_codes"]
+        assert executed["reason_codes"] in (["INVALID_PARAMETERS"], ["INVALID_AMOUNT"])
+        with db.SessionLocal() as session:
+            for model in (ApprovalRequest, DownstreamRefund, ExecutionIntent, ExecutionRecord):
+                assert session.query(model).count() == 0
+            decisions = session.query(VerificationDecision).all()
+            assert len(decisions) == 2 and all(row.action_parameters == {} for row in decisions)
 
 
 def test_changed_contract_version_cannot_consume_existing_approval(monkeypatch):
@@ -1082,6 +1110,151 @@ def test_sandbox_lost_response_reconciles_after_restart(monkeypatch, tmp_path):
             assert observer.query(DownstreamRefund).count() == 0
             assert observer.query(ExecutionRecord).count() == 2
         assert api.get("/api/v1/audit/verify?organization_id=demo-org", headers=ADMIN).json()["valid"]
+
+
+def approved_refund(api):
+    action = refund_payload(agent="approval", amount="150.00")
+    key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+    assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).status_code == 200
+    return {**action, "approval_id": key}
+
+
+def test_other_tenant_cannot_use_approval_or_read_cached_execution():
+    from app.models import Agent, ApprovalRequest, Policy, RegisteredTool
+
+    with client() as api:
+        action = approved_refund(api)
+        with db.SessionLocal.begin() as session:
+            main_module.create_organization(session, "other", "Other tenant")
+            # Deliberately share the credential, policy version, order, session and key.
+            original = session.get(Agent, action["agent_id"])
+            policy = session.query(Policy).filter_by(agent_id=original.id).one()
+            session.add(Agent(id="other-agent", name="Other", organization_id="other",
+                              credential_hash=original.credential_hash))
+            session.flush()
+            session.add(RegisteredTool(organization_id="other", name="issue_refund"))
+            session.add(Policy(organization_id="other", agent_id="other-agent",
+                               version=policy.version, rules=policy.rules, active=True))
+        foreign = {**action, "organization_id": "other", "agent_id": "other-agent"}
+        def assert_foreign_denied():
+            denied = api.post("/api/v1/execute", json=foreign).json()
+            assert denied["reason_codes"] == ["INVALID_APPROVAL"] and "execution_id" not in denied
+
+        assert_foreign_denied()
+        with db.SessionLocal() as session:
+            assert session.get(ApprovalRequest, action["approval_id"]).consumed_at is None
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+        assert_foreign_denied()
+
+
+def test_policy_change_after_simulation_blocks_execution(monkeypatch):
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected dispatch"))
+    action = refund_payload()
+    auth = {"Authorization": "Bearer " + action["credential"]}
+    with client() as api:
+        assert api.post("/api/v1/simulate", headers=auth, json=action).json()["decision"] == "ALLOW"
+        response = api.post("/api/v1/agents/agent-permitted/policies?organization_id=demo-org", headers=ADMIN, json={
+            "version": "stop-refunds", "rules": {
+                "allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "500",
+                "approval_threshold": "100", "effect_rules": {"financial": "BLOCK"},
+            },
+        })
+        assert response.status_code == 201
+        denied = api.post("/api/v1/execute", json=action).json()
+        assert denied["reason_codes"] == ["EXPLICIT_EFFECT_DENY"]
+        current = api.post("/api/v1/simulate", headers=auth, json=action).json()
+        assert current["policy_version"] == "stop-refunds" and current["reason_codes"] == denied["reason_codes"]
+
+
+def test_concurrent_distinct_keys_cannot_spend_one_approval_twice(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import Mock
+
+    from app.models import ExecutionIntent, ExecutionRecord
+
+    dispatch = Mock(wraps=main_module._environment.execute_refund)
+    monkeypatch.setattr(main_module._environment, "execute_refund", dispatch)
+    start = Barrier(2, timeout=15)
+    with client() as api, ThreadPoolExecutor(max_workers=2) as pool:
+        action = approved_refund(api)
+
+        def submit(key):
+            start.wait()
+            return api.post("/api/v1/execute", json={**action, "idempotency_key": key}).json()
+
+        results = list(pool.map(submit, ["first", "second"]))
+        winner, = [result for result in results if result["execution_status"] == "SUCCEEDED"]
+        loser, = [result for result in results if result["execution_status"] == "BLOCKED"]
+        assert loser["reason_codes"] == ["INVALID_APPROVAL"]
+        dispatch.assert_called_once()
+        with db.SessionLocal() as session:
+            assert session.query(ExecutionIntent).one().execution_id == winner["execution_id"]
+            assert session.query(ExecutionRecord).one().id == winner["execution_id"]
+
+
+def test_concurrent_approved_retries_recover_after_downstream_commit(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.models import ApprovalRequest, DownstreamRefund, ExecutionRecord
+
+    ledger = tmp_path / "downstream.db"
+    adapter = SimulatedDownstreamRefunds(ledger)
+    submit = adapter.submit
+
+    def interrupt_after_commit(*args):
+        submit(*args)
+        raise RuntimeError("Interrupted after provider commit")
+
+    monkeypatch.setattr(adapter, "submit", interrupt_after_commit)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        action = approved_refund(api)
+        with pytest.raises(RuntimeError, match="Interrupted after provider commit"):
+            api.post("/api/v1/execute", json=action)
+        with db.SessionLocal() as session:
+            operation = session.query(DownstreamRefund).one().id
+            assert adapter.submissions == [operation]
+            assert session.query(ExecutionRecord).count() == 0
+            assert session.get(ApprovalRequest, action["approval_id"]).consumed_at is not None
+        tool, = api.get(TOOLS, headers=ADMIN).json()["tools"]
+        assert api.put(TOOLS, headers=ADMIN, json={
+            "registration_id": tool["id"], "tool_version": "1", "expected_version": 1,
+            "active": False, "reason": "Investigating interrupted request",
+        }).status_code == 200
+
+    recovered = SimulatedDownstreamRefunds(ledger)
+    lookup = recovered.lookup
+    both_read = Barrier(2, timeout=15)
+
+    def simultaneous_lookup(*args):
+        outcome = lookup(*args)
+        both_read.wait()
+        return outcome
+
+    monkeypatch.setattr(recovered, "lookup", simultaneous_lookup)
+    main_module.app.state.downstream_refunds = recovered
+    with client() as api, ThreadPoolExecutor(max_workers=2) as pool:
+        def retry():
+            return api.post("/api/v1/execute", json=action).json()
+
+        requests = [pool.submit(retry) for _ in range(2)]
+        first, second = [request.result(timeout=30) for request in requests]
+        assert first == second == retry()
+        assert first["execution_status"] == "SUCCEEDED"
+        assert recovered.lookups == [operation, operation] and not recovered.submissions
+        fresh = api.post("/api/v1/execute", json={**action, "idempotency_key": "new"}).json()
+        assert fresh["reason_codes"] == ["UNREGISTERED_TOOL"]
+        with db.SessionLocal() as session:
+            assert session.query(DownstreamRefund).count() == 0
+            assert session.query(ExecutionRecord).one().id == first["execution_id"]
+        tenant = {"organization_id": "demo-org"}
+        events = [row["payload"] for row in api.get("/api/v1/audit/records", params=tenant, headers=ADMIN).json()]
+        consumed, = [e for e in events if e["event"] == "approval_consumed"]
+        posted, = [e for e in events if e["event"] == "tool_executed"]
+        assert posted["operation_id"] == operation and posted["decision_id"] == consumed["decision_id"]
+        assert api.get("/api/v1/audit/verify", params=tenant, headers=ADMIN).json()["valid"]
 
 
 def test_downstream_timeout_reconciles_on_exact_retry_after_restart(monkeypatch, tmp_path):
