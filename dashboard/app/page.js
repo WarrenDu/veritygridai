@@ -126,7 +126,7 @@ export default function ApprovalQueue() {
           <ConnectionForm reviewer action="Load approval queue" busy={busy} error={error} onConnect={connect} />
         ) : (
           <>
-            <div className="toolbar">
+            <div className="toolbar approval-toolbar">
               <div className="filters" aria-label="Request filter" role="group">
                 <button aria-pressed={pendingOnly} disabled={busy} onClick={() => browse(true, 0)}>Pending</button>
                 <button aria-pressed={!pendingOnly} disabled={busy} onClick={() => browse(false, 0)}>All requests</button>

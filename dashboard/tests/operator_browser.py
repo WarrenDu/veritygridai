@@ -91,6 +91,11 @@ def exercise(browser, width):
         expect(details.locator(".reason")).to_have_text(message)
         expect(details).to_contain_text("financial" if context else "Not recorded")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    if width == 320:
+        # Exercise wider button labels even on systems with narrow default fonts.
+        spacing = page.add_style_tag(content=".toolbar button { letter-spacing: 2px; }")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        spacing.evaluate("style => style.remove()")
     disconnect.click()
     expect(organization).to_be_focused()
     assert token.input_value() == ""
