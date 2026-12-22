@@ -164,6 +164,76 @@ def test_read_only_adapter_rechecks_each_call_and_limits_model_output(provider):
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
+def test_reviewed_read_keeps_review_in_host_and_returns_one_status(provider):
+    requests = []
+    execution_id = "315b47f6-1305-4451-8c17-784d11f8b461"
+
+    def execute(request):
+        assert request.url.path == "/api/v1/execute"
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, json={
+                "decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": "private-review",
+            })
+        if len(requests) == 2:
+            return httpx.Response(200, json={
+                "decision": "ALLOW", "execution_status": "SUCCEEDED", "execution_id": execution_id,
+                "execution": {"status": "SUCCEEDED", "order_status": "processing"},
+            })
+        return httpx.Response(200, json={
+            "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["INVALID_APPROVAL"],
+        })
+
+    with client(execute) as sdk:
+        adapter = ModelAdapter(sdk, provider, allowed_tools=("get_order_status",))
+        call = tool_call(provider, "get_order_status", {"order_id": "ORDER-1024"})
+        pending = adapter.handle_reviewed_read(call, idempotency_key="host-key")
+        assert pending.result.approval_id == "private-review"
+        field = "output" if provider == "openai" else "content"
+        assert json.loads(pending.output[field]) == {"decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED"}
+        assert len(requests) == 1
+        resume = {"idempotency_key": "host-key", "approval_id": pending.result.approval_id}
+        approved = adapter.handle_reviewed_read(call, **resume)
+        assert approved.result.execution_id == execution_id
+        content = json.dumps({"decision": "ALLOW", "execution_status": "SUCCEEDED", "order_status": "processing"})
+        assert approved.output == {
+            "openai": {"type": "function_call_output", "call_id": "call-1", "output": content},
+            "anthropic": {"type": "tool_result", "tool_use_id": "call-1", "content": content},
+            "ollama": {"role": "tool", "tool_name": "get_order_status", "content": content},
+        }[provider]
+        replay = adapter.handle_reviewed_read(call, **resume)
+        assert json.loads(replay.output[field]) == {
+            "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["INVALID_APPROVAL"],
+        }
+    common = {
+        "organization_id": "org", "agent_id": "agent", "session_id": "session",
+        "credential": "fixture-agent-key", "tool_name": "get_order_status",
+        "parameters": {"order_id": "ORDER-1024"}, "idempotency_key": "host-key",
+    }
+    assert requests == [{**common, "request_read_approval": True}] + [{**common, "approval_id": "private-review"}] * 2
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_reviewed_read_requires_host_context_and_enabled_read(provider):
+    with client(lambda _: pytest.fail("Unexpected gateway request")) as sdk:
+        args = {"order_id": "ORDER-1024"}
+        call = tool_call(provider, "get_order_status", args)
+        with pytest.raises(ValueError):
+            ModelAdapter(sdk, provider).handle_reviewed_read(call, idempotency_key="host-key")
+        adapter = ModelAdapter(sdk, provider, allowed_tools=("get_order_status", "execute_refund"))
+        with pytest.raises(ValueError):
+            adapter.handle_reviewed_read(tool_call(provider, "execute_refund"), idempotency_key="host-key")
+        for field in ("approval_id", "idempotency_key", "request_read_approval", "credential", "session_id"):
+            invalid = tool_call(provider, "get_order_status", {**args, field: "model"})
+            with pytest.raises(ValueError):
+                adapter.handle_reviewed_read(invalid, idempotency_key="host-key")
+        with pytest.raises(ValueError):
+            adapter.handle_reviewed_read(call, idempotency_key=" ")
+        with pytest.raises(ValueError):
+            adapter.handle_reviewed_read(call, idempotency_key="host-key", approval_id=" ")
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
 def test_model_tool_selection_and_read_inputs_are_enforced_before_dispatch(provider):
     with client(lambda _: pytest.fail("Unexpected gateway request")) as sdk:
         args = {"order_id": "ORDER-1024"}
@@ -187,6 +257,30 @@ def test_model_tool_selection_and_read_inputs_are_enforced_before_dispatch(provi
         for invalid in ({}, {"order_id": 123}, {"order_id": "other"}):
             with pytest.raises(ValueError):
                 reader.handle(tool_call(provider, "get_order_status", invalid), idempotency_key="host-key")
+
+
+def test_review_denial_and_ambiguous_lookup_never_trigger_an_ordinary_read():
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if body.get("request_read_approval"):
+            return httpx.Response(200, json={
+                "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["READ_APPROVAL_NOT_REQUIRED"],
+            })
+        raise httpx.ReadTimeout("timeout")
+
+    with client(respond) as sdk:
+        adapter = ModelAdapter(sdk, "openai", allowed_tools=("get_order_status",))
+        call = tool_call("openai", "get_order_status", {"order_id": "ORDER-1024"})
+        blocked = adapter.handle_reviewed_read(call, idempotency_key="first")
+        assert json.loads(blocked.output["output"]) == {
+            "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["READ_APPROVAL_NOT_REQUIRED"],
+        }
+        with pytest.raises(VerityGridError, match="Could not confirm"):
+            adapter.handle_reviewed_read(call, idempotency_key="second", approval_id="approved")
+    assert len(requests) == 2 and requests[1]["approval_id"] == "approved"
 
 
 def test_reject_incomplete_or_ambiguous_calls_before_dispatch():

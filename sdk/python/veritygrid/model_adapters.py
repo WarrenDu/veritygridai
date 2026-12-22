@@ -113,6 +113,29 @@ class ModelAdapter:
         parameters = {key: _required_string(value, key) for key, value in arguments.items()}
         return name, parameters, reference
 
+    def handle_reviewed_read(
+        self, call: dict[str, Any], *, idempotency_key: str, approval_id: str | None = None,
+    ) -> ToolReply:
+        """Request review, or resume the original order call with a host-held approval.
+
+        While review is pending, keep the call open and retain the approval ID
+        in the host. Send only the final tool reply to the provider.
+        """
+        name, parameters, reference = self._parse(call)
+        if name != "get_order_status":
+            raise ValueError("Only order status calls support read review")
+        key = _required_string(idempotency_key, "idempotency_key")
+        if approval_id is None:
+            pending = self._client.request_order_status_approval(
+                order_id=parameters["order_id"], idempotency_key=key,
+            )
+            return self._reply(reference, pending)
+        result = self._client.get_order_status(
+            order_id=parameters["order_id"], idempotency_key=key,
+            approval_id=_required_string(approval_id, "approval_id"),
+        )
+        return self._reply(reference, result)
+
     def handle(
         self,
         call: dict[str, Any],
@@ -125,7 +148,7 @@ class ModelAdapter:
         result: Result | OrderStatusResult
         if name == "get_order_status":
             if approval_id is not None:
-                raise ValueError("Order reads do not accept approvals")
+                raise ValueError("Use handle_reviewed_read for an approved order lookup")
             result = self._client.get_order_status(
                 order_id=parameters["order_id"],
                 idempotency_key=_required_string(idempotency_key, "idempotency_key"),
@@ -141,7 +164,9 @@ class ModelAdapter:
             )
         else:
             raise ValueError("Unsupported model tool")
+        return self._reply(reference, result)
 
+    def _reply(self, reference: str, result: Result | OrderStatusResult) -> ToolReply:
         # Keep execution IDs, approvals and raw downstream results in the host.
         if isinstance(result, OrderStatusResult):
             public: dict[str, Any] = {"decision": result.decision, "execution_status": result.execution_status}

@@ -444,3 +444,9 @@ The [policy example](examples/read_policy.py) previews a permitted read and bloc
 After PR #83, an execute-scoped host can explicitly request review for an order status lookup under a `read_only` approval rule. The existing reviewer endpoints handle approval and rejection. No new database columns or HTTP routes are required. See the [read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) for the single-use rule and [local example](examples/review_order_status.py) for both decisions.
 
 Run `python -m pytest -q tests/test_refund_gateway.py -k "order_status or approval"` from `backend` to check request binding, rejection, expiry, policy and control changes, concurrent consumption, rollback and refund compatibility.
+
+### Phase 13.6 follow-up — Reviewed model calls
+
+After PR #84, `ModelAdapter.handle_reviewed_read()` lets the host request review and resume the original OpenAI, Anthropic or Ollama order call. The existing tool selection and argument checks apply to both steps. Only the host supplies the key and approval ID. The gateway remains responsible for reauthorization and single use. The model tool schema, ordinary `handle()` calls and MCP behavior are unchanged.
+
+Run `python -m pytest -q sdk/python/tests/test_model_adapters.py` to check provider replies, approval privacy, blocked replays, malformed calls and timeout handling.
