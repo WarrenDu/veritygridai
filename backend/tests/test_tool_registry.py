@@ -52,6 +52,24 @@ def test_registration_is_scoped_and_never_falls_back_to_another_version(identity
         assert registry.resolve_tool(db, "a", item.name) is None
 
 
+def test_order_status_grant_is_independent_of_refund_authority():
+    contract = registry.get_contract("get_order_status", "1")
+    assert contract is registry.ORDER_STATUS_V1
+    assert contract.adapter is registry.Adapter.POLICY_ONLY
+    assert contract.side_effect is registry.SideEffect.READ_ONLY
+    engine = PolicyEngine()
+    rules = {"allow_tools": [], "deny_tools": [], "daily_limit": "100", "approval_threshold": "50",
+             "agent_allows": {"reader": [contract.name]}}
+    policy = Policy(rules=rules)
+    params = {"order_id": "ORDER-1024"}
+    assert engine.evaluate(policy, "reader", contract.name, params)["decision"] == "ALLOW"
+    assert engine.evaluate(policy, "other", contract.name, params)["reason_codes"] == ["UNAUTHORIZED_TOOL"]
+    refund = engine.evaluate(policy, "reader", "issue_refund", {**params, "amount": "1"})
+    assert refund["reason_codes"] == ["UNAUTHORIZED_TOOL"]
+    policy.rules = {**rules, "agent_denies": {"reader": [contract.name]}}
+    assert engine.evaluate(policy, "reader", contract.name, params)["reason_codes"] == ["EXPLICIT_TOOL_DENY"]
+
+
 def test_policy_grants_do_not_install_contracts_or_enable_new_versions():
     engine = PolicyEngine()
     rules = {"allow_tools": [], "deny_tools": [], "daily_limit": "100", "approval_threshold": "50",

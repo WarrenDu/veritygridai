@@ -17,6 +17,7 @@ class SideEffect(StrEnum):
 
 
 class Adapter(StrEnum):
+    POLICY_ONLY = "policy_only"
     # The existing gateway owns dispatch, reservations and downstream recovery.
     REFUND = "refund"
 
@@ -26,6 +27,10 @@ class ToolInput(BaseModel):
 
 
 OrderID = Annotated[str, StringConstraints(strict=True, pattern=r"^ORDER-[0-9]{1,12}$")]
+
+
+class OrderStatusInputV1(ToolInput):
+    order_id: OrderID
 
 
 class RefundInputV1(ToolInput):
@@ -56,6 +61,11 @@ REFUND_V1 = ToolContract(
     side_effect=SideEffect.FINANCIAL, adapter=Adapter.REFUND,
 )
 
+ORDER_STATUS_V1 = ToolContract(
+    name="get_order_status", version="1", inputs=OrderStatusInputV1,
+    side_effect=SideEffect.READ_ONLY, adapter=Adapter.POLICY_ONLY,
+)
+
 
 def _index(*contracts: ToolContract):
     index = {}
@@ -67,7 +77,7 @@ def _index(*contracts: ToolContract):
     return MappingProxyType(index)
 
 
-_CONTRACTS = _index(REFUND_V1)
+_CONTRACTS = _index(REFUND_V1, ORDER_STATUS_V1)
 
 
 def get_contract(name: str, version: str) -> ToolContract | None:

@@ -1,4 +1,4 @@
-"""Local MCP transport for VerityGrid's protected synthetic refund tools."""
+"""Local MCP transport for VerityGrid policy checks and protected synthetic refunds."""
 
 import os
 from typing import Annotated, Any, Literal
@@ -8,13 +8,20 @@ from pydantic import Field
 
 from . import SimulationResult, VerityGrid
 
+OrderID = Annotated[str, Field(pattern=r"^ORDER-[0-9]{1,12}$")]
+
 
 def create_server(client: VerityGrid) -> FastMCP:
     server = FastMCP("VerityGrid")
 
     @server.tool()
+    def simulate_order_status(order_id: OrderID, tool_version: Literal["1"] = "1") -> SimulationResult:
+        """Check order status access policy only. This never looks up an order or returns its status."""
+        return client.simulate(tool="get_order_status", parameters={"order_id": order_id}, tool_version=tool_version)
+
+    @server.tool()
     def simulate_refund(
-        order_id: Annotated[str, Field(pattern=r"^ORDER-[0-9]{1,12}$")],
+        order_id: OrderID,
         amount: Annotated[str, Field(pattern=r"^[0-9]{1,9}(\.[0-9]{1,2})?$")],
         tool_version: Literal["1"] = "1",
     ) -> SimulationResult:

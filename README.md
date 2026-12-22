@@ -14,7 +14,7 @@ python examples/review_refund.py
 
 Each script starts the gateway in process with a fresh temporary SQLite database. No running server, API keys or payment provider are needed. The scripts ignore inherited `VERITYGRID_*` settings and discard the database on exit.
 
-1. [Read the evidence contract and simulate refunds](examples/read_policy.py). The demo policy allows $50 and requires approval for $150. Neither simulation creates an approval or audit event.
+1. [Read the evidence contract and simulate order and refund policies](examples/read_policy.py). The refund policy allows $50 and requires approval for $150. A separate reader can request access to `ORDER-1024` while `ORDER-2000` is outside its scope. These simulations create no approvals or audit events.
 2. [Review a synthetic refund](examples/review_refund.py). A restricted agent receives `EXPLICIT_TOOL_DENY`. A second agent requests $150 for `ORDER-1024`. Check the displayed request and type `approve`. The script submits the approved action twice with the same key, verifies the recorded outcome and prints one execution.
 3. Run `python examples/review_refund.py` again and type `reject`. The retry returns `INVALID_APPROVAL` and the execution count stays at zero.
 
@@ -76,6 +76,12 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/v1/simulate" `
 
 The default policy returns `mode=SIMULATION` and `decision=REQUIRE_APPROVAL` with reason `HUMAN_APPROVAL_REQUIRED`. Only `/execute` can request approval. An `ALLOW` simulation describes policy eligibility. Execution rechecks policy and separately enforces cumulative budgets, pending reservations, duplicate refunds and adapter availability.
 
+## Check order status access
+
+`get_order_status` v1 supports policy preview, simulation and advisory verification. It accepts exactly one parameter, `order_id`, using the same `ORDER-` prefix and 1–12 digits as refunds. The gateway evaluates permission without accessing an order, confirming that it exists or returning customer data. The execution endpoint blocks this contract and cannot open an approval for it.
+
+Run `python examples/read_policy.py` to try both decisions. Only the example seeds the disposable registration and reader policy. Other tenants need an active registration and an explicit `get_order_status` grant. The policy's `allow_orders` and `deny_orders` apply to both tools. Use `effect_rules.read_only` for the order status check and `effect_rules.financial` for refunds.
+
 ## Python SDK
 
 From the repository root, run `python -m pip install ./sdk/python`. With the backend running, set `VERITYGRID_API_KEY` to the demo credential for `agent-permitted`.
@@ -114,7 +120,7 @@ simulation = client.simulate(
 print(simulation.decision, simulation.reason_codes, simulation.policy_version)
 ```
 
-`SimulationResult` includes the resolved tool version and side effect. Both can be absent when the gateway blocks before resolving a contract. The SDK supports refund v1 and checks the server-selected contract. Unsupported requests raise `ValueError` locally. Unexpected responses and HTTP failures raise `VerityGridError` without falling back to a recorded verification. A policy block returns a normal simulation result.
+`SimulationResult` includes the resolved tool version and side effect. Both can be absent when the gateway blocks before resolving a contract. The SDK checks the selected version and side effect against the requested tool, either `issue_refund` v1 or `get_order_status` v1. Unsupported requests raise `ValueError` locally. Unexpected responses and HTTP failures raise `VerityGridError` without falling back to a recorded verification. A policy block returns a normal simulation result.
 
 In an operator process with an open SDK client, use an admin token scoped to the client's organization. After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
 
@@ -597,10 +603,11 @@ From the repository root, install the Python SDK with `python -m pip install "./
 | `VERITYGRID_AGENT_KEY` | Agent credential, supplied through the MCP client's secret environment |
 | `VERITYGRID_SESSION_ID` | Stable session ID for the operation, including approval and retries |
 
-All three tools use the configured agent identity. Pass the amount as a positive decimal string.
+All tools use the configured agent identity. For refunds, pass the amount as a positive decimal string.
 
 | MCP tool | Behavior |
 | --- | --- |
+| `simulate_order_status` | Checks access to one `order_id` without looking up the order. Optional `tool_version` defaults to `"1"`. |
 | `simulate_refund` | Checks active policy without recording a decision. Accepts `order_id`, `amount` and optional `tool_version` (defaults to `"1"`). |
 | `verify_refund` | Records an advisory policy decision without opening an approval. |
 | `execute_refund` | Submits through the backend's policy, approval and idempotency checks. |

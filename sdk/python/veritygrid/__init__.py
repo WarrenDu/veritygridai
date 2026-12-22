@@ -6,6 +6,10 @@ from uuid import UUID
 import httpx
 
 
+SimulationTool = Literal["issue_refund", "get_order_status"]
+_SIMULATION_EFFECTS = {"issue_refund": "financial", "get_order_status": "read_only"}
+
+
 class VerityGridError(Exception):
     """The gateway call failed. Policy denials are returned as results."""
 
@@ -32,10 +36,10 @@ class SimulationResult:
     explanation: str
     policy_version: str
     tool_version: Literal["1"] | None
-    side_effect: Literal["financial"] | None
+    side_effect: Literal["financial", "read_only"] | None
 
     @classmethod
-    def from_response(cls, data: Any) -> "SimulationResult":
+    def from_response(cls, data: Any, *, tool: SimulationTool = "issue_refund") -> "SimulationResult":
         if not isinstance(data, dict) or data.keys() != {field.name for field in fields(cls)}:
             raise VerityGridError("Invalid simulation response")
         if (
@@ -51,8 +55,9 @@ class SimulationResult:
             raise VerityGridError("Invalid simulation response")
         # A pause or missing registration can block before contract resolution.
         contract = (data["tool_version"], data["side_effect"])
-        if contract != ("1", "financial") and not (data["decision"] == "BLOCK" and contract == (None, None)):
-            raise VerityGridError("Unexpected refund contract in simulation response")
+        unresolved_block = data["decision"] == "BLOCK" and contract == (None, None)
+        if tool not in _SIMULATION_EFFECTS or (not unresolved_block and contract != ("1", _SIMULATION_EFFECTS[tool])):
+            raise VerityGridError("Unexpected tool contract in simulation response")
         return cls(**data)
 
 
@@ -97,17 +102,17 @@ class VerityGrid:
         return self.verify(tool=tool, parameters=parameters)
 
     def simulate(
-        self, *, tool: Literal["issue_refund"], parameters: dict[str, Any], tool_version: Literal["1"] = "1",
+        self, *, tool: SimulationTool, parameters: dict[str, Any], tool_version: Literal["1"] = "1",
     ) -> SimulationResult:
-        """Evaluate the active refund policy and check the server-selected contract."""
-        if (tool, tool_version) != ("issue_refund", "1"):
-            raise ValueError("Simulation supports issue_refund version 1")
+        """Evaluate active policy and check the server-selected contract."""
+        if tool not in _SIMULATION_EFFECTS or tool_version != "1":
+            raise ValueError("Unsupported simulation tool or version")
         data = self._request(
             "POST", "/api/v1/simulate",
             headers={"Authorization": f"Bearer {self._api_key}"},
             json={**self._identity, "tool_name": tool, "parameters": parameters},
         )
-        return SimulationResult.from_response(data)
+        return SimulationResult.from_response(data, tool=tool)
 
     def get_task_contract(self, *, admin_token: str, contract_id: str, version: int) -> dict[str, Any]:
         """Read the schema and checks for a pinned task contract."""

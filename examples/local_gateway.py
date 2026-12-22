@@ -15,7 +15,7 @@ from veritygrid import VerityGrid
 
 
 @contextmanager
-def local_gateway():
+def local_gateway(*, order_status_demo=False):
     # Configure the backend before its first import. Never inherit a database,
     # downstream adapter, operator identity or Redis service from the caller.
     if "app.config" in sys.modules or "app.db" in sys.modules:
@@ -34,6 +34,19 @@ def local_gateway():
 
         try:
             with TestClient(app) as api:
+                if order_status_demo:
+                    # Seed only this disposable database. Never grant the read to existing deployments.
+                    from app.db import SessionLocal
+                    from app.models import Policy, RegisteredTool
+
+                    with SessionLocal.begin() as session:
+                        session.add(RegisteredTool(organization_id="demo-org", name="get_order_status", version="1"))
+                        policy = session.query(Policy).filter_by(
+                            organization_id="demo-org", agent_id="agent-permitted",
+                        ).one()
+                        policy.rules = {**policy.rules, "allow_tools": ["get_order_status"],
+                                        "allow_orders": ["ORDER-1024"]}
+                        policy.version = "demo-order-status-v1"
                 yield api, admin, reviewer
         finally:
             engine.dispose()

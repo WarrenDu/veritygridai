@@ -36,7 +36,8 @@ def test_mcp_gateway_is_discoverable_over_stdio():
                 await session.initialize()
                 result = await session.list_tools()
                 tools = {tool.name: tool for tool in result.tools}
-                assert set(tools) == {"simulate_refund", "verify_refund", "execute_refund"}
+                assert set(tools) == {"simulate_order_status", "simulate_refund", "verify_refund", "execute_refund"}
+                assert set(tools["simulate_order_status"].inputSchema["properties"]) == {"order_id", "tool_version"}
                 simulation = tools["simulate_refund"]
                 assert simulation.inputSchema["properties"]["tool_version"]["const"] == "1"
                 assert simulation.outputSchema["properties"]["mode"]["const"] == "SIMULATION"
@@ -76,6 +77,12 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
     def respond(request):
         requests.append(request)
         if request.url.path == "/api/v1/simulate":
+            if json.loads(request.content)["tool_name"] == "get_order_status":
+                return httpx.Response(200, json={
+                    "mode": "SIMULATION", "decision": "ALLOW", "reason_codes": ["POLICY_ALLOW"],
+                    "explanation": "Permitted", "policy_version": "v3", "tool_version": "1",
+                    "side_effect": "read_only",
+                })
             return httpx.Response(200, json={
                 "mode": "SIMULATION", "decision": "REQUIRE_APPROVAL", "reason_codes": ["HUMAN_APPROVAL_REQUIRED"],
                 "explanation": "Review required", "policy_version": "v3", "tool_version": "1",
@@ -89,10 +96,12 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
 
     async def exercise_tools(server):
         tools = {tool.name: tool for tool in await server.list_tools()}
-        assert set(tools) == {"simulate_refund", "verify_refund", "execute_refund"}
+        assert set(tools) == {"simulate_order_status", "simulate_refund", "verify_refund", "execute_refund"}
         for tool in tools.values():
             assert not {"credential", "agent_id", "organization_id", "session_id"} & tool.inputSchema["properties"].keys()
         arguments = {"order_id": "ORDER-1024", "amount": "150.00"}
+        _, read = await server.call_tool("simulate_order_status", {"order_id": "ORDER-1024"})
+        assert read["side_effect"] == "read_only" and read["decision"] == "ALLOW"
         _, simulation = await server.call_tool("simulate_refund", arguments)
         assert simulation["mode"] == "SIMULATION" and simulation["tool_version"] == "1"
         assert simulation["decision"] == "REQUIRE_APPROVAL" and "approval_id" not in simulation
@@ -109,11 +118,13 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
     ) as client:
         asyncio.run(exercise_tools(create_server(client)))
 
-    simulate, verify, execute = requests
+    read, simulate, verify, execute = requests
     common = {
         "organization_id": "org", "agent_id": "agent", "session_id": "session",
         "tool_name": "issue_refund", "parameters": {"order_id": "ORDER-1024", "amount": "150.00"},
     }
+    assert read.headers["Authorization"] == "Bearer fixture-credential"
+    assert json.loads(read.content) == {**common, "tool_name": "get_order_status", "parameters": {"order_id": "ORDER-1024"}}
     assert simulate.url.path == "/api/v1/simulate"
     assert simulate.headers["Authorization"] == "Bearer fixture-credential"
     assert json.loads(simulate.content) == common
