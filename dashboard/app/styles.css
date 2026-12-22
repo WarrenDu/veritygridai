@@ -116,6 +116,13 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .policy-editor .form-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
 .policy-builder .form-columns { align-items: end; }
 .policy-builder select { margin-bottom: 0; }
+.order-scope { border-top: 1px solid var(--line); margin-top: .7rem; }
+.order-scope summary { cursor: pointer; padding-top: .7rem; font-weight: 600; }
+.order-scope summary span { color: var(--muted); font-size: .875rem; font-weight: 400; margin-left: .35rem; }
+.order-scope label { margin-top: .75rem; }
+.order-list strong { display: block; margin-top: .8rem; font-size: .9rem; }
+.order-list > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; margin-top: .5rem; }
+.order-list .row-link { margin-top: .5rem; }
 .policy-preview [hidden] { display: none; }
 .policy-preview p { font-size: .9rem; margin-top: .55rem; }
 .preview-results > div { border-top: 1px solid var(--line); margin-top: .9rem; padding-top: .9rem; overflow-wrap: anywhere; }

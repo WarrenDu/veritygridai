@@ -112,7 +112,10 @@ export default function PolicyEditor({ session, agent, agentBusy, onPublished })
     </li>)}</ul> : !busy && <p className="muted">No agent-specific policy versions.</p>}
     {hasMore && <button disabled={busy || agentBusy} onClick={loadMorePolicies}>Load more versions</button>}
     <form className="stack" method="post" onSubmit={submit} onChange={() => setPreview(null)}>
-      <PolicyBuilder text={rules} agentId={agent.id} disabled={busy || agentBusy} onChange={setRules} />
+      <PolicyBuilder text={rules} agentId={agent.id} disabled={busy || agentBusy} onChange={next => {
+        setRules(next);
+        setPreview(null);
+      }} />
       <details className="policy-json">
         <summary>Advanced JSON editor</summary>
         <label>Policy rules (JSON)<textarea className="policy-code" rows={10} value={rules}
