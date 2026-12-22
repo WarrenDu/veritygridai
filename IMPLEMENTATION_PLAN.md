@@ -368,3 +368,9 @@ Migration `0012` adds the tool version, side effect and approval reason to appro
 The gateway rechecks the tenant, agent, session, tool, parameters (including order), policy and contract before consuming approval. The fingerprint also covers the credential hash and organization control version. Consumption and its audit event commit with the local result or downstream reservation. A pending operation can be reconciled without consuming the approval again.
 
 Follow `approval_id` from request through review and consumption. The request and consumption each reference their own verification decision. Use the consumption `decision_id` to locate the reservation or final `tool_executed` event and its `execution_id`. The corresponding decision rows retain the action details. The approval events omit raw parameters, session IDs, credentials and review comments. This implementation covers refund v1 only.
+
+### 13.5 Active policy simulation
+
+`POST /api/v1/simulate` shares the verification credential scope, rate limit and policy evaluator with `/verify`. It reads current organization controls, registration and policy. The existing administrator preview continues to evaluate proposed rules. Simulation returns the decision, reasons, explanation, policy version and available contract details under `mode=SIMULATION`. It produces no decision ID, audit reference, approval ID or execution evidence.
+
+The dry run stops at policy evaluation. Live spending, holds, adapter checks and idempotency remain execution-time checks. Run `python -m pytest -q tests/test_refund_gateway.py -k simulation` from `backend` to check parity, read-only database access and dispatch isolation.
