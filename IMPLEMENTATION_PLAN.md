@@ -426,3 +426,9 @@ Run `python -m pytest -q tests/test_refund_gateway.py -k order_status` from `bac
 After PR #80, Python and MCP expose `get_order_status` through the existing execution endpoint. The client accepts only v1. The gateway resolves the registration and binds execution to v1. The execution response omits the contract version, so the client validates the v1 result shape and allowed status values. Every retry calls the gateway again. A block returns reason codes without order data.
 
 Run `python -m pytest -q sdk/python/tests` with the backend and MCP extra installed. The local example checks a real fixture read, retry and denial. MCP tests check discovery, configured identity and a block after a successful read.
+
+### Phase 13.6 follow-up — Model adapter order reads
+
+After PR #81, the host can select `get_order_status` for OpenAI, Anthropic and Ollama. The default selection stays limited to the two refund tools. The adapter checks the same host selection when listing tools and handling each completed call. A read accepts only `order_id` from the model and requires a host-supplied idempotency key. It uses the typed Python client for each attempt, including retries.
+
+Run `python -m pytest -q sdk/python/tests/test_model_adapters.py` to check provider message formats, read-only selection, blocked retries, host-only fields and refund compatibility.
