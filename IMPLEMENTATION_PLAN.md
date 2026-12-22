@@ -468,3 +468,9 @@ Run `npm test` in `dashboard` for the action summaries. The operator browser che
 After PR #87, the dashboard policy editor previews a refund, an order lookup or both against the same draft and order ID. Comparison calls the existing policy preview endpoint once per tool. Only refunds include an amount. Each request resolves the current registration independently. The editor displays both outcomes together after both requests succeed and clears them when inputs change.
 
 Run `npm test` in `dashboard` for request and response handling. The operator browser checks cover changing actions, comparing decisions, clearing stale results and mobile layout.
+
+### Phase 13.2 follow-up — Visual policy builder
+
+After PR #88, the visual controls and advanced JSON editor share a single policy draft. Administrators can change order lookup and refund permissions, read-only and financial restrictions, refund limits and the approval threshold. Agent-specific exceptions and order scopes remain in the JSON editor. The gateway validates the same draft for preview and publication.
+
+Run `npm test` in `dashboard` for permission precedence and preservation of unrelated fields. The operator browser checks exercise both editing modes, stale preview removal and narrow screens.

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { gatewayRequest } from "../gateway.mjs";
 import { previewActions, previewSummary } from "./preview.mjs";
+import PolicyBuilder from "./policy-builder";
 
 const pageSize = 20;
 const starterRules = JSON.stringify({
@@ -111,8 +112,12 @@ export default function PolicyEditor({ session, agent, agentBusy, onPublished })
     </li>)}</ul> : !busy && <p className="muted">No agent-specific policy versions.</p>}
     {hasMore && <button disabled={busy || agentBusy} onClick={loadMorePolicies}>Load more versions</button>}
     <form className="stack" method="post" onSubmit={submit} onChange={() => setPreview(null)}>
-      <label>Policy rules (JSON)<textarea className="policy-code" rows={10} value={rules}
-        disabled={busy || agentBusy} onChange={(event) => setRules(event.target.value)} /></label>
+      <PolicyBuilder text={rules} agentId={agent.id} disabled={busy || agentBusy} onChange={setRules} />
+      <details className="policy-json">
+        <summary>Advanced JSON editor</summary>
+        <label>Policy rules (JSON)<textarea className="policy-code" rows={10} value={rules}
+          disabled={busy || agentBusy} onChange={(event) => setRules(event.target.value)} /></label>
+      </details>
       <fieldset className="policy-preview" disabled={busy || agentBusy}>
         <legend>Preview draft policy</legend>
         <label>Action

@@ -175,6 +175,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Evaluate order status v1 as a second, read-only contract with separate grants and shared order scope.
   - [x] Restrict order access separately for reads and refunds while preserving shared denials and spending controls.
   - [x] Let administrators compare draft order lookup and refund decisions for the same order in the dashboard.
+  - [x] Edit tool permissions, approval requirements and refund limits visually while preserving advanced JSON rules.
 - [ ] 13.3 Trusted execution adapters
   - [x] Bind refund writes to a server-owned contract, require explicit idempotency and replay capabilities, and recheck the reservation after downstream calls.
   - [x] Review the [synthetic order read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) and add an opt-in tenant-scoped status adapter with reauthorization on every retry.
