@@ -107,7 +107,7 @@ Run `python examples/review_order_status.py` and type `approve` or `reject`. The
 Upgrade the gateway first. Older versions can ignore the new request flag and perform an ordinary lookup if policy allows it.
 
 1. Call `client.request_order_status_approval(order_id="ORDER-1024", idempotency_key="review-1")`. This sends `request_read_approval: true` to `POST /api/v1/execute`. If policy allows an ordinary read, the request returns `READ_APPROVAL_NOT_REQUIRED` without looking up the order.
-2. On `REQUIRE_APPROVAL`, keep the returned `approval_id` in the host. Repeating the same request while review is pending returns the same ID. An authorized reviewer has 15 minutes to approve or reject through the existing approvals API.
+2. On `REQUIRE_APPROVAL`, keep the returned `approval_id` in the host. Repeating the same request while review is pending returns the same ID. An authorized reviewer has 15 minutes to approve or reject through the dashboard or the approvals API.
 3. After approval, call `client.get_order_status(order_id="ORDER-1024", idempotency_key="review-1", approval_id=pending.approval_id)` with the same agent and session, where `pending` is the result from step 1.
 
 Each approval authorizes one lookup, including an attempt that finds no order. Replaying a consumed approval returns `INVALID_APPROVAL`. If the response is lost after commit, use a fresh key and request another review. Ordinary unreviewed reads and refund retries keep their existing behavior.
@@ -185,6 +185,8 @@ npm run dev
 ```
 
 Open the approval queue and connect with your organization ID and reviewer token. For the demo, use `demo-org` and the value of `VERITYGRID_DEMO_REVIEWER_TOKEN` configured for the backend. In the Phase 1 example, run the function definition and `$pending = Invoke-DemoRefund approval "150.00"`, then switch to the dashboard to review the request. Select it to see the order, amount, agent, and policy, then approve or reject it with an optional comment. The agent still submits its own execution retry after approval. [Open the local operator dashboard](http://localhost:3000)
+
+For an **Order lookup**, check the order ID, agent, session and policy before selecting **Approve one lookup** or **Reject**. Approval lets the agent attempt a single lookup. The dashboard never fetches the order status. Under **All requests**, **Approved** means the reviewer granted permission. **Used** and the **Used at** timestamp show when the gateway consumed that permission, even if the lookup found no order. Refresh the queue to see recent changes.
 
 To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting or building the dashboard. Its default is `http://127.0.0.1:8000`.
 
@@ -674,7 +676,7 @@ For an exact refund retry, reuse the order, amount and idempotency key. When a r
 Upgrade the gateway to a version that supports [single-use order approvals](#require-human-approval-for-one-order-lookup) before enabling this option. Use a separate stdio process and session ID for each trusted client. The server only needs the agent credential. Keep reviewer credentials in a separate operator process.
 
 1. Call `request_order_status_approval` with `{"order_id":"ORDER-1024","idempotency_key":"review-1"}`. A `REQUIRE_APPROVAL` response means the order has not been retrieved. A `BLOCK` response ends this workflow.
-2. Have a reviewer decide through the approvals API. The MCP server keeps the approval ID private. The agent has no tool to approve its own request.
+2. Have a reviewer decide through the dashboard approval queue or approvals API. The MCP server keeps the approval ID private. The agent has no tool to approve its own request.
 3. After approval, call `get_reviewed_order_status` with the same arguments. Only `SUCCEEDED` returns an order status. Rejected, expired or consumed approvals cannot authorize another lookup.
 
 Both tools accept optional `tool_version` (defaults to `"1"`). Ordinary `get_order_status` calls stay unchanged. The MCP server remembers up to 128 review references in memory and checks a 15-minute local timeout. A restart, timeout, eviction or successful lookup can produce `READ_REVIEW_NOT_FOUND`. For a still-pending review, repeat the request with the original key to recover the reference. This does not extend the gateway's approval deadline. After an ambiguous execution timeout, check the audit records before requesting a new review.

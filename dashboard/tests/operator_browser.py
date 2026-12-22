@@ -73,7 +73,10 @@ def exercise(browser, width):
     row = {"id": "example", "agent_id": "fixture", "tool_name": "issue_refund", "status": "PENDING",
            "parameters": {"order_id": "ORDER-1", "amount": "5.00"}, "policy_version": "review",
            "created_at": "2026-01-01T00:00:00Z", "expires_at": "2026-01-01T00:15:00Z"}
-    page.route("**/api/approvals?*", lambda route: route.fulfill(json=[row]), times=1)
+    lookup = {**row, "id": "lookup", "tool_name": "get_order_status", "tool_version": "1",
+              "parameters": {"order_id": "ORDER-1"}, "session_id": "lookup-session",
+              "side_effect": "read_only", "approval_reason": "EFFECT_APPROVAL_REQUIRED"}
+    page.route("**/api/approvals?*", lambda route: route.fulfill(json=[row, lookup]), times=1)
     page.get_by_role("button", name="Refresh", exact=True).click()
     details = page.get_by_role("region", name="Request details")
     for context, message in [
@@ -91,6 +94,39 @@ def exercise(browser, width):
         expect(details.locator(".reason")).to_have_text(message)
         expect(details).to_contain_text("financial" if context else "Not recorded")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    expect(page.get_by_role("cell", name="Refund $5.00", exact=True)).to_be_visible()
+    lookup_button = page.get_by_role("button", name="Review ORDER-1, fixture, lookup, Order lookup")
+    page.route("**/api/approvals/lookup?*", lambda route: route.fulfill(json=lookup), times=1)
+    lookup_button.click()
+    expect(details).to_contain_text("Read-only access")
+    expect(details).to_contain_text("lookup-session")
+    expect(details).to_contain_text("Approval permits one lookup attempt.")
+    expect(details).not_to_contain_text("Refund amount")
+    expect(details).not_to_contain_text("financial")
+    expect(details.get_by_role("button", name="Approve one lookup")).to_be_enabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    choice = "approve" if width >= 768 else "reject"
+
+    def decide(route):
+        assert route.request.method == "POST"
+        assert route.request.headers["authorization"] == f"Bearer {reviewer}"
+        assert route.request.post_data_json == {"comment": "Verified session"}
+        route.fulfill(json={**lookup, "status": "APPROVED" if choice == "approve" else "REJECTED"})
+
+    page.route(f"**/api/approvals/lookup/{choice}?*", decide, times=1)
+    page.route("**/api/approvals?*", lambda route: route.fulfill(json=[row]), times=1)
+    details.get_by_label("Review comment").fill("Verified session")
+    details.get_by_role("button", name="Approve one lookup" if choice == "approve" else "Reject").click()
+    expect(page.get_by_role("status")).to_have_text("Request approved." if choice == "approve" else "Request rejected.")
+    expect(lookup_button).to_have_count(0)
+    used = {**lookup, "status": "APPROVED", "consumed_at": "2026-01-01T00:03:00Z"}
+    page.route("**/api/approvals?*", lambda route: route.fulfill(json=[used]), times=1)
+    page.get_by_role("button", name="All requests").click()
+    expect(page.get_by_role("cell", name="Used")).to_be_visible()
+    page.route("**/api/approvals/lookup?*", lambda route: route.fulfill(json=used), times=1)
+    lookup_button.click()
+    expect(details).to_contain_text("Used at")
+    expect(details.get_by_role("button")).to_have_count(0)
     if width == 320:
         # Exercise wider button labels even on systems with narrow default fonts.
         spacing = page.add_style_tag(content=".toolbar button { letter-spacing: 2px; }")
