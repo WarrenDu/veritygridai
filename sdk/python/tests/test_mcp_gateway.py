@@ -36,7 +36,11 @@ def test_mcp_gateway_is_discoverable_over_stdio():
                 await session.initialize()
                 result = await session.list_tools()
                 tools = {tool.name: tool for tool in result.tools}
-                assert set(tools) == {"simulate_order_status", "simulate_refund", "verify_refund", "execute_refund"}
+                read = tools["get_order_status"]
+                assert set(read.inputSchema["properties"]) == {"order_id", "idempotency_key", "tool_version"}
+                assert set(read.inputSchema["required"]) == {"order_id", "idempotency_key"}
+                assert read.inputSchema["properties"]["tool_version"]["const"] == "1"
+                assert "order_status" in read.outputSchema["properties"]
                 assert set(tools["simulate_order_status"].inputSchema["properties"]) == {"order_id", "tool_version"}
                 simulation = tools["simulate_refund"]
                 assert simulation.inputSchema["properties"]["tool_version"]["const"] == "1"
@@ -71,6 +75,46 @@ def test_mcp_simulation_validates_inputs_and_sanitizes_gateway_errors():
         asyncio.run(exercise(create_server(client)))
 
 
+def test_mcp_order_retry_rechecks_access_with_bound_identity():
+    calls = []
+
+    def respond(request):
+        assert request.url.path == "/api/v1/execute"
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            return httpx.Response(200, json={
+                "decision": "ALLOW", "execution_status": "SUCCEEDED",
+                "execution_id": "315b47f6-1305-4451-8c17-784d11f8b461",
+                "execution": {"status": "SUCCEEDED", "order_status": "processing"},
+            })
+        return httpx.Response(200, json={
+            "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["READ_APPROVAL_UNAVAILABLE"],
+        })
+
+    async def exercise(server):
+        args = {"order_id": "ORDER-1024", "idempotency_key": "read-key"}
+        for invalid in ({"tool_version": "2"}, {"order_id": "other"}, {"idempotency_key": " "}):
+            with pytest.raises(ToolError):
+                await server.call_tool("get_order_status", {**args, **invalid})
+        assert not calls
+        _, result = await server.call_tool("get_order_status", args)
+        assert result["order_status"] == "processing"
+        _, retry = await server.call_tool("get_order_status", args)
+        assert retry["decision"] == "BLOCK" and retry["reason_codes"] == ["READ_APPROVAL_UNAVAILABLE"]
+        assert retry.get("order_status") is None and retry.get("execution_id") is None
+
+    with VerityGrid(
+        "fixture-credential", organization_id="org", agent_id="agent", session_id="session",
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        asyncio.run(exercise(create_server(client)))
+    assert calls == [{
+        "organization_id": "org", "agent_id": "agent", "session_id": "session",
+        "credential": "fixture-credential", "tool_name": "get_order_status",
+        "parameters": {"order_id": "ORDER-1024"}, "idempotency_key": "read-key", "approval_id": None,
+    }] * 2
+
+
 def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
     requests = []
 
@@ -96,7 +140,9 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
 
     async def exercise_tools(server):
         tools = {tool.name: tool for tool in await server.list_tools()}
-        assert set(tools) == {"simulate_order_status", "simulate_refund", "verify_refund", "execute_refund"}
+        assert set(tools) == {
+            "get_order_status", "simulate_order_status", "simulate_refund", "verify_refund", "execute_refund",
+        }
         for tool in tools.values():
             assert not {"credential", "agent_id", "organization_id", "session_id"} & tool.inputSchema["properties"].keys()
         arguments = {"order_id": "ORDER-1024", "amount": "150.00"}
