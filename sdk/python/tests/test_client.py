@@ -45,6 +45,18 @@ def test_unexpected_order_evidence_is_rejected(changes):
             gateway.get_order_status(order_id="ORDER-1024", idempotency_key="read")
 
 
+@pytest.mark.parametrize("response", [
+    {"decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": ""},
+    {"decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": "review", "order_status": "shipped"},
+    {"decision": "ALLOW", "execution_status": "SUCCEEDED"},
+    {"decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["DENIED"], "approval_id": "review"},
+])
+def test_order_review_rejects_unexpected_evidence(response):
+    with client(lambda request: httpx.Response(200, json=response)) as gateway:
+        with pytest.raises(VerityGridError):
+            gateway.request_order_status_approval(order_id="ORDER-1024", idempotency_key="read")
+
+
 SIMULATION = {
     "mode": "SIMULATION", "decision": "ALLOW", "reason_codes": ["POLICY_ALLOW"],
     "explanation": "Permitted", "policy_version": "v2", "tool_version": "1", "side_effect": "financial",

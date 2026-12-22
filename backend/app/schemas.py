@@ -31,6 +31,13 @@ class ExecutionRequest(VerificationRequest):
     credential: str = Field(min_length=16)
     idempotency_key: str = Field(min_length=1)
     approval_id: str | None = None
+    request_read_approval: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def validate_read_review(self):
+        if self.request_read_approval and (self.tool_name != "get_order_status" or self.approval_id is not None):
+            raise ValueError("Request review only for an order read without an approval ID")
+        return self
 
 
 class SimulationResponse(BaseModel):

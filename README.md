@@ -10,6 +10,7 @@ Use Python 3.11 or later in a virtual environment. From the repository root, run
 python -m pip install "./backend[test]" ./sdk/python
 python examples/read_policy.py
 python examples/read_order_status.py
+python examples/review_order_status.py
 python examples/review_refund.py
 ```
 
@@ -85,7 +86,7 @@ Run `python examples/read_policy.py` to compare policy decisions. The policy's `
 
 Run [the synthetic order read](examples/read_order_status.py) with `python examples/read_order_status.py`. The example installs an in-memory catalog, tenant registration and reader grant in a disposable gateway. It returns `shipped` for `ORDER-1024`, repeats the same request with the same execution ID, then blocks access to `ORDER-2000`. No customer or payment fields are returned.
 
-The default server has no order status adapter. Only trusted server code can install the fixture. A read requires an execute-scoped credential and a current policy allow, even on an exact retry. If policy requires human review, execution returns `READ_APPROVAL_UNAVAILABLE` without opening an approval. A supplied approval ID cannot authorize a read.
+The default server has no order status adapter. Only trusted server code can install the fixture. Each read requires an execute-scoped credential and current authorization. If policy requires human review, an ordinary lookup returns `READ_APPROVAL_UNAVAILABLE`. MCP and model adapters keep this behavior.
 
 With a configured Python client, use a fresh key for each new lookup and reuse it for retries of that lookup.
 
@@ -98,6 +99,18 @@ else:
 ```
 
 `OrderStatusResult` carries `processing` or `shipped` on success. A blocked read has no status value or execution ID. The SDK rejects unsupported versions locally and raises `VerityGridError` for unexpected response fields or inconsistent execution evidence.
+
+### Require human approval for one order lookup
+
+Run `python examples/review_order_status.py` and type `approve` or `reject`. The example sets `"effect_rules": {"read_only": "REQUIRE_APPROVAL"}` for the demo reader. The reviewer sees the order ID before the gateway checks whether the order exists.
+
+Upgrade the gateway first. Older versions can ignore the new request flag and perform an ordinary lookup if policy allows it.
+
+1. Call `client.request_order_status_approval(order_id="ORDER-1024", idempotency_key="review-1")`. This sends `request_read_approval: true` to `POST /api/v1/execute`. If policy allows an ordinary read, the request returns `READ_APPROVAL_NOT_REQUIRED` without looking up the order.
+2. On `REQUIRE_APPROVAL`, keep the returned `approval_id` in the host. Repeating the same request while review is pending returns the same ID. An authorized reviewer has 15 minutes to approve or reject through the existing approvals API.
+3. After approval, call `client.get_order_status(order_id="ORDER-1024", idempotency_key="review-1", approval_id=pending.approval_id)` with the same agent and session, where `pending` is the result from step 1.
+
+Each approval authorizes one lookup, including an attempt that finds no order. Replaying a consumed approval returns `INVALID_APPROVAL`. If the response is lost after commit, use a fresh key and request another review. Ordinary unreviewed reads and refund retries keep their existing behavior.
 
 ## Python SDK
 

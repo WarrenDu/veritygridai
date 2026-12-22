@@ -355,6 +355,7 @@ def execute(
         payload.parameters,
         payload.idempotency_key,
         payload.approval_id,
+        request_read_approval=payload.request_read_approval,
     )
 
 

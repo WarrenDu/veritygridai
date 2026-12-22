@@ -48,6 +48,15 @@ def test_order_status_example(tmp_path):
     assert "ORDER-2000: UNAUTHORIZED_RESOURCE" in result.stdout
 
 
+@pytest.mark.parametrize("choice", ["approve", "reject"])
+def test_review_order_status_example(tmp_path, choice):
+    result = run_example("review_order_status.py", tmp_path, choice)
+    assert result.returncode == 0, result.stderr
+    assert "ORDER-1024 | EFFECT_APPROVAL_REQUIRED" in result.stdout
+    assert ("shipped" in result.stdout) == (choice == "approve")
+    assert "Further access: BLOCKED" in result.stdout
+
+
 @pytest.mark.parametrize("choice", ["approve", "reject", "invalid"])
 def test_review_refund_example(tmp_path, choice):
     result = run_example("review_refund.py", tmp_path, choice)
