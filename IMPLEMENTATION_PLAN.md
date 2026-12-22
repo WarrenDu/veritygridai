@@ -392,3 +392,17 @@ The gateway checks the registration ID, contract version and organization contro
 The [local examples](README.md#run-the-local-python-examples) route SDK requests through FastAPI's in-process test client. Each script runs in a separate process with a temporary SQLite database, synthetic orders and disposable operator tokens. The read example uses the existing task contract endpoint and simulates two amounts. The write example exercises policy denial, explicit reviewer input, retries and recorded evidence. The approved path requires identical retry results and a single execution event. The rejected path requires zero executions.
 
 Run `python -m pytest -q sdk/python/tests/test_local_examples.py` to exercise the documented entry points, including invalid reviewer input and isolation from inherited deployment settings.
+
+### 13.9 Refund security, concurrency and recovery validation
+
+Run `python -m pytest -q tests/test_refund_gateway.py tests/test_tool_registry.py tests/test_rate_limit.py tests/test_refund_recovery.py` from `backend`. Start with SQLite, then repeat with `VERITYGRID_TEST_POSTGRES_URL` and `VERITYGRID_TEST_REDIS_URL` pointing to dedicated test services. The PostgreSQL fixture creates and removes a schema for each database test. The existing CI jobs exercise the gateway tests on both databases.
+
+| Scenario | Expected behavior |
+| --- | --- |
+| Unsupported registrations and malformed parameters | Simulation, verification and execution agree on denial. Invalid inputs leave no approval, reservation, durable intent or execution. |
+| Two tenants sharing a credential value, order, session and request key | The second tenant cannot consume the first tenant's approval or retrieve its cached result. |
+| Policy changes after simulation | A newly published financial denial blocks execution even if the simulation allowed it. |
+| Two keys racing to consume one approval | One call succeeds and one receives `INVALID_APPROVAL`. Only one dispatch, completed intent and execution remain. |
+| Interruption after a synthetic provider commits | The approval remains consumed and the reservation survives. After disabling the tool and restarting the gateway lifespan, two overlapping lookups settle one execution without a second submission. New work remains blocked. |
+
+The recovery case injects an exception between the synthetic provider commit and local settlement, then reopens the adapter against its persisted ledger. It does not exercise a host failure or a live payment provider.
