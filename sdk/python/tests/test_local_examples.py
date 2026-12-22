@@ -1,0 +1,55 @@
+"""Run the documented entry points against a fresh backend for every scenario."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def run_example(script, tmp_path, choice=""):
+    # Exercise isolation even when the parent environment configures another deployment.
+    external = tmp_path / "external.db"
+    env = dict(os.environ, VERITYGRID_DATABASE_URL=f"sqlite:///{external.as_posix()}",
+               VERITYGRID_MODE="production", VERITYGRID_OPERATOR_IDENTITIES="not-a-demo-identity",
+               VERITYGRID_DEMO_REVIEWER_TOKEN="private-test-token")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "examples" / script)], env=env, text=True,
+        input=choice + "\n", capture_output=True, timeout=30,
+    )
+    assert not external.exists()
+    assert "private-test-token" not in result.stdout + result.stderr
+    assert "demo-approval-key" not in result.stdout + result.stderr
+    return result
+
+
+def test_read_policy_example(tmp_path):
+    result = run_example("read_policy.py", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "Contract: synthetic-refund v1" in result.stdout
+    assert "SIMULATION $50.00: ALLOW" in result.stdout
+    assert "SIMULATION $150.00: REQUIRE_APPROVAL" in result.stdout
+    assert "No audit events recorded." in result.stdout
+
+
+@pytest.mark.parametrize("choice", ["approve", "reject", "invalid"])
+def test_review_refund_example(tmp_path, choice):
+    result = run_example("review_refund.py", tmp_path, choice)
+    assert "Restricted agent: BLOCK (EXPLICIT_TOOL_DENY)" in result.stdout, result.stderr
+    assert "ORDER-1024 | $150.00 | HUMAN_APPROVAL_REQUIRED" in result.stdout
+    if choice == "invalid":
+        assert result.returncode != 0 and "No review submitted" in result.stderr
+        assert "SUCCEEDED" not in result.stdout
+        return
+    assert result.returncode == 0, result.stderr
+    if choice == "approve":
+        assert "Exact retry: SUCCEEDED" in result.stdout
+        assert "Refund evidence: VERIFIED" in result.stdout
+        assert "Recorded executions: 1" in result.stdout
+    else:
+        assert "Rejected retry: BLOCKED (INVALID_APPROVAL)" in result.stdout
+        assert "Recorded executions: 0" in result.stdout

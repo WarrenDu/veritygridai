@@ -180,5 +180,5 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 - [ ] 13.6 SDK and MCP expansion
   - [x] Expose refund v1 simulation in Python and MCP with contract validation, separate simulation results and server-configured MCP credentials.
 - [x] 13.7 Show tenant tool registrations, permission keys, versions and side effects. Let administrators enable or disable existing registrations with audited, version-checked changes.
-- [ ] 13.8 Developer integration examples
+- [x] 13.8 Run local Python examples for contract reads, policy simulation, denied refunds, human review and exact retries against a disposable gateway.
 - [ ] 13.9 Security, concurrency and recovery validation

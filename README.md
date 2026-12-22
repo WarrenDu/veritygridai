@@ -2,6 +2,24 @@
 
 VerityGrid AI is an AI agent verification and enforcement infrastructure prototype. The core gateway authenticates agents, evaluates deterministic policies, requires approvals for sensitive actions, executes synthetic tools only after an allow decision, and writes tamper-evident audit records.
 
+## Run the local Python examples
+
+Use Python 3.11 or later in a virtual environment. From the repository root, run
+
+```shell
+python -m pip install "./backend[test]" ./sdk/python
+python examples/read_policy.py
+python examples/review_refund.py
+```
+
+Each script starts the gateway in process with a fresh temporary SQLite database. No running server, API keys or payment provider are needed. The scripts ignore inherited `VERITYGRID_*` settings and discard the database on exit.
+
+1. [Read the evidence contract and simulate refunds](examples/read_policy.py). The demo policy allows $50 and requires approval for $150. Neither simulation creates an approval or audit event.
+2. [Review a synthetic refund](examples/review_refund.py). A restricted agent receives `EXPLICIT_TOOL_DENY`. A second agent requests $150 for `ORDER-1024`. Check the displayed request and type `approve`. The script submits the approved action twice with the same key, verifies the recorded outcome and prints one execution.
+3. Run `python examples/review_refund.py` again and type `reject`. The retry returns `INVALID_APPROVAL` and the execution count stays at zero.
+
+The examples combine agent, reviewer and administrator steps for local use. Keep operator credentials in separate trusted processes when integrating your own agents. Only a successful execution confirms a refund.
+
 ## Phase 1 demonstration
 
 The MVP demonstrates three refund behaviors:
