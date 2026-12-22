@@ -35,6 +35,8 @@ def test_read_policy_example(tmp_path):
     assert "SIMULATION $150.00: REQUIRE_APPROVAL" in result.stdout
     assert "Order access ORDER-1024: ALLOW (POLICY_ALLOW)" in result.stdout
     assert "Order access ORDER-2000: BLOCK (UNAUTHORIZED_RESOURCE)" in result.stdout
+    assert "Preview get_order_status ORDER-2000: ALLOW" in result.stdout
+    assert "Preview issue_refund ORDER-2000: BLOCK" in result.stdout
     assert "No audit events recorded." in result.stdout
 
 

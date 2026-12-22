@@ -432,3 +432,9 @@ Run `python -m pytest -q sdk/python/tests` with the backend and MCP extra instal
 After PR #81, the host can select `get_order_status` for OpenAI, Anthropic and Ollama. The default selection stays limited to the two refund tools. The adapter checks the same host selection when listing tools and handling each completed call. A read accepts only `order_id` from the model and requires a host-supplied idempotency key. It uses the typed Python client for each attempt, including retries.
 
 Run `python -m pytest -q sdk/python/tests/test_model_adapters.py` to check provider message formats, read-only selection, blocked retries, host-only fields and refund compatibility.
+
+### Phase 13.2 follow-up — Order scope by tool
+
+After PR #82, the optional `tool_order_scopes` policy field lets administrators narrow the shared order scope for each registered tool. The evaluator checks shared and tool-specific denials first, then requires membership in every applicable allow list. Preview, simulation, verification and execution use the same evaluator. Existing policies need no migration.
+
+The [policy example](examples/read_policy.py) previews a permitted read and blocked refund for the same order. Gateway tests cover malformed publications, reads after scope changes and approved refunds blocked by a later restriction.

@@ -164,6 +164,10 @@ def test_invalid_refund_inputs_leave_no_intent_or_authority(monkeypatch, invalid
     ({}, {"order_id": "ORDER-1024"}, "ALLOW", "POLICY_ALLOW"),
     ({"allow_tools": ["issue_refund"]}, {"order_id": "ORDER-1024"}, "BLOCK", "UNAUTHORIZED_TOOL"),
     ({"deny_orders": ["ORDER-1024"]}, {"order_id": "ORDER-1024"}, "BLOCK", "EXPLICIT_RESOURCE_DENY"),
+    ({"deny_orders": ["ORDER-1024"], "tool_order_scopes": {"get_order_status": {"allow_orders": ["ORDER-1024"]}}},
+     {"order_id": "ORDER-1024"}, "BLOCK", "EXPLICIT_RESOURCE_DENY"),
+    ({"tool_order_scopes": {"get_order_status": {"allow_orders": ["ORDER-2000"]}}},
+     {"order_id": "ORDER-2000"}, "BLOCK", "UNAUTHORIZED_RESOURCE"),
     ({}, {"order_id": "ORDER-2000"}, "BLOCK", "UNAUTHORIZED_RESOURCE"),
     ({}, {"order_id": "ORDER-1024", "amount": "1"}, "BLOCK", "INVALID_PARAMETERS"),
     ({}, {"order_id": 1024}, "BLOCK", "INVALID_PARAMETERS"),
@@ -231,6 +235,41 @@ def order_reader(monkeypatch):
         yield api, adapter, action
 
 
+def test_tool_order_scopes_allow_read_and_block_refund_for_same_order(order_reader):
+    api, _, read = order_reader
+    path = "/api/v1/agents/agent-permitted/policies"
+    tenant = {"organization_id": "demo-org"}
+    rules = {
+        "allow_tools": ["issue_refund", "get_order_status"], "deny_tools": [],
+        "daily_limit": "200", "approval_threshold": "100", "allow_orders": ["ORDER-1024", "ORDER-2000"],
+        "tool_order_scopes": {
+            "issue_refund": {"allow_orders": ["ORDER-2000"]},
+            "get_order_status": {"deny_orders": ["ORDER-2000"]},
+        },
+    }
+    for scopes in ({"issue_refnd": {}}, {"issue_refund": {"allow_orders": ["ORDER-*"]}},
+                   {"get_order_status": {"allow_tools": ["issue_refund"]}}):
+        invalid = {**rules, "tool_order_scopes": scopes}
+        assert api.post(path, params=tenant, headers=ADMIN, json={
+            "version": "scoped", "rules": invalid,
+        }).status_code == 422
+    published = api.post(path, params=tenant, headers=ADMIN, json={"version": "scoped", "rules": rules})
+    assert published.status_code == 201
+    assert published.json()["rules"]["tool_order_scopes"]["issue_refund"]["allow_orders"] == ["ORDER-2000"]
+    refund = refund_payload(amount="5.00", idempotency_key="refund-scoped")
+    auth = {"Authorization": "Bearer " + refund["credential"]}
+    preview = api.post(path + "/preview", params=tenant, headers=ADMIN, json={
+        "tool": "issue_refund", "parameters": refund["parameters"], "rules": rules,
+    }).json()
+    assert preview["reason_codes"] == ["UNAUTHORIZED_RESOURCE"]
+    for endpoint in ("simulate", "verify", "execute"):
+        result = api.post(f"/api/v1/{endpoint}", headers=auth, json=refund).json()
+        assert result["decision"] == "BLOCK" and result["reason_codes"] == ["UNAUTHORIZED_RESOURCE"]
+    assert api.post("/api/v1/execute", json=read).json()["execution"]["order_status"] == "shipped"
+    denied = {**read, "parameters": {"order_id": "ORDER-2000"}, "idempotency_key": "read-denied"}
+    assert api.post("/api/v1/execute", json=denied).json()["reason_codes"] == ["EXPLICIT_RESOURCE_DENY"]
+
+
 def test_order_status_read_and_retry_are_minimal_and_audited(order_reader):
     from decimal import Decimal
     from app.models import ApprovalRequest, DownstreamRefund, ExecutionRecord
@@ -275,6 +314,7 @@ def test_order_status_retry_rechecks_authority_before_lookup(order_reader, monke
     path = "/api/v1/agents/agent-permitted/policies?organization_id=demo-org"
     for version, overrides, reason in [
         ("restricted", {"allow_orders": []}, "UNAUTHORIZED_RESOURCE"),
+        ("scoped", {"tool_order_scopes": {"get_order_status": {"allow_orders": []}}}, "UNAUTHORIZED_RESOURCE"),
         ("review", {"effect_rules": {"read_only": "REQUIRE_APPROVAL"}}, "READ_APPROVAL_UNAVAILABLE"),
         ("revoked", {"deny_tools": ["get_order_status"]}, "EXPLICIT_TOOL_DENY"),
     ]:
@@ -2204,7 +2244,11 @@ def change_pause(api, operation, reason="Synthetic incident"):
     return response.json()
 
 
-def test_pause_resume_and_order_denial_take_precedence_over_approved_refund(monkeypatch):
+@pytest.mark.parametrize("denial", [
+    {"deny_orders": ["ORDER-1024"]},
+    {"tool_order_scopes": {"issue_refund": {"deny_orders": ["ORDER-1024"]}}},
+])
+def test_pause_resume_and_order_denial_take_precedence_over_approved_refund(monkeypatch, denial):
     from unittest.mock import Mock
 
     dispatch = Mock(wraps=main_module._environment.execute_refund)
@@ -2231,7 +2275,7 @@ def test_pause_resume_and_order_denial_take_precedence_over_approved_refund(monk
         change_pause(api, "resume")
         assert api.post("/api/v1/execute", json=approved).json()["reason_codes"] == ["INVALID_APPROVAL"]
         assert api.post(policy_url, params=tenant, headers=ADMIN, json={
-            "version": "phase4-denied", "rules": {**rules, "deny_orders": ["ORDER-1024"]},
+            "version": "phase4-denied", "rules": {**rules, **denial},
         }).status_code == 201
         for payload in (action, approved):
             assert api.post("/api/v1/execute", json=payload).json()["reason_codes"] == ["EXPLICIT_RESOURCE_DENY"]

@@ -5,7 +5,7 @@ from local_gateway import demo_agent, local_gateway
 
 def main():
     with local_gateway(order_status_demo=True) as (api, admin, _), demo_agent(api, "approval") as client:
-        # The operator reads the evidence requirements. The agent only simulates.
+        # The operator reads evidence requirements and previews rules. The agent only simulates.
         contract = client.get_task_contract(admin_token=admin, contract_id="synthetic-refund", version=1)
         print(f"Contract: {contract['contract_id']} v{contract['version']}")
         print(f"Required evidence: {contract['evidence_source']} with status {contract['required_execution_status']}")
@@ -20,6 +20,22 @@ def main():
             for order_id in ("ORDER-1024", "ORDER-2000"):
                 access = reader.simulate(tool="get_order_status", parameters={"order_id": order_id})
                 print(f"Order access {order_id}: {access.decision} ({access.reason_codes[0]})")
+
+        # Preview a proposed policy without granting the reader permission to issue refunds.
+        rules = {
+            "allow_tools": ["get_order_status", "issue_refund"], "deny_tools": [],
+            "allow_orders": ["ORDER-1024", "ORDER-2000"],
+            "tool_order_scopes": {"issue_refund": {"allow_orders": ["ORDER-1024"]}},
+            "daily_limit": "200.00", "approval_threshold": "100.00",
+        }
+        for tool, extra in (("get_order_status", {}), ("issue_refund", {"amount": "5.00"})):
+            preview = api.post(
+                "/api/v1/agents/agent-permitted/policies/preview",
+                params={"organization_id": "demo-org"}, headers={"Authorization": f"Bearer {admin}"},
+                json={"tool": tool, "parameters": {"order_id": "ORDER-2000", **extra}, "rules": rules},
+            )
+            preview.raise_for_status()
+            print(f"Preview {tool} ORDER-2000: {preview.json()['decision']}")
 
         if client.audit_records(admin_token=admin):
             raise RuntimeError("Unexpected audit entry during read-only example")
