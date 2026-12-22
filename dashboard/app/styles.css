@@ -96,6 +96,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .agent-id, .muted, .credential p { color: var(--muted); overflow-wrap: anywhere; }
 .agent-actions { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 1rem; }
 .stack { display: grid; gap: .9rem; }
+.tool-list { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); align-items: start; }
+.tool-list .stack { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.tool-summary, .tool-list .detail-heading, .tool-list .review-actions { flex-wrap: wrap; }
+.tool-list .review-actions { margin-top: 0; }
+.tool-action { justify-self: start; }
 .detail .stack label input { margin-top: .45rem; }
 .policy-editor { border-top: 1px solid var(--line); margin-top: 1rem; }
 .policy-editor h3 { margin: 1rem 0 .6rem; }

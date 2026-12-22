@@ -17,12 +17,12 @@ from .db import get_db, get_write_db
 from .evaluation import run_evaluation
 from .models import (
     Agent, ApprovalRequest, AuditRecord, DownstreamRefund, ExecutionRecord, Organization, OrganizationControl, Policy,
-    VerificationDecision, utcnow,
+    RegisteredTool, VerificationDecision, utcnow,
 )
 from .operators import bearer, require_operator
 from .policies import PolicyEngine, RefundPolicy, active_refund_policies
 from .refund_spending import RefundSpending, utc_midnight
-from .tool_registry import resolve_tool
+from .tool_registry import get_contract, resolve_tool
 from .task_contracts import (
     RefundTaskVerificationV1, TaskContractDescription, TaskVerificationResult,
     get_task_contract, verify_refund_task,
@@ -144,6 +144,64 @@ def require_control(db: Session, organization_id: str) -> OrganizationControl:
     if db.get(Organization, organization_id) is None:
         raise HTTPException(404, "Organization not found")
     raise HTTPException(503, "Organization execution controls are unavailable")
+
+
+class ToolStateChange(OperatorReason):
+    registration_id: str = Field(min_length=1, max_length=36)
+    tool_version: str = Field(min_length=1, max_length=50)
+    expected_version: int = Field(strict=True, ge=1)
+    active: bool = Field(strict=True)
+
+
+def tool_snapshot(db: Session, control: OrganizationControl) -> dict:
+    registrations = db.scalars(select(RegisteredTool).filter_by(
+        organization_id=control.organization_id,
+    ).order_by(RegisteredTool.name))
+    tools = []
+    for registration in registrations:
+        contract = get_contract(registration.name, registration.version)
+        tools.append({
+            "id": registration.id, "name": registration.name, "tool_version": registration.version,
+            "active": registration.active, "supported": contract is not None,
+            "permission": contract.name if contract else None,
+            "side_effect": contract.side_effect.value if contract else None,
+        })
+    return {"organization_id": control.organization_id, "version": control.version,
+            "execution_paused": control.execution_paused, "tools": tools}
+
+
+@router.get("/organizations/{organization_id}/tools")
+def organization_tools(organization_id: str, auth: Auth, db: ReadDB) -> dict:
+    require_operator(organization_id, "ADMIN", auth)
+    return tool_snapshot(db, require_control(db, organization_id))
+
+
+@router.put("/organizations/{organization_id}/tools")
+def set_tool_state(organization_id: str, payload: ToolStateChange, auth: Auth, db: WriteDB) -> dict:
+    operator_id = require_operator(organization_id, "ADMIN", auth) or "demo-admin"
+    control = require_control(db, organization_id)
+    tool = db.scalar(select(RegisteredTool).filter_by(id=payload.registration_id, organization_id=organization_id))
+    if tool is None:
+        raise HTTPException(404, "Tool registration not found")
+    if control.version != payload.expected_version or tool.version != payload.tool_version:
+        raise HTTPException(409, "Organization settings or tool contract changed. Refresh and review the registration.")
+    if payload.active and get_contract(tool.name, tool.version) is None:
+        raise HTTPException(409, "This tool version is unsupported and cannot be enabled.")
+    if tool.active != payload.active:
+        previous = tool.active
+        tool.active = payload.active
+        # Advancing the control version prevents old approvals from reviving after re-enablement.
+        control.version += 1
+        control.updated_at = utcnow()
+        control.operator_id = operator_id
+        control.reason = payload.reason
+        append_audit(db, organization_id, {
+            "event": "tool_registration_changed", "registration_id": tool.id,
+            "tool_name": tool.name, "tool_version": tool.version,
+            "previous_active": previous, "active": tool.active,
+            "version": control.version, "reason": payload.reason,
+        }, operator_id=operator_id)
+    return tool_snapshot(db, control)
 
 
 def change_execution_pause(

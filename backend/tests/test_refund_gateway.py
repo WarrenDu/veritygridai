@@ -1590,6 +1590,85 @@ def test_admin_can_page_agent_activity_without_exposing_credentials_or_other_age
 
 
 DEMO_CONTROLS = "/api/v1/organizations/demo-org"
+TOOLS = f"{DEMO_CONTROLS}/tools"
+
+
+def test_tool_management_is_tenant_scoped_and_requires_admin():
+    from app.models import RegisteredTool
+
+    with client() as api:
+        with db.SessionLocal.begin() as session:
+            main_module.create_organization(session, "other", "Other")
+            session.add(RegisteredTool(id="foreign", organization_id="other", name="issue_refund"))
+        snapshot = api.get(TOOLS, headers=ADMIN).json()
+        tool, = snapshot["tools"]
+        assert snapshot["organization_id"] == "demo-org" and snapshot["version"] == 1
+        assert tool == {"id": tool["id"], "name": "issue_refund", "tool_version": "1",
+                        "permission": "issue_refund", "side_effect": "financial", "active": True, "supported": True}
+        change = {"registration_id": tool["id"], "tool_version": "1", "expected_version": 1,
+                  "active": False, "reason": "Review refunds"}
+        for headers in ({}, REVIEWER, {"Authorization": "Bearer demo-permitted-key-123456"}):
+            assert api.get(TOOLS, headers=headers).status_code == 401
+            assert api.put(TOOLS, headers=headers, json=change).status_code == 401
+        other = "/api/v1/organizations/other/tools"
+        assert api.get(other, headers=ADMIN).status_code == 401
+        assert api.put(other, headers=ADMIN, json=change).status_code == 401
+        assert api.put(TOOLS, headers=ADMIN, json={**change, "registration_id": "foreign"}).status_code == 404
+        for invalid in ({"reason": " "}, {"active": "false"}, {"expected_version": True}, {"adapter": "other"}):
+            assert api.put(TOOLS, headers=ADMIN, json={**change, **invalid}).status_code == 422
+        assert api.put(TOOLS, headers=ADMIN, json={**change, "tool_version": "2"}).status_code == 409
+        assert api.get(TOOLS, headers=ADMIN).json() == snapshot
+
+
+def test_tool_management_blocks_new_actions_rejects_stale_edits_and_invalidates_approvals():
+    with client() as api:
+        action = refund_payload(agent="approval", amount="150.00")
+        key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).status_code == 200
+        tool, = api.get(TOOLS, headers=ADMIN).json()["tools"]
+        change = {"registration_id": tool["id"], "tool_version": "1", "expected_version": 1,
+                  "active": False, "reason": "Review refunds"}
+        disabled = api.put(TOOLS, headers=ADMIN, json=change).json()
+        assert disabled["version"] == 2 and not disabled["tools"][0]["active"]
+        assert api.put(TOOLS, headers=ADMIN, json={**change, "active": True}).status_code == 409
+        change["expected_version"] = 2
+        assert api.put(TOOLS, headers=ADMIN, json=change).json() == disabled
+        retry = {**action, "approval_id": key}
+        assert api.post("/api/v1/execute", json=retry).json()["reason_codes"] == ["UNREGISTERED_TOOL"]
+        enabled = api.put(TOOLS, headers=ADMIN, json={**change, "active": True}).json()
+        assert enabled["version"] == 3 and enabled["tools"][0]["active"]
+        assert api.post("/api/v1/execute", json=retry).json()["reason_codes"] == ["INVALID_APPROVAL"]
+        tenant = {"organization_id": "demo-org"}
+        records = api.get("/api/v1/audit/records", headers=ADMIN, params={**tenant, "event": "tool_registration_changed"})
+        events = [row["payload"] for row in records.json()]
+        assert [(e["previous_active"], e["active"], e["version"]) for e in events] == [(True, False, 2), (False, True, 3)]
+        assert all(e["reason"] == change["reason"] and e["operator_id"] == "demo-admin" for e in events)
+        assert api.get("/api/v1/audit/verify", headers=ADMIN, params=tenant).json()["valid"]
+
+
+def test_tool_management_unknown_contract_and_transaction_rollback(monkeypatch):
+    from app import management
+    from app.models import RegisteredTool
+
+    with client() as api:
+        with db.SessionLocal.begin() as session:
+            session.query(RegisteredTool).one().version = "99"
+        snapshot = api.get(TOOLS, headers=ADMIN).json()
+        tool, = snapshot["tools"]
+        assert not tool["supported"] and tool["permission"] is None and tool["side_effect"] is None
+        change = {"registration_id": tool["id"], "tool_version": "99", "expected_version": 1,
+                  "active": False, "reason": "Unsupported version"}
+
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("audit unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(management, "append_audit", fail_audit)
+            with pytest.raises(RuntimeError, match="audit unavailable"):
+                api.put(TOOLS, headers=ADMIN, json=change)
+        assert api.get(TOOLS, headers=ADMIN).json() == snapshot
+        assert api.put(TOOLS, headers=ADMIN, json=change).status_code == 200
+        assert api.put(TOOLS, headers=ADMIN, json={**change, "expected_version": 2, "active": True}).status_code == 409
 
 
 def test_task_verification_uses_scoped_execution_evidence():
