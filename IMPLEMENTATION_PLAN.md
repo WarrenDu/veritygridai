@@ -359,7 +359,7 @@ The current table has one row per organization and tool name. Treat the version 
 
 The first implementation uses the existing synthetic refund path. The verified contract selects the refund handler. External test adapters must declare that exact contract, their account ID, deduplication lifetime and replay support. Initial submission, lookup and operator replay are distinct operations. Validate the write binding before consuming approval and again after the reservation commits. On return, compare the pending reservation and intent with the original attempt under the write lock before posting a result.
 
-Only refund v1 is executable. Keep provider selection in trusted server code. Before introducing another write contract, review how the contract version, account and recovery capabilities will remain bound to outstanding operations across upgrades.
+Refund v1 is the only executable write. Keep provider selection in trusted server code. Before introducing another write contract, review how the contract version, account and recovery capabilities will remain bound to outstanding operations across upgrades.
 
 ### 13.4 Refund approval and audit
 
@@ -411,6 +411,12 @@ The recovery case injects an exception between the synthetic provider commit and
 
 After PR #78, the first extension beyond refunds is `get_order_status` v1. An active tenant registration and an explicit tool grant are required. The strict schema accepts only `order_id`. Existing order scope and explicit denials apply. The policy keeps its required refund spending fields, but the read evaluator uses no amount or spending thresholds. The SDK checks for the `read_only` side effect on resolved order status simulations.
 
-The contract has a policy-only binding. Preview, simulation and verification can report approval requirements. Execution records a block before approval creation or dispatch, even with an approval ID. No order lookup occurs. The isolated example provisions the registration and reader policy in its own database. No tenant receives an automatic grant or schema change.
+PR #79 introduced policy evaluation only. Preview, simulation and verification can report approval requirements without looking up an order. No tenant receives an automatic grant or schema change.
 
-Before enabling execution, review tenant ownership of order data, response field permissions, reauthorization on retries, approval binding and audit redaction. Keep refund budgeting and recovery independent of any future read adapter.
+### Phase 13 follow-up — Synthetic order status adapter
+
+The [read boundary review](THREAT_MODEL.md#synthetic-order-read-boundary) covers ownership, response fields, approval handling, retries and audit redaction. The existing execution endpoint accepts an order status read only with the trusted in-process fixture, an active v1 registration and an explicit policy allow. The default server has no fixture. The [local example](examples/read_order_status.py) installs it in an isolated gateway. There is no production data source or new HTTP route.
+
+The read runs entirely inside one transaction. Current authorization precedes any access to prior results. The version-bound request key identifies a single execution. Exact retries recheck the current status and append an `order_status_retried` event linked to the original execution. No refund reservation or spending is created. Read approval workflows remain out of scope.
+
+Run `python -m pytest -q tests/test_refund_gateway.py -k order_status` from `backend` on SQLite or a dedicated PostgreSQL test database. The tests cover disabled adapters, tenant isolation, stale access, concurrent retries, response filtering and audit rollback.

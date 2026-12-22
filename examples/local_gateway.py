@@ -37,8 +37,10 @@ def local_gateway(*, order_status_demo=False):
                 if order_status_demo:
                     # Seed only this disposable database. Never grant the read to existing deployments.
                     from app.db import SessionLocal
+                    from app.environment import SyntheticOrderStatus
                     from app.models import Policy, RegisteredTool
 
+                    app.state.synthetic_order_status = SyntheticOrderStatus()
                     with SessionLocal.begin() as session:
                         session.add(RegisteredTool(organization_id="demo-org", name="get_order_status", version="1"))
                         policy = session.query(Policy).filter_by(

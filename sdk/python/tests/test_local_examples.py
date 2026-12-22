@@ -38,6 +38,14 @@ def test_read_policy_example(tmp_path):
     assert "No audit events recorded." in result.stdout
 
 
+def test_order_status_example(tmp_path):
+    result = run_example("read_order_status.py", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "ORDER-1024: shipped" in result.stdout
+    assert "Exact retry returned the same execution ID." in result.stdout
+    assert "ORDER-2000: UNAUTHORIZED_RESOURCE" in result.stdout
+
+
 @pytest.mark.parametrize("choice", ["approve", "reject", "invalid"])
 def test_review_refund_example(tmp_path, choice):
     result = run_example("review_refund.py", tmp_path, choice)

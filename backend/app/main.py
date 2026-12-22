@@ -71,6 +71,7 @@ def agent_gateway(request: Request, db: Session) -> Gateway:
     limiter = request.app.state.rate_limiter
     return Gateway(
         db, _environment, check_rate_limit=limiter.check if limiter is not None else None,
+        order_status=getattr(request.app.state, "synthetic_order_status", None),
         downstream=request.app.state.sandbox_refunds or getattr(request.app.state, "downstream_refunds", None),
     )
 
