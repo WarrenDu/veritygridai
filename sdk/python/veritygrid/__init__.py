@@ -210,18 +210,42 @@ class VerityGrid:
             raise VerityGridError("Invalid gateway response")
         return data
 
-    def get_order_status(
-        self, *, order_id: str, idempotency_key: str, tool_version: Literal["1"] = "1",
-    ) -> OrderStatusResult:
-        """Read a synthetic order through the gateway, rechecking access on every call."""
+    @staticmethod
+    def _validate_order_read(order_id: str, idempotency_key: str, tool_version: str) -> None:
         if tool_version != "1":
             raise ValueError("Unsupported order status version")
         if not isinstance(order_id, str) or not re.fullmatch(r"ORDER-[0-9]{1,12}", order_id):
             raise ValueError("Invalid order_id")
         if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
             raise ValueError("Invalid idempotency_key")
+
+    def request_order_status_approval(
+        self, *, order_id: str, idempotency_key: str, tool_version: Literal["1"] = "1",
+    ) -> Result:
+        """Ask a reviewer to authorize one lookup. Keep the returned ID in the host."""
+        self._validate_order_read(order_id, idempotency_key, tool_version)
+        result = self._post("execute", "get_order_status", {"order_id": order_id}, fields={
+            "credential": self._api_key, "idempotency_key": idempotency_key, "request_read_approval": True,
+        })
+        if result.decision == "BLOCK":
+            OrderStatusResult.from_response(result.data)
+        elif (
+            result.decision != "REQUIRE_APPROVAL" or result.execution_status != "BLOCKED"
+            or result.data.keys() != {"decision", "execution_status", "approval_id"}
+            or not isinstance(result.approval_id, str) or not result.approval_id.strip()
+        ):
+            raise VerityGridError("Invalid order review response")
+        return result
+
+    def get_order_status(
+        self, *, order_id: str, idempotency_key: str, tool_version: Literal["1"] = "1",
+        approval_id: str | None = None,
+    ) -> OrderStatusResult:
+        """Read a synthetic order through the gateway, rechecking access on every call."""
+        self._validate_order_read(order_id, idempotency_key, tool_version)
         result = self.execute(
             tool="get_order_status", parameters={"order_id": order_id}, idempotency_key=idempotency_key,
+            approval_id=approval_id,
         )
         return OrderStatusResult.from_response(result.data)
 

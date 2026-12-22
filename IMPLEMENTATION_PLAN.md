@@ -417,7 +417,7 @@ PR #79 introduced policy evaluation only. Preview, simulation and verification c
 
 The [read boundary review](THREAT_MODEL.md#synthetic-order-read-boundary) covers ownership, response fields, approval handling, retries and audit redaction. The existing execution endpoint accepts an order status read only with the trusted in-process fixture, an active v1 registration and an explicit policy allow. The default server has no fixture. The [local example](examples/read_order_status.py) installs it in an isolated gateway. There is no production data source or new HTTP route.
 
-The read runs entirely inside one transaction. Current authorization precedes any access to prior results. The version-bound request key identifies a single execution. Exact retries recheck the current status and append an `order_status_retried` event linked to the original execution. No refund reservation or spending is created. Read approval workflows remain out of scope.
+The read runs entirely inside one transaction. Current authorization precedes any access to prior results. The version-bound request key identifies a single execution. Ordinary retries recheck the current status and append an `order_status_retried` event linked to the original execution. No refund reservation or spending is created.
 
 Run `python -m pytest -q tests/test_refund_gateway.py -k order_status` from `backend` on SQLite or a dedicated PostgreSQL test database. The tests cover disabled adapters, tenant isolation, stale access, concurrent retries, response filtering and audit rollback.
 
@@ -438,3 +438,9 @@ Run `python -m pytest -q sdk/python/tests/test_model_adapters.py` to check provi
 After PR #82, the optional `tool_order_scopes` policy field lets administrators narrow the shared order scope for each registered tool. The evaluator checks shared and tool-specific denials first, then requires membership in every applicable allow list. Preview, simulation, verification and execution use the same evaluator. Existing policies need no migration.
 
 The [policy example](examples/read_policy.py) previews a permitted read and blocked refund for the same order. Gateway tests cover malformed publications, reads after scope changes and approved refunds blocked by a later restriction.
+
+### Phase 13.4 follow-up — Human review for synthetic order reads
+
+After PR #83, an execute-scoped host can explicitly request review for an order status lookup under a `read_only` approval rule. The existing reviewer endpoints handle approval and rejection. No new database columns or HTTP routes are required. See the [read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) for the single-use rule and [local example](examples/review_order_status.py) for both decisions.
+
+Run `python -m pytest -q tests/test_refund_gateway.py -k "order_status or approval"` from `backend` to check request binding, rejection, expiry, policy and control changes, concurrent consumption, rollback and refund compatibility.

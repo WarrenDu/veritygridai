@@ -179,7 +179,8 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Review the [synthetic order read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) and add an opt-in tenant-scoped status adapter with reauthorization on every retry.
 - [ ] 13.4 Approval and audit integration
   - [x] Capture the refund contract and approval reason for reviewers, recheck the approved action at execution, and link approval consumption to the execution decision and result.
-  - [x] Audit successful order reads and retries without order identifiers or status values in the event payload. Block approval-dependent reads until a dedicated review flow exists.
+  - [x] Audit successful order reads and retries without order identifiers or status values in the event payload.
+  - [x] Support explicit, single-use human approval for a synthetic order lookup. Recheck authorization and bind approval to the exact request and key.
 - [x] 13.5 Simulate the active policy through `POST /api/v1/simulate`, check parity with verification and keep simulation separate from execution evidence.
 - [ ] 13.6 SDK and MCP expansion
   - [x] Expose refund v1 simulation in Python and MCP with contract validation, separate simulation results and server-configured MCP credentials.

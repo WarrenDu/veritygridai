@@ -331,13 +331,116 @@ def test_order_status_retry_rechecks_authority_before_lookup(order_reader, monke
     blocked("UNREGISTERED_TOOL")
 
 
-def test_order_status_rollback_and_concurrent_retry(order_reader, monkeypatch):
+@pytest.fixture
+def reviewed_order(order_reader):
+    api, adapter, action = order_reader
+    require_read_review(api)
+    return api, adapter, action
+
+
+def require_read_review(api):
+    rules = {"allow_tools": ["get_order_status"], "deny_tools": [], "daily_limit": "100",
+             "approval_threshold": "0", "effect_rules": {"read_only": "REQUIRE_APPROVAL"}}
+    path = "/api/v1/agents/agent-permitted/policies?organization_id=demo-org"
+    assert api.post(path, headers=ADMIN, json={"version": "review", "rules": rules}).status_code == 201
+
+
+def test_order_status_review_request_never_falls_through_to_ordinary_execution(order_reader, monkeypatch):
+    from app.models import ApprovalRequest
+
+    api, adapter, action = order_reader
+    monkeypatch.setattr(adapter, "lookup", lambda *_: pytest.fail("Unexpected lookup"))
+    request = {**action, "request_read_approval": True}
+    assert api.post("/api/v1/execute", json=request).json()["reason_codes"] == ["READ_APPROVAL_NOT_REQUIRED"]
+    for invalid in ({**request, "approval_id": "another"}, {**action, "request_read_approval": "true"},
+                    refund_payload(request_read_approval=True)):
+        assert api.post("/api/v1/execute", json=invalid).status_code == 422
+    with db.SessionLocal() as session:
+        assert session.query(ApprovalRequest).count() == 0
+
+
+def test_order_status_approval_is_bound_and_redacted(reviewed_order, monkeypatch):
+    from app.models import ApprovalRequest, ExecutionIntent, ExecutionRecord
+
+    api, adapter, action = reviewed_order
+    tenant = {"organization_id": "demo-org"}
+    request = {**action, "request_read_approval": True}
+    with monkeypatch.context() as patch:
+        patch.setattr(adapter, "lookup", lambda *_: pytest.fail("Lookup before approval"))
+        pending = api.post("/api/v1/execute", json=request).json()
+        key = pending["approval_id"]
+        assert pending == {"decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": key}
+        assert api.post("/api/v1/execute", json=request).json() == pending
+        with db.SessionLocal() as session:
+            assert session.query(ApprovalRequest).count() == 1
+            assert session.query(ExecutionRecord).count() == session.query(ExecutionIntent).count() == 0
+        path = f"/api/v1/approvals/{key}"
+        details = api.get(path, headers=REVIEWER, params=tenant).json()
+        assert details["parameters"] == action["parameters"]
+        assert (details["tool_name"], details["tool_version"], details["side_effect"]) == (
+            "get_order_status", "1", "read_only",
+        )
+        assert details["approval_reason"] == "EFFECT_APPROVAL_REQUIRED"
+        approved = {**action, "approval_id": key}
+        assert api.post("/api/v1/execute", json=approved).json()["reason_codes"] == ["INVALID_APPROVAL"]
+        assert api.post(path + "/approve", headers=REVIEWER, params=tenant).status_code == 200
+        for changes in ({"session_id": "other"}, {"idempotency_key": "other"},
+                        {"parameters": {"order_id": "ORDER-2000"}}):
+            result = api.post("/api/v1/execute", json={**approved, **changes}).json()
+            assert result["reason_codes"] == ["INVALID_APPROVAL"]
+    result = api.post("/api/v1/execute", json=approved).json()
+    assert result["execution"] == {"status": "SUCCEEDED", "order_status": "shipped"}
+    assert api.post("/api/v1/execute", json=approved).json()["reason_codes"] == ["INVALID_APPROVAL"]
+    assert api.post("/api/v1/execute", json=request).json()["reason_codes"] == ["IDEMPOTENCY_CONFLICT"]
+    events = [r["payload"] for r in api.get("/api/v1/audit/records", headers=ADMIN, params=tenant).json()]
+    consumed, = [e for e in events if e["event"] == "approval_consumed"]
+    executed, = [e for e in events if e["event"] == "tool_executed"]
+    assert consumed["approval_id"] == key and consumed["decision_id"] == executed["decision_id"]
+    assert executed["execution_id"] == result["execution_id"]
+    assert "ORDER-1024" not in str(events) and "shipped" not in str(events)
+
+
+@pytest.mark.parametrize("change", ["reject", "expire", "pause", "metadata", "policy"])
+def test_order_status_invalidated_approval_cannot_lookup(reviewed_order, monkeypatch, change):
+    from app.models import ApprovalRequest, utcnow
+
+    api, adapter, action = reviewed_order
+    monkeypatch.setattr(adapter, "lookup", lambda *_: pytest.fail("Unauthorized lookup"))
+    key = api.post("/api/v1/execute", json={**action, "request_read_approval": True}).json()["approval_id"]
+    choice = "reject" if change == "reject" else "approve"
+    assert api.post(f"/api/v1/approvals/{key}/{choice}?organization_id=demo-org", headers=REVIEWER).status_code == 200
+    if change == "pause":
+        change_pause(api, "pause")
+        change_pause(api, "resume")
+    elif change == "policy":
+        rules = {"allow_tools": ["get_order_status"], "deny_tools": [], "daily_limit": "100",
+                 "approval_threshold": "0", "tool_order_scopes": {"get_order_status": {"allow_orders": []}}}
+        path = "/api/v1/agents/agent-permitted/policies?organization_id=demo-org"
+        assert api.post(path, headers=ADMIN, json={"version": "revoked", "rules": rules}).status_code == 201
+    elif change in ("expire", "metadata"):
+        with db.SessionLocal.begin() as session:
+            approval = session.get(ApprovalRequest, key)
+            if change == "expire":
+                approval.expires_at = utcnow()
+            else:
+                approval.tool_version = approval.side_effect = approval.approval_reason = None
+    result = api.post("/api/v1/execute", json={**action, "approval_id": key}).json()
+    assert result["reason_codes"] == ["UNAUTHORIZED_RESOURCE" if change == "policy" else "INVALID_APPROVAL"]
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_order_status_rollback_and_concurrent_retry(order_reader, monkeypatch, review):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from app import gateway
     from app.models import ExecutionIntent, ExecutionRecord
 
     api, _, action = order_reader
+    if review:
+        require_read_review(api)
+        key = api.post("/api/v1/execute", json={**action, "request_read_approval": True}).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).status_code == 200
+        action = {**action, "approval_id": key}
     append = gateway.append_audit
 
     def fail_execution_audit(session, org, payload):
@@ -361,7 +464,13 @@ def test_order_status_rollback_and_concurrent_retry(order_reader, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         requests = [pool.submit(submit) for _ in range(2)]
         first, second = [request.result(timeout=30) for request in requests]
-    assert first == second and first["execution_status"] == "SUCCEEDED"
+    if review:
+        assert sorted([first["decision"], second["decision"]]) == ["ALLOW", "BLOCK"]
+        first, blocked = (first, second) if first["decision"] == "ALLOW" else (second, first)
+        assert blocked["reason_codes"] == ["INVALID_APPROVAL"]
+    else:
+        assert first == second
+    assert first["execution_status"] == "SUCCEEDED"
     with db.SessionLocal() as session:
         assert session.query(ExecutionRecord).one().id == session.query(ExecutionIntent).one().execution_id
 

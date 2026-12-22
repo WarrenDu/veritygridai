@@ -155,14 +155,13 @@ class Gateway:
         started = time.perf_counter()
         result = self._evaluate(organization_id, agent_id, session_id, tool_name, parameters)
         tool = result.contract
-        # Read approvals have no execution path. Only the explicitly installed
-        # synthetic adapter can serve an unconditional policy allow.
+        # Read review is handled only by the key-bound execution path below.
         if (for_execution or create_approval) and result.decision != "BLOCK" and tool is not REFUND_V1:
             if (tool is not ORDER_STATUS_V1 or tool.adapter is not Adapter.ORDER_STATUS
                     or type(self.order_status) is not SyntheticOrderStatus):
                 result = PolicyEvaluation("BLOCK", ["UNSUPPORTED_TOOL"], "No execution adapter is available.",
                                           result.policy_version, tool)
-            elif result.decision == "REQUIRE_APPROVAL":
+            elif create_approval and result.decision == "REQUIRE_APPROVAL":
                 result = PolicyEvaluation("BLOCK", ["READ_APPROVAL_UNAVAILABLE"], "Read approvals are unavailable.",
                                           result.policy_version, tool)
         decision = self._record_decision(
@@ -175,31 +174,66 @@ class Gateway:
         fingerprint = result.approval_fingerprint
         assert tool is not None and fingerprint is not None
         if create_approval:
-            approval = ApprovalRequest(
-                organization_id=organization_id,
-                agent_id=agent_id,
-                session_id=session_id,
-                tool_name=tool_name,
-                tool_version=tool.version,
-                side_effect=tool.side_effect.value,
-                approval_reason=result.reason_codes[0],
-                action_parameters=parameters,
-                action_fingerprint=fingerprint,
-                policy_version=result.policy_version,
-                status="PENDING",
-                expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
-            )
-            self.db.add(approval)
-            self.db.flush()
-            decision["approval_id"] = approval.id
-            append_audit(self.db, organization_id, {
-                "event": "approval_requested",
-                "approval_id": approval.id,
-                "decision_id": decision["decision_id"],
-                "tool_name": tool.name, "tool_version": tool.version, "side_effect": tool.side_effect.value,
-                "approval_reason": approval.approval_reason, "policy_version": result.policy_version,
-            })
+            decision["approval_id"] = self._open_approval(
+                organization_id, agent_id, session_id, tool, parameters, fingerprint, decision,
+            ).id
         return decision, fingerprint, tool
+
+    def _open_approval(
+        self, organization_id: str, agent_id: str, session_id: str, tool: ToolContract,
+        parameters: dict, fingerprint: str, decision: dict,
+    ) -> ApprovalRequest:
+        approval = ApprovalRequest(
+            organization_id=organization_id,
+            agent_id=agent_id,
+            session_id=session_id,
+            tool_name=tool.name,
+            tool_version=tool.version,
+            side_effect=tool.side_effect.value,
+            approval_reason=decision["reason_codes"][0],
+            action_parameters=parameters,
+            action_fingerprint=fingerprint,
+            policy_version=decision["policy_version"],
+            status="PENDING",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+        )
+        self.db.add(approval)
+        self.db.flush()
+        append_audit(self.db, organization_id, {
+            "event": "approval_requested",
+            "approval_id": approval.id,
+            "decision_id": decision["decision_id"],
+            "tool_name": tool.name, "tool_version": tool.version, "side_effect": tool.side_effect.value,
+            "approval_reason": approval.approval_reason, "policy_version": decision["policy_version"],
+        })
+        return approval
+
+    def _approved_action(
+        self, organization_id: str, agent_id: str, session_id: str, contract: ToolContract,
+        parameters: dict, approval_id: str, expected_approval: str, decision: dict,
+    ) -> ApprovalRequest | None:
+        approval = self.db.query(ApprovalRequest).filter(
+            ApprovalRequest.id == approval_id,
+            ApprovalRequest.organization_id == organization_id,
+            ApprovalRequest.status == "APPROVED",
+        ).first()
+        expires = approval.expires_at if approval else None
+        # Only refunds have legacy approvals predating contract metadata.
+        metadata = (approval.tool_version, approval.side_effect, approval.approval_reason) if approval else None
+        if (
+            approval is None
+            or approval.action_fingerprint != expected_approval
+            or approval.agent_id != agent_id or approval.session_id != session_id
+            or approval.tool_name != contract.name or approval.action_parameters != parameters
+            or approval.policy_version != decision["policy_version"]
+            or (metadata != (contract.version, contract.side_effect.value, decision["reason_codes"][0])
+                and not (contract is REFUND_V1 and metadata == (None, None, None)))
+            or approval.consumed_at is not None
+            or expires is None
+            or expires.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)
+        ):
+            return None
+        return approval
 
     def execute(
         self,
@@ -211,6 +245,7 @@ class Gateway:
         parameters: dict,
         idempotency_key: str,
         approval_id: str | None = None,
+        *, request_read_approval: bool = False,
     ) -> dict:
         # Pin the read contract without changing existing refund fingerprints.
         binding = [ORDER_STATUS_V1.version] if tool_name == ORDER_STATUS_V1.name else None
@@ -225,6 +260,7 @@ class Gateway:
                 # evidence commit under the same lock, without a refund reservation.
                 return self._execute_order_status(
                     organization_id, agent_id, session_id, parameters, idempotency_key, action_hash, approval_id,
+                    request_read_approval,
                 )
             credential_hash = agent.credential_hash
             cached = self._cached_execution(organization_id, idempotency_key, agent_id, action_hash)
@@ -269,9 +305,9 @@ class Gateway:
 
     def _execute_order_status(
         self, organization_id: str, agent_id: str, session_id: str, parameters: dict,
-        key: str, action_hash: str, approval_id: str | None,
+        key: str, action_hash: str, approval_id: str | None, request_read_approval: bool,
     ) -> dict:
-        decision, _, contract = self._verify(
+        decision, fingerprint, contract = self._verify(
             organization_id, agent_id, session_id, ORDER_STATUS_V1.name, parameters, for_execution=True,
         )
         decision_id = decision["decision_id"]
@@ -282,16 +318,54 @@ class Gateway:
             })
             return self._execution_blocked(reason)
 
-        if decision["decision"] != "ALLOW":
+        if decision["decision"] not in ("ALLOW", "REQUIRE_APPROVAL"):
             return block(decision["reason_codes"][0])
         if contract is not ORDER_STATUS_V1 or self.order_status is None:
             return block("UNSUPPORTED_TOOL")
-        if approval_id is not None:
-            return block("INVALID_APPROVAL")
-        intent = self.db.get(ExecutionIntent, (organization_id, key))
-        if intent is not None and (intent.agent_id != agent_id or intent.action_hash != action_hash):
-            return block("IDEMPOTENCY_CONFLICT")
-        existing = self.db.scalar(select(ExecutionRecord).filter_by(organization_id=organization_id, idempotency_key=key))
+        if decision["decision"] == "REQUIRE_APPROVAL":
+            if not request_read_approval and approval_id is None:
+                return block("READ_APPROVAL_UNAVAILABLE")
+            assert fingerprint is not None
+            bound = self._fingerprint(organization_id, agent_id, session_id, contract.name, parameters,
+                                      [fingerprint, key])
+            approval = None
+            if approval_id is not None:
+                approval = self._approved_action(organization_id, agent_id, session_id, contract, parameters,
+                                                 approval_id, bound, decision)
+                if approval is None:
+                    return block("INVALID_APPROVAL")
+            # A completed key cannot authorize another disclosure under review.
+            intent = self.db.get(ExecutionIntent, (organization_id, key))
+            if intent is not None or self.db.scalar(select(ExecutionRecord.id).filter_by(
+                organization_id=organization_id, idempotency_key=key,
+            )) is not None:
+                return block("IDEMPOTENCY_CONFLICT")
+            if approval is None:
+                review = self.db.scalar(select(ApprovalRequest).filter_by(
+                    organization_id=organization_id, agent_id=agent_id, tool_name=contract.name,
+                    action_fingerprint=bound,
+                ))
+                if review is None:
+                    review = self._open_approval(organization_id, agent_id, session_id, contract, parameters,
+                                                 bound, decision)
+                elif (review.status not in ("PENDING", "APPROVED") or review.consumed_at is not None
+                      or review.expires_at.replace(tzinfo=timezone.utc) <= utcnow()):
+                    return block("INVALID_APPROVAL")
+                return {"execution_status": "BLOCKED", "decision": "REQUIRE_APPROVAL", "approval_id": review.id}
+            approval.consumed_at = utcnow()
+            append_audit(self.db, organization_id, {
+                "event": "approval_consumed", "approval_id": approval.id, "decision_id": decision_id,
+            })
+            existing = None
+        else:
+            if approval_id is not None:
+                return block("INVALID_APPROVAL")
+            if request_read_approval:
+                return block("READ_APPROVAL_NOT_REQUIRED")
+            intent = self.db.get(ExecutionIntent, (organization_id, key))
+            if intent is not None and (intent.agent_id != agent_id or intent.action_hash != action_hash):
+                return block("IDEMPOTENCY_CONFLICT")
+            existing = self.db.scalar(select(ExecutionRecord).filter_by(organization_id=organization_id, idempotency_key=key))
         if existing is not None or intent is not None:
             if (existing is None or intent is None or existing.id != intent.execution_id
                     or existing.tool_name != contract.name or existing.agent_id != agent_id
@@ -453,27 +527,10 @@ class Gateway:
                 })
                 return {"execution_status": "BLOCKED", "decision": "REQUIRE_APPROVAL", "approval_id": decision["approval_id"]}
 
-            approval = self.db.query(ApprovalRequest).filter(
-                ApprovalRequest.id == approval_id,
-                ApprovalRequest.organization_id == organization_id,
-                ApprovalRequest.status == "APPROVED",
-            ).first()
-            expires = approval.expires_at if approval else None
-            if (
-                approval is None
-                or contract is None
-                or approval.action_fingerprint != expected_approval
-                or approval.agent_id != agent_id or approval.session_id != session_id
-                or approval.tool_name != tool_name or approval.action_parameters != parameters
-                or approval.policy_version != decision["policy_version"]
-                or (approval.tool_version, approval.side_effect, approval.approval_reason) not in (
-                    (None, None, None),  # Pre-0012 rows still require the exact version-bound fingerprint.
-                    (contract.version, contract.side_effect.value, decision["reason_codes"][0]),
-                )
-                or approval.consumed_at is not None
-                or expires is None
-                or expires.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)
-            ):
+            assert contract is not None and expected_approval is not None
+            approval = self._approved_action(organization_id, agent_id, session_id, contract, parameters,
+                                             approval_id, expected_approval, decision)
+            if approval is None:
                 append_audit(self.db, organization_id, {
                     "event": "execution_blocked", "reason": "INVALID_APPROVAL", "decision_id": decision["decision_id"],
                 })
