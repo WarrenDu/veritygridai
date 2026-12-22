@@ -250,11 +250,34 @@ The keys `read_only`, `write` and `financial` match the exact class assigned by 
 
 Upgrade every gateway before publishing a policy with these rules. Older gateways reject unknown policy fields. Completed retries still return recorded results, and existing reservations retain their recovery path.
 
-### Restrict refunds to specific orders
+### Restrict access to specific orders
 
 Add `"allow_orders": ["ORDER-1024"]` to the proposed rules above. Preview with `ORDER-1024` to test the normal refund policy, then try `ORDER-2000` to see `UNAUTHORIZED_RESOURCE`. Publish the rules to apply the restriction to advisory verification and new executions for that agent.
 
 Use `deny_orders` to explicitly block orders. An order in both lists returns `EXPLICIT_RESOURCE_DENY`. Omitting `allow_orders` or setting it to `null` preserves the existing unrestricted order scope, while an empty list permits no orders. Both lists accept exact, case-sensitive identifiers in the form `ORDER-` followed by 1 to 12 ASCII digits. Tool permissions, emergency controls, budgets, and approval requirements still apply.
+
+### Allow status checks on more orders than refunds
+
+Use this `rules` object in policy preview for an agent with both tools registered. It permits status checks on both orders. Only `ORDER-1024` is eligible for refunds, subject to the normal spending and approval checks.
+
+```json
+{
+  "allow_tools": ["get_order_status", "issue_refund"],
+  "deny_tools": [],
+  "allow_orders": ["ORDER-1024", "ORDER-2000"],
+  "tool_order_scopes": {
+    "issue_refund": {"allow_orders": ["ORDER-1024"]}
+  },
+  "daily_limit": "200.00",
+  "approval_threshold": "100.00"
+}
+```
+
+Run `python examples/read_policy.py` to preview both tools on `ORDER-2000` without changing the active policy. The proposed policy returns `ALLOW` for the lookup and `BLOCK` for a $5 refund.
+
+Each entry under `tool_order_scopes` accepts `allow_orders` and `deny_orders`. An order must appear in every applicable non-null allow list. A denial in either list wins. Omitting a tool leaves its shared order rules intact. Only `get_order_status` and `issue_refund` are valid keys. A scope never grants tool access.
+
+Upgrade every gateway before publishing these rules. Older versions reject the new field. Order reads recheck the current scope on every attempt. Exact retries of completed refunds return the recorded result.
 
 ### Set a monthly refund limit
 

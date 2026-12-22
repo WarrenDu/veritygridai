@@ -9,7 +9,8 @@ def test_effect_rules_legacy_publication_and_unknown_evaluator(monkeypatch):
     from app.tool_registry import REFUND_V1
 
     rules = {"allow_tools": ["issue_refund"], "deny_tools": [], "daily_limit": "200", "approval_threshold": "100"}
-    assert "effect_rules" not in RefundPolicy.model_validate(rules).stored_rules()
+    stored = RefundPolicy.model_validate(rules).stored_rules()
+    assert not {"effect_rules", "tool_order_scopes"} & stored.keys()
     future = REFUND_V1.model_copy(update={"version": "2"})
     monkeypatch.setattr("app.policies.get_contract", lambda name, version: future)
     policy = Policy(rules={**rules, "effect_rules": {"financial": "REQUIRE_APPROVAL"}})
@@ -28,6 +29,7 @@ def test_effect_rules_legacy_publication_and_unknown_evaluator(monkeypatch):
     ({"agent_denies": {"agent": ["issue_refund"]}}, "5", "EXPLICIT_TOOL_DENY"),
     ({"deny_orders": ["ORDER-1"]}, "5", "EXPLICIT_RESOURCE_DENY"),
     ({"allow_orders": []}, "5", "UNAUTHORIZED_RESOURCE"),
+    ({"tool_order_scopes": {"issue_refund": {"allow_orders": []}}}, "5", "UNAUTHORIZED_RESOURCE"),
     ({}, "0", "INVALID_AMOUNT"),
     ({}, "101", "HUMAN_APPROVAL_REQUIRED"),
     ({}, "201", "DAILY_LIMIT_EXCEEDED"),
@@ -81,6 +83,14 @@ def test_refund_policy_thresholds_and_invalid_amounts(amount, decision):
     ({"allow_orders": ["ORDER-1024"], "deny_orders": ["ORDER-1024"]}, "EXPLICIT_RESOURCE_DENY"),
     ({"allow_orders": ["ORDER-*"]}, "INVALID_POLICY"),
     ({"deny_orders": ["ORDER-1024\n"]}, "INVALID_POLICY"),
+    ({"tool_order_scopes": {"get_order_status": {"allow_orders": []}}}, "HUMAN_APPROVAL_REQUIRED"),
+    ({"tool_order_scopes": {"issue_refund": {"allow_orders": ["ORDER-1024"]}}}, "HUMAN_APPROVAL_REQUIRED"),
+    ({"allow_orders": [], "tool_order_scopes": {"issue_refund": {"allow_orders": ["ORDER-1024"]}}},
+     "UNAUTHORIZED_RESOURCE"),
+    ({"allow_orders": [], "tool_order_scopes": {"issue_refund": {"deny_orders": ["ORDER-1024"]}}},
+     "EXPLICIT_RESOURCE_DENY"),
+    ({"tool_order_scopes": {"unknown": {}}}, "INVALID_POLICY"),
+    ({"tool_order_scopes": {"issue_refund": {"daily_limit": "1000"}}}, "INVALID_POLICY"),
 ])
 def test_refund_resource_policy(resource_rules, code):
     policy = Policy(rules={
