@@ -87,6 +87,18 @@ Run [the synthetic order read](examples/read_order_status.py) with `python examp
 
 The default server has no order status adapter. Only trusted server code can install the fixture. A read requires an execute-scoped credential and a current policy allow, even on an exact retry. If policy requires human review, execution returns `READ_APPROVAL_UNAVAILABLE` without opening an approval. A supplied approval ID cannot authorize a read.
 
+With a configured Python client, use a fresh key for each new lookup and reuse it for retries of that lookup.
+
+```python
+result = client.get_order_status(order_id="ORDER-1024", idempotency_key="example-order-read")
+if result.execution_status == "SUCCEEDED":
+    print(result.order_status, result.execution_id)
+else:
+    print(result.reason_codes)
+```
+
+`OrderStatusResult` carries `processing` or `shipped` on success. A blocked read has no status value or execution ID. The SDK rejects unsupported versions locally and raises `VerityGridError` for unexpected response fields or inconsistent execution evidence.
+
 ## Python SDK
 
 From the repository root, run `python -m pip install ./sdk/python`. With the backend running, set `VERITYGRID_API_KEY` to the demo credential for `agent-permitted`.
@@ -613,11 +625,12 @@ All tools use the configured agent identity. For refunds, pass the amount as a p
 | MCP tool | Behavior |
 | --- | --- |
 | `simulate_order_status` | Checks access to one `order_id` without looking up the order. Optional `tool_version` defaults to `"1"`. |
+| `get_order_status` | Reads a synthetic order using `order_id`, `idempotency_key` and optional `tool_version` (defaults to `"1"`). Every retry rechecks access. |
 | `simulate_refund` | Checks active policy without recording a decision. Accepts `order_id`, `amount` and optional `tool_version` (defaults to `"1"`). |
 | `verify_refund` | Records an advisory policy decision without opening an approval. |
 | `execute_refund` | Submits through the backend's policy, approval and idempotency checks. |
 
-For an exact execution retry, reuse the order, amount and idempotency key. When execution requests approval, have an operator review the request, then retry with the approved ID.
+For an exact refund retry, reuse the order, amount and idempotency key. When a refund requests approval, have an operator review the request, then retry with the approved ID.
 
 ## Model tool adapters
 

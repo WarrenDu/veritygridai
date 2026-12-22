@@ -1,4 +1,4 @@
-"""Local MCP transport for VerityGrid policy checks and protected synthetic refunds."""
+"""Local MCP transport for policy checks, synthetic order reads and refunds."""
 
 import os
 from typing import Annotated, Any, Literal
@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from . import SimulationResult, VerityGrid
+from . import OrderStatusResult, SimulationResult, VerityGrid
 
 OrderID = Annotated[str, Field(pattern=r"^ORDER-[0-9]{1,12}$")]
 
@@ -18,6 +18,18 @@ def create_server(client: VerityGrid) -> FastMCP:
     def simulate_order_status(order_id: OrderID, tool_version: Literal["1"] = "1") -> SimulationResult:
         """Check order status access policy only. This never looks up an order or returns its status."""
         return client.simulate(tool="get_order_status", parameters={"order_id": order_id}, tool_version=tool_version)
+
+    @server.tool()
+    def get_order_status(
+        order_id: OrderID,
+        idempotency_key: Annotated[str, Field(min_length=1, max_length=200, pattern=r"\S")],
+        tool_version: Literal["1"] = "1",
+    ) -> OrderStatusResult:
+        """Read a synthetic order through the gateway. Reuse the same key and order for a retry.
+
+        Every attempt checks current access. Only SUCCEEDED confirms an order status.
+        """
+        return client.get_order_status(order_id=order_id, idempotency_key=idempotency_key, tool_version=tool_version)
 
     @server.tool()
     def simulate_refund(

@@ -420,3 +420,9 @@ The [read boundary review](THREAT_MODEL.md#synthetic-order-read-boundary) covers
 The read runs entirely inside one transaction. Current authorization precedes any access to prior results. The version-bound request key identifies a single execution. Exact retries recheck the current status and append an `order_status_retried` event linked to the original execution. No refund reservation or spending is created. Read approval workflows remain out of scope.
 
 Run `python -m pytest -q tests/test_refund_gateway.py -k order_status` from `backend` on SQLite or a dedicated PostgreSQL test database. The tests cover disabled adapters, tenant isolation, stale access, concurrent retries, response filtering and audit rollback.
+
+### Phase 13.6 follow-up — Python and MCP order reads
+
+After PR #80, Python and MCP expose `get_order_status` through the existing execution endpoint. The client accepts only v1. The gateway resolves the registration and binds execution to v1. The execution response omits the contract version, so the client validates the v1 result shape and allowed status values. Every retry calls the gateway again. A block returns reason codes without order data.
+
+Run `python -m pytest -q sdk/python/tests` with the backend and MCP extra installed. The local example checks a real fixture read, retry and denial. MCP tests check discovery, configured identity and a block after a successful read.

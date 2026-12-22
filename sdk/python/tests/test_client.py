@@ -17,6 +17,34 @@ def client(handler):
     )
 
 
+@pytest.mark.parametrize("invalid", [
+    {"order_id": "ORDER-１２"}, {"order_id": "ORDER-1234567890123"}, {"tool_version": "2"},
+    {"idempotency_key": " "}, {"idempotency_key": "x" * 201},
+])
+def test_invalid_order_read_fails_before_dispatch(invalid):
+    args = {"order_id": "ORDER-1024", "idempotency_key": "read"}
+    with client(lambda request: pytest.fail("Unexpected request")) as gateway, pytest.raises(ValueError):
+        gateway.get_order_status(**{**args, **invalid})
+
+
+@pytest.mark.parametrize("changes", [
+    {"execution_id": "invalid"}, {"execution_status": "FAILED"},
+    {"execution": {"status": "SUCCEEDED", "order_status": "unknown"}},
+    {"execution": {"status": "SUCCEEDED", "order_status": "shipped", "customer": "private"}},
+    {"execution": {"status": "FAILED", "order_status": "processing"}},
+    {"decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["UNAUTHORIZED_RESOURCE"]},
+    {"decision": "REQUIRE_APPROVAL", "approval_id": "private"},
+])
+def test_unexpected_order_evidence_is_rejected(changes):
+    response = {
+        "decision": "ALLOW", "execution_status": "SUCCEEDED", "execution_id": str(uuid4()),
+        "execution": {"status": "SUCCEEDED", "order_status": "shipped"}, **changes,
+    }
+    with client(lambda request: httpx.Response(200, json=response)) as gateway:
+        with pytest.raises(VerityGridError, match="^Invalid order status response$"):
+            gateway.get_order_status(order_id="ORDER-1024", idempotency_key="read")
+
+
 SIMULATION = {
     "mode": "SIMULATION", "decision": "ALLOW", "reason_codes": ["POLICY_ALLOW"],
     "explanation": "Permitted", "policy_version": "v2", "tool_version": "1", "side_effect": "financial",

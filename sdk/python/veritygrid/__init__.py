@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, fields
 from typing import Any, Literal
 from urllib.parse import quote
@@ -24,6 +25,43 @@ class Result:
     execution_status: str | None
     approval_id: str | None
     data: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class OrderStatusResult:
+    """A synthetic order read. Only a successful lookup includes an order status."""
+
+    decision: Literal["ALLOW", "BLOCK"]
+    execution_status: Literal["SUCCEEDED", "BLOCKED"]
+    reason_codes: list[str]
+    execution_id: str | None = None
+    order_status: Literal["processing", "shipped"] | None = None
+
+    @classmethod
+    def from_response(cls, data: dict[str, Any]) -> "OrderStatusResult":
+        reasons = data.get("reason_codes")
+        if (
+            data.keys() == {"decision", "execution_status", "reason_codes"}
+            and data["decision"] == "BLOCK" and data["execution_status"] == "BLOCKED"
+            and isinstance(reasons, list) and reasons
+            and all(isinstance(code, str) and code.strip() for code in reasons)
+        ):
+            return cls("BLOCK", "BLOCKED", reasons)
+
+        execution = data.get("execution")
+        if (
+            data.keys() != {"decision", "execution_status", "execution_id", "execution"}
+            or data["decision"] != "ALLOW" or data["execution_status"] != "SUCCEEDED"
+            or not isinstance(data["execution_id"], str)
+            or not isinstance(execution, dict) or execution.keys() != {"status", "order_status"}
+            or execution["status"] != "SUCCEEDED" or execution["order_status"] not in ("processing", "shipped")
+        ):
+            raise VerityGridError("Invalid order status response")
+        try:
+            execution_id = UUID(data["execution_id"])
+        except ValueError:
+            raise VerityGridError("Invalid order status response") from None
+        return cls("ALLOW", "SUCCEEDED", [], str(execution_id), execution["order_status"])
 
 
 @dataclass(frozen=True)
@@ -171,6 +209,21 @@ class VerityGrid:
         if not isinstance(data, list) or any(not isinstance(record, dict) for record in data):
             raise VerityGridError("Invalid gateway response")
         return data
+
+    def get_order_status(
+        self, *, order_id: str, idempotency_key: str, tool_version: Literal["1"] = "1",
+    ) -> OrderStatusResult:
+        """Read a synthetic order through the gateway, rechecking access on every call."""
+        if tool_version != "1":
+            raise ValueError("Unsupported order status version")
+        if not isinstance(order_id, str) or not re.fullmatch(r"ORDER-[0-9]{1,12}", order_id):
+            raise ValueError("Invalid order_id")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
+            raise ValueError("Invalid idempotency_key")
+        result = self.execute(
+            tool="get_order_status", parameters={"order_id": order_id}, idempotency_key=idempotency_key,
+        )
+        return OrderStatusResult.from_response(result.data)
 
     def execute(
         self,
