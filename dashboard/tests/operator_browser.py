@@ -161,14 +161,27 @@ def exercise(browser, width):
             if title == "Agents & policies":
                 page.get_by_role("button", name="Permitted Refund Agent").click()
                 editor = page.locator(".policy-editor")
-                mode = editor.get_by_role("combobox", name="Action")
+                mode = editor.get_by_role("combobox", name="Action", exact=True)
                 expect(mode).to_have_value("issue_refund")
                 mode.select_option("get_order_status")
                 expect(editor.get_by_label("Refund amount")).to_be_hidden()
                 draft = {"allow_tools": ["get_order_status", "issue_refund"], "deny_tools": [],
                          "daily_limit": "200", "approval_threshold": "100",
                          "tool_order_scopes": {"issue_refund": {"allow_orders": ["ORDER-2000"]}}}
-                editor.get_by_label("Policy rules (JSON)").fill(json.dumps(draft))
+                editor.get_by_text("Advanced JSON editor").click()
+                source = editor.get_by_label("Policy rules (JSON)")
+                source.fill("{")
+                expect(editor.get_by_label("Order lookup access")).to_have_count(0)
+                source.fill(json.dumps({**draft, "allow_tools": ["get_order_status"]}))
+                expect(editor.get_by_label("Refund access")).to_have_value("unset")
+                editor.get_by_label("Refund access").select_option("allow")
+                editor.get_by_label("Monthly limit").fill("850.50")
+                editor.get_by_label("Read-only actions").select_option("REQUIRE_APPROVAL")
+                draft.update(monthly_limit="850.50", effect_rules={"read_only": "REQUIRE_APPROVAL"})
+                assert json.loads(source.input_value()) == draft
+                editor.get_by_label("Read-only actions").select_option(value="")
+                del draft["effect_rules"]
+                editor.get_by_text("Advanced JSON editor").click()
                 seen = []
 
                 def preview(route):
@@ -196,7 +209,7 @@ def exercise(browser, width):
                 expect(results).to_contain_text("POLICY_ALLOW")
                 assert sorted(seen[1:]) == ["get_order_status", "issue_refund"]
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-                editor.get_by_label("Order ID").fill("ORDER-2000")
+                editor.get_by_label("Daily limit").fill("75.00")
                 expect(results).to_have_count(0)
             if title == "Tools":
                 card = page.get_by_role("region", name="issue_refund")

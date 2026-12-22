@@ -109,8 +109,13 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .policy-versions { list-style: none; padding: 0; margin: 0 0 .75rem; }
 .policy-versions li { display: flex; justify-content: space-between; gap: .5rem; align-items: center; padding-block: .4rem; border-bottom: 1px solid var(--line); }
 .policy-code { font-family: ui-monospace, Consolas, monospace; font-size: .9rem; }
-.policy-preview select { display: block; margin: .45rem 0 .8rem; width: 100%; padding: .6rem; font: inherit; color: var(--ink); background: white; border: 1px solid #bfcbd8; border-radius: 7px; }
-.policy-preview .form-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+.policy-json summary { cursor: pointer; color: var(--brand); font-weight: 600; }
+.policy-json label { margin-top: .8rem; }
+.policy-builder p { font-size: .9rem; margin-block: .4rem; }
+.policy-editor select { display: block; margin: .45rem 0 .8rem; width: 100%; padding: .6rem; font: inherit; color: var(--ink); background: white; border: 1px solid #bfcbd8; border-radius: 7px; }
+.policy-editor .form-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+.policy-builder .form-columns { align-items: end; }
+.policy-builder select { margin-bottom: 0; }
 .policy-preview [hidden] { display: none; }
 .policy-preview p { font-size: .9rem; margin-top: .55rem; }
 .preview-results > div { border-top: 1px solid var(--line); margin-top: .9rem; padding-top: .9rem; overflow-wrap: anywhere; }

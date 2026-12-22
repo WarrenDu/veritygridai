@@ -1,0 +1,64 @@
+import { builderRules, permission, setPermission, setRestriction } from "./policy-rules.mjs";
+
+const tools = [
+  { name: "get_order_status", label: "Order lookup", effect: "read_only", category: "Read-only actions" },
+  { name: "issue_refund", label: "Refund", effect: "financial", category: "Financial actions" },
+];
+
+export default function PolicyBuilder({ text, agentId, disabled, onChange }) {
+  const rules = builderRules(text);
+  if (!rules) return <p className="muted">Check the tool lists, restrictions and limits in the JSON editor to use the builder.</p>;
+
+  function update(next) {
+    onChange(JSON.stringify(next, null, 2));
+  }
+
+  return <>
+    <fieldset className="policy-builder" disabled={disabled}>
+      <legend>Tool permissions</legend>
+      {tools.map(({ name, label, effect, category }) => <div key={name}>
+        <div className="form-columns">
+          <label>{label} access
+            <select value={permission(rules, name)}
+              onChange={event => update(setPermission(rules, name, event.target.value))}>
+              <option value="unset">No grant</option>
+              <option value="allow">Allow</option>
+              <option value="deny">Explicit deny</option>
+            </select>
+          </label>
+          <label>{category}
+            <select value={rules.effect_rules?.[effect] ?? ""}
+              onChange={event => update(setRestriction(rules, effect, event.target.value))}>
+              <option value="">Standard checks</option>
+              <option value="REQUIRE_APPROVAL">Require review</option>
+              <option value="BLOCK">Block</option>
+            </select>
+          </label>
+        </div>
+        {rules.agent_denies?.[agentId]?.includes?.(name) ?
+          <p className="muted">An agent-specific rule denies this tool, even if allowed above.</p> :
+          rules.agent_allows?.[agentId]?.includes?.(name) &&
+          <p className="muted">An agent-specific rule grants this tool. Explicit deny overrides that grant.</p>}
+      </div>)}
+      <p className="muted">Restrictions apply to every action in the category. Allow still requires registration and all policy checks.</p>
+      {(rules.allow_orders != null || rules.deny_orders?.length > 0 || rules.tool_order_scopes) &&
+        <p className="muted">Order restrictions are set in the JSON editor. Preview each order to check access.</p>}
+    </fieldset>
+    <fieldset className="policy-builder" disabled={disabled}>
+      <legend>Refund limits (USD)</legend>
+      <div className="form-columns">
+        {[
+          ["daily_limit", "Daily limit"],
+          ["monthly_limit", "Monthly limit"],
+          ["approval_threshold", "Review above"],
+        ].map(([field, label]) => <label key={field}>{label}
+          <input inputMode="decimal" value={rules[field] ?? ""} required={field !== "monthly_limit"}
+            placeholder={field === "monthly_limit" ? "No limit" : "Required"}
+            onChange={event => update({ ...rules, [field]: field === "monthly_limit" && !event.target.value
+              ? null : event.target.value })} />
+        </label>)}
+      </div>
+      <p className="muted">Leave the monthly limit blank to remove it. Refunds above the review threshold need human approval.</p>
+    </fieldset>
+  </>;
+}

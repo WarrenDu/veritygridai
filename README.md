@@ -192,6 +192,15 @@ To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting
 
 Open **Agents & policies** and connect with an organization admin token to register agents, rotate credentials, or disable agents. Select an agent to inspect its policy versions, preview draft rules, or publish a new version. The credential returned after rotation is shown until you hide it, switch agents, or leave the page.
 
+Use the visual builder to edit the selected agent's draft.
+
+1. Under **Tool permissions**, set order lookup and refund access independently. **No grant** removes the tool from both general lists, so an agent-specific grant can still allow it. **Explicit deny** overrides any grant.
+2. Choose **Standard checks**, **Require review** or **Block** for each action category. These restrictions apply across the entire category and never grant access. Standard checks still enforce refund limits and the approval threshold.
+3. Set **Refund limits (USD)**. Daily and monthly limits must be positive. Leave the monthly limit blank to remove it. Set **Review above** to zero to require review for every permitted refund.
+4. Preview the draft, enter a new version name and select **Publish policy** to activate it.
+
+The **Advanced JSON editor** shares the same draft. Use it for order restrictions, agent-specific grants and denials, or other tools. Editing a visual field preserves those rules. If incomplete JSON prevents the builder from displaying the controls, correct the draft in the JSON editor.
+
 Under **Preview draft policy**, choose **Refund**, **Order lookup** or **Compare both**. Enter an order ID and, for refunds, a decimal amount. Select **Preview policy** to see each decision, explanation and reason code. For example, the [tool-specific order rules](#allow-status-checks-on-more-orders-than-refunds) allow a lookup for `ORDER-2000` while blocking a refund for that order.
 
 Comparison sends two preview requests with the same draft. Each checks current tool registration independently. An unavailable registration returns `UNREGISTERED_TOOL`. Preview does not publish rules, retrieve order data, request approval or execute a tool. Execution rechecks access and spending.
