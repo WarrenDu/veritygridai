@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { builderRules, permission, setPermission, setRestriction } from "../app/agents/policy-rules.mjs";
+import { builderRules, permission, setOrderList, setPermission, setRestriction } from "../app/agents/policy-rules.mjs";
 
 const rules = {
   allow_tools: ["issue_refund", "other"], deny_tools: ["issue_refund"],
@@ -9,6 +9,32 @@ const rules = {
   tool_order_scopes: { issue_refund: { allow_orders: ["ORDER-1"] } },
   daily_limit: "200.00", monthly_limit: null, approval_threshold: "0.00",
 };
+
+test("removing the last allowed order keeps the restriction until explicitly cleared", () => {
+  const empty = setOrderList(rules, "issue_refund", "allow_orders", []);
+  assert.deepEqual(empty.tool_order_scopes.issue_refund.allow_orders, []);
+  const cleared = setOrderList(empty, "issue_refund", "allow_orders", null);
+  assert.equal("tool_order_scopes" in cleared, false);
+  assert.deepEqual(cleared.allow_orders, []);
+  assert.deepEqual(cleared.deny_orders, ["ORDER-2"]);
+  assert.deepEqual(rules.tool_order_scopes.issue_refund.allow_orders, ["ORDER-1"]);
+});
+
+test("order restrictions change only the selected list and preserve exceptions", () => {
+  const shared = setOrderList(rules, null, "allow_orders", null);
+  const denied = setOrderList(shared, "get_order_status", "deny_orders", ["ORDER-3"]);
+  const both = setOrderList(denied, "get_order_status", "allow_orders", ["ORDER-1"]);
+  const reset = setOrderList(both, "get_order_status", "allow_orders", null);
+  assert.deepEqual(reset, denied);
+  assert.deepEqual(setOrderList(reset, "get_order_status", "deny_orders", []), { ...rules, allow_orders: null });
+});
+
+test("malformed order lists are left for the JSON editor", () => {
+  for (const invalid of [{ deny_orders: null }, { allow_orders: "ORDER-1" }, { tool_order_scopes: [] },
+    { tool_order_scopes: { issue_refund: { allow_orders: [42] } } }]) {
+    assert.equal(builderRules(JSON.stringify({ ...rules, ...invalid })), null);
+  }
+});
 
 test("explicit denial wins over a duplicated grant until the permission is changed", () => {
   assert.equal(permission(rules, "issue_refund"), "deny");

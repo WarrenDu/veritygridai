@@ -474,3 +474,9 @@ Run `npm test` in `dashboard` for request and response handling. The operator br
 After PR #88, the visual controls and advanced JSON editor share a single policy draft. Administrators can change order lookup and refund permissions, read-only and financial restrictions, refund limits and the approval threshold. Agent-specific exceptions and order scopes remain in the JSON editor. The gateway validates the same draft for preview and publication.
 
 Run `npm test` in `dashboard` for permission precedence and preservation of unrelated fields. The operator browser checks exercise both editing modes, stale preview removal and narrow screens.
+
+### Phase 13.2 follow-up — Visual order access controls
+
+After PR #89, administrators can edit the shared order lists and narrow them separately for order lookups and refunds. Removing the last allowed ID preserves an empty list and blocks all orders at that scope. Removing the allow restriction explicitly retains any denials. Preview and publication use the existing policy schema and gateway evaluator.
+
+Run `npm test` in `dashboard` to check list editing and preservation of other policy fields. The operator browser checks exercise both editors, request payloads, empty lists and preview invalidation.

@@ -1,4 +1,5 @@
 import { builderRules, permission, setPermission, setRestriction } from "./policy-rules.mjs";
+import OrderScope from "./order-scope";
 
 const tools = [
   { name: "get_order_status", label: "Order lookup", effect: "read_only", category: "Read-only actions" },
@@ -7,7 +8,7 @@ const tools = [
 
 export default function PolicyBuilder({ text, agentId, disabled, onChange }) {
   const rules = builderRules(text);
-  if (!rules) return <p className="muted">Check the tool lists, restrictions and limits in the JSON editor to use the builder.</p>;
+  if (!rules) return <p className="muted">Check the tool lists, order rules, restrictions and limits in the JSON editor to use the builder.</p>;
 
   function update(next) {
     onChange(JSON.stringify(next, null, 2));
@@ -41,8 +42,13 @@ export default function PolicyBuilder({ text, agentId, disabled, onChange }) {
           <p className="muted">An agent-specific rule grants this tool. Explicit deny overrides that grant.</p>}
       </div>)}
       <p className="muted">Restrictions apply to every action in the category. Allow still requires registration and all policy checks.</p>
-      {(rules.allow_orders != null || rules.deny_orders?.length > 0 || rules.tool_order_scopes) &&
-        <p className="muted">Order restrictions are set in the JSON editor. Preview each order to check access.</p>}
+    </fieldset>
+    <fieldset className="policy-builder" disabled={disabled}>
+      <legend>Order access</legend>
+      <p className="muted">Each action can narrow the shared list. Denials always win. Use exact IDs such as ORDER-1024.</p>
+      <OrderScope rules={rules} label="Shared" update={update} />
+      {tools.map(({ name, label }) =>
+        <OrderScope key={name} rules={rules} label={label} tool={name} update={update} />)}
     </fieldset>
     <fieldset className="policy-builder" disabled={disabled}>
       <legend>Refund limits (USD)</legend>

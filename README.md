@@ -196,10 +196,13 @@ Use the visual builder to edit the selected agent's draft.
 
 1. Under **Tool permissions**, set order lookup and refund access independently. **No grant** removes the tool from both general lists, so an agent-specific grant can still allow it. **Explicit deny** overrides any grant.
 2. Choose **Standard checks**, **Require review** or **Block** for each action category. These restrictions apply across the entire category and never grant access. Standard checks still enforce refund limits and the approval threshold.
-3. Set **Refund limits (USD)**. Daily and monthly limits must be positive. Leave the monthly limit blank to remove it. Set **Review above** to zero to require review for every permitted refund.
-4. Preview the draft, enter a new version name and select **Publish policy** to activate it.
+3. Under **Order access**, expand **Shared** to restrict both actions or expand **Order lookup** or **Refund** to narrow one action. Choose **Only listed orders** and add individual IDs such as `ORDER-1024`. Use **Add denied order** to exclude an ID even if it appears on an allow list.
+4. Set **Refund limits (USD)**. Daily and monthly limits must be positive. Leave the monthly limit blank to remove it. Set **Review above** to zero to require review for every permitted refund.
+5. Preview the draft, enter a new version name and select **Publish policy** to activate it.
 
-The **Advanced JSON editor** shares the same draft. Use it for order restrictions, agent-specific grants and denials, or other tools. Editing a visual field preserves those rules. If incomplete JSON prevents the builder from displaying the controls, correct the draft in the JSON editor.
+**Removing the last allowed order blocks every order in that list's scope.** To remove the allow list, choose **All orders** under Shared or **Use shared rules** under an individual action. Existing denials still apply. For example, leave Shared unrestricted and list only `ORDER-1024` under Refund to let a permitted agent look up other orders without refunding them.
+
+The **Advanced JSON editor** shares the same draft. Use it for agent-specific grants and denials or other tools. Editing a visual field preserves unrelated rules. If incomplete JSON prevents the builder from displaying the controls, correct the draft in the JSON editor.
 
 Under **Preview draft policy**, choose **Refund**, **Order lookup** or **Compare both**. Enter an order ID and, for refunds, a decimal amount. Select **Preview policy** to see each decision, explanation and reason code. For example, the [tool-specific order rules](#allow-status-checks-on-more-orders-than-refunds) allow a lookup for `ORDER-2000` while blocking a refund for that order.
 

@@ -181,6 +181,19 @@ def exercise(browser, width):
                 assert json.loads(source.input_value()) == draft
                 editor.get_by_label("Read-only actions").select_option(value="")
                 del draft["effect_rules"]
+                shared = editor.locator(".order-scope").filter(has_text="Shared allow list")
+                shared.locator("summary").click()
+                shared.get_by_label("Shared allow list").select_option("listed")
+                expect(shared).to_contain_text("This empty list blocks every order.")
+                shared.get_by_role("button", name="Add allowed order").click()
+                shared.get_by_role("textbox", name="allowed order 1").fill("ORDER-1024")
+                draft["allow_orders"] = ["ORDER-1024"]
+                lookup_scope = editor.locator(".order-scope").filter(has_text="Order lookup allow list")
+                lookup_scope.locator("summary").click()
+                lookup_scope.get_by_role("button", name="Add denied order").click()
+                lookup_scope.get_by_role("textbox", name="denied order 1").fill("ORDER-2000")
+                draft["tool_order_scopes"]["get_order_status"] = {"deny_orders": ["ORDER-2000"]}
+                assert json.loads(source.input_value()) == draft
                 editor.get_by_text("Advanced JSON editor").click()
                 seen = []
 
@@ -209,8 +222,11 @@ def exercise(browser, width):
                 expect(results).to_contain_text("POLICY_ALLOW")
                 assert sorted(seen[1:]) == ["get_order_status", "issue_refund"]
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-                editor.get_by_label("Daily limit").fill("75.00")
+                shared.get_by_role("button", name="Remove allowed order 1").click()
                 expect(results).to_have_count(0)
+                assert json.loads(source.input_value())["allow_orders"] == []
+                shared.get_by_label("Shared allow list").select_option("all")
+                assert json.loads(source.input_value())["allow_orders"] is None
             if title == "Tools":
                 card = page.get_by_role("region", name="issue_refund")
                 expect(card).to_contain_text("financial")
