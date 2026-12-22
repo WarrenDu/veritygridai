@@ -206,7 +206,9 @@ The **Advanced JSON editor** shares the same draft. Use it for agent-specific gr
 
 Under **Preview draft policy**, choose **Refund**, **Order lookup** or **Compare both**. Enter an order ID and, for refunds, a decimal amount. Select **Preview policy** to see each decision, explanation and reason code. For example, the [tool-specific order rules](#allow-status-checks-on-more-orders-than-refunds) allow a lookup for `ORDER-2000` while blocking a refund for that order.
 
-Comparison sends two preview requests with the same draft. Each checks current tool registration independently. An unavailable registration returns `UNREGISTERED_TOOL`. Preview does not publish rules, retrieve order data, request approval or execute a tool. Execution rechecks access and spending.
+Use **Duplicate** to copy a scenario and change the action, order or amount. Test up to 10 scenarios at once. For example, with a $100 review threshold and a $500 daily limit, try refunds of $100, $100.01 and $501 on a permitted order. With no other restrictions, the first is allowed, the second requires review and the third is blocked. The totals count individual actions, so **Compare both** contributes two results. **Remove** drops a scenario. Editing the draft or scenarios clears previous results.
+
+Each action checks current tool registration independently against the same draft. An unavailable registration returns `UNREGISTERED_TOOL`. Scenarios do not accumulate spending across the run. Preview does not publish rules, retrieve order data, request approval or execute a tool. Execution rechecks access and spending. If a preview request fails, the dashboard identifies the scenario and withholds partial totals.
 
 The selected agent's **Refund budgets** panel shows successful refund spending, the active daily and monthly policy limits, and how much remains until each UTC reset. It includes successful refunds recorded earlier in the same period, including before a policy change. Use **Refresh budget** to read the latest figures. Organization admins can also read the same summary through `GET /api/v1/agents/{agent_id}/budget?organization_id=demo-org`.
 

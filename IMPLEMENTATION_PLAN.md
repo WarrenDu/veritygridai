@@ -480,3 +480,9 @@ Run `npm test` in `dashboard` for permission precedence and preservation of unre
 After PR #89, administrators can edit the shared order lists and narrow them separately for order lookups and refunds. Removing the last allowed ID preserves an empty list and blocks all orders at that scope. Removing the allow restriction explicitly retains any denials. Preview and publication use the existing policy schema and gateway evaluator.
 
 Run `npm test` in `dashboard` to check list editing and preservation of other policy fields. The operator browser checks exercise both editors, request payloads, empty lists and preview invalidation.
+
+### Phase 13.2 follow-up — Multiple draft policy scenarios
+
+After PR #90, the dashboard supports up to 10 scenarios per preview. Each scenario can test a lookup, a refund or both. The dashboard evaluates one scenario at a time against the same draft through the existing preview route, with up to two requests in flight. Results stay in input order. A failed request stops the run without presenting an incomplete summary. Scenarios stay in the editor and are excluded from published policies.
+
+Run `npm test` in `dashboard` for mixed outcomes, request limits and failure handling. The operator browser checks cover duplication, removal, editing and responsive layouts.

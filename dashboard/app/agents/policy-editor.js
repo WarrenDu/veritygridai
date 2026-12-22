@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { gatewayRequest } from "../gateway.mjs";
-import { previewActions, previewSummary } from "./preview.mjs";
+import { previewScenarios } from "./preview.mjs";
+import ScenarioPreview from "./scenario-preview";
 import PolicyBuilder from "./policy-builder";
 
 const pageSize = 20;
@@ -15,7 +16,8 @@ export default function PolicyEditor({ session, agent, agentBusy, onPublished })
   const [rules, setRules] = useState(starterRules);
   const [version, setVersion] = useState("");
   const [preview, setPreview] = useState(null);
-  const [mode, setMode] = useState("issue_refund");
+  const [scenarios, setScenarios] = useState([{ id: 1, mode: "issue_refund", orderId: "ORDER-1024", amount: "150.00" }]);
+  const nextId = useRef(2);
   const [hasMore, setHasMore] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -53,7 +55,6 @@ export default function PolicyEditor({ session, agent, agentBusy, onPublished })
 
   function submit(event) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
     const action = event.nativeEvent.submitter?.value;
     if (action !== "preview" && action !== "publish") return;
     setPreview(null);
@@ -66,14 +67,8 @@ export default function PolicyEditor({ session, agent, agentBusy, onPublished })
         throw new Error("Enter valid JSON for the policy rules.");
       }
       if (action === "preview") {
-        const actions = previewActions(mode, form.get("order"), form.get("amount"));
-        const results = await Promise.all(actions.map(async (request) => {
-          const result = await gatewayRequest(session, `${path}/preview`, {
-            method: "POST", body: { rules: parsed, ...request },
-          });
-          return previewSummary(request.tool, result);
-        }));
-        setPreview(results);
+        setPreview(await previewScenarios(scenarios, request =>
+          gatewayRequest(session, `${path}/preview`, { method: "POST", body: { rules: parsed, ...request } })));
       } else {
         const published = await gatewayRequest(session, path, { method: "POST", body: { version, rules: parsed } });
         setPolicies([published, ...policies.map((policy) => ({ ...policy, active: false }))]);
@@ -121,32 +116,12 @@ export default function PolicyEditor({ session, agent, agentBusy, onPublished })
         <label>Policy rules (JSON)<textarea className="policy-code" rows={10} value={rules}
           disabled={busy || agentBusy} onChange={(event) => setRules(event.target.value)} /></label>
       </details>
-      <fieldset className="policy-preview" disabled={busy || agentBusy}>
-        <legend>Preview draft policy</legend>
-        <label>Action
-          <select value={mode} onChange={(event) => setMode(event.target.value)}>
-            <option value="issue_refund">Refund</option>
-            <option value="get_order_status">Order lookup</option>
-            <option value="both">Compare both</option>
-          </select>
-        </label>
-        <div className="form-columns">
-          <label>Order ID<input name="order" defaultValue="ORDER-1024" /></label>
-          <label hidden={mode === "get_order_status"}>Refund amount<input name="amount" defaultValue="150.00"
-            disabled={mode === "get_order_status"} inputMode="decimal" /></label>
-        </div>
-        <button value="preview" formNoValidate>Preview policy</button>
-        <p className="muted">Checks draft rules without retrieving order data, moving funds or requesting approval.</p>
-        {preview && <div role="status" className="preview-results">
-          {preview.map((result) => <div key={result.action}>
-            <div className="detail-heading"><strong>{result.action}</strong>
-              <span className={`badge ${result.style}`}>{result.label}</span>
-            </div>
-            <p>{result.explanation}</p>
-            <code>{result.reasons}</code>
-          </div>)}
-        </div>}
-      </fieldset>
+      <ScenarioPreview scenarios={scenarios} preview={preview} disabled={busy || agentBusy}
+        onChange={next => { setScenarios(next); setPreview(null); }}
+        onDuplicate={item => {
+          setScenarios([...scenarios, { ...item, id: nextId.current++ }]);
+          setPreview(null);
+        }} />
       <label>New version name<input value={version} required maxLength={50} pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{0,49}"
         disabled={busy || agentBusy || !agent.active} onChange={(event) => setVersion(event.target.value)} /></label>
       <button className="primary" value="publish" disabled={busy || agentBusy || !agent.active}>Publish policy</button>
