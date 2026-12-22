@@ -1,5 +1,5 @@
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, fields
+from typing import Any, Literal
 from urllib.parse import quote
 from uuid import UUID
 
@@ -20,6 +20,40 @@ class Result:
     execution_status: str | None
     approval_id: str | None
     data: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class SimulationResult:
+    """An active policy evaluation with no execution or approval evidence."""
+
+    mode: Literal["SIMULATION"]
+    decision: Literal["ALLOW", "BLOCK", "REQUIRE_APPROVAL"]
+    reason_codes: list[str]
+    explanation: str
+    policy_version: str
+    tool_version: Literal["1"] | None
+    side_effect: Literal["financial"] | None
+
+    @classmethod
+    def from_response(cls, data: Any) -> "SimulationResult":
+        if not isinstance(data, dict) or data.keys() != {field.name for field in fields(cls)}:
+            raise VerityGridError("Invalid simulation response")
+        if (
+            data["mode"] != "SIMULATION"
+            or data["decision"] not in ("ALLOW", "BLOCK", "REQUIRE_APPROVAL")
+            or not isinstance(data["reason_codes"], list)
+            or not data["reason_codes"]
+            or not all(isinstance(code, str) and code.strip() for code in data["reason_codes"])
+            or not isinstance(data["explanation"], str)
+            or not isinstance(data["policy_version"], str)
+            or not data["policy_version"].strip()
+        ):
+            raise VerityGridError("Invalid simulation response")
+        # A pause or missing registration can block before contract resolution.
+        contract = (data["tool_version"], data["side_effect"])
+        if contract != ("1", "financial") and not (data["decision"] == "BLOCK" and contract == (None, None)):
+            raise VerityGridError("Unexpected refund contract in simulation response")
+        return cls(**data)
 
 
 class VerityGrid:
@@ -61,6 +95,19 @@ class VerityGrid:
     def shadow(self, *, tool: str, parameters: dict[str, Any]) -> Result:
         """Record an advisory decision without executing or opening an approval."""
         return self.verify(tool=tool, parameters=parameters)
+
+    def simulate(
+        self, *, tool: Literal["issue_refund"], parameters: dict[str, Any], tool_version: Literal["1"] = "1",
+    ) -> SimulationResult:
+        """Evaluate the active refund policy and check the server-selected contract."""
+        if (tool, tool_version) != ("issue_refund", "1"):
+            raise ValueError("Simulation supports issue_refund version 1")
+        data = self._request(
+            "POST", "/api/v1/simulate",
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            json={**self._identity, "tool_name": tool, "parameters": parameters},
+        )
+        return SimulationResult.from_response(data)
 
     def get_task_contract(self, *, admin_token: str, contract_id: str, version: int) -> dict[str, Any]:
         """Read the schema and checks for a pinned task contract."""

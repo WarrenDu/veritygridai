@@ -4,7 +4,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from veritygrid import VerityGrid, VerityGridError
+from veritygrid import SimulationResult, VerityGrid, VerityGridError
 
 
 def client(handler):
@@ -15,6 +15,53 @@ def client(handler):
         session_id="sdk-test",
         transport=httpx.MockTransport(handler),
     )
+
+
+SIMULATION = {
+    "mode": "SIMULATION", "decision": "ALLOW", "reason_codes": ["POLICY_ALLOW"],
+    "explanation": "Permitted", "policy_version": "v2", "tool_version": "1", "side_effect": "financial",
+}
+
+
+@pytest.mark.parametrize("response", [
+    SIMULATION,
+    {**SIMULATION, "decision": "BLOCK", "reason_codes": ["ORGANIZATION_PAUSED"], "explanation": "Paused",
+     "tool_version": None, "side_effect": None, "policy_version": "none"},
+])
+def test_simulation_is_distinct_from_execution_and_advisory_records(response):
+    def gateway(request):
+        assert request.url.path == "/api/v1/simulate"
+        assert request.headers["Authorization"] == "Bearer demo-approval-key-123456"
+        assert json.loads(request.content) == {
+            "organization_id": "demo-org", "agent_id": "agent-approval", "session_id": "sdk-test",
+            "tool_name": "issue_refund", "parameters": {"order_id": "ORDER-1024", "amount": "10.00"},
+        }
+        return httpx.Response(200, json=response)
+
+    with client(gateway) as sdk:
+        result = sdk.simulate(tool="issue_refund", tool_version="1",
+                              parameters={"order_id": "ORDER-1024", "amount": "10.00"})
+        assert result == SimulationResult(**response)
+        assert not hasattr(result, "execution_status") and not hasattr(result, "approval_id")
+
+
+@pytest.mark.parametrize("changes", [
+    {"mode": "POLICY_PREVIEW"}, {"execution_id": "unexpected"}, {"approval_id": "unexpected"},
+    {"tool_version": "2"}, {"tool_version": 1}, {"side_effect": "read_only"},
+    {"tool_version": None, "side_effect": None}, {"reason_codes": []}, {"reason_codes": [None]},
+    {"decision": "UNKNOWN"}, {"policy_version": None},
+])
+def test_simulation_rejects_incompatible_responses(changes):
+    with client(lambda _: httpx.Response(200, json={**SIMULATION, **changes})) as sdk:
+        with pytest.raises(VerityGridError):
+            sdk.simulate(tool="issue_refund", parameters={})
+
+
+def test_simulation_rejects_unsupported_contracts_before_transport():
+    with client(lambda _: pytest.fail("Unexpected request")) as sdk:
+        for tool, version in [("other", "1"), ("issue_refund", "2"), ("issue_refund", 1)]:
+            with pytest.raises(ValueError):
+                sdk.simulate(tool=tool, tool_version=version, parameters={})
 
 
 def test_approval_retry_preserves_action_and_idempotency_key():

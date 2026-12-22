@@ -1,15 +1,30 @@
 """Local MCP transport for VerityGrid's protected synthetic refund tools."""
 
 import os
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 
-from . import VerityGrid
+from . import SimulationResult, VerityGrid
 
 
 def create_server(client: VerityGrid) -> FastMCP:
     server = FastMCP("VerityGrid")
+
+    @server.tool()
+    def simulate_refund(
+        order_id: Annotated[str, Field(pattern=r"^ORDER-[0-9]{1,12}$")],
+        amount: Annotated[str, Field(pattern=r"^[0-9]{1,9}(\.[0-9]{1,2})?$")],
+        tool_version: Literal["1"] = "1",
+    ) -> SimulationResult:
+        """Dry-run refund v1 policy without recording a decision, requesting approval or executing.
+
+        Supply a positive decimal string. ALLOW only indicates policy eligibility.
+        """
+        return client.simulate(
+            tool="issue_refund", parameters={"order_id": order_id, "amount": amount}, tool_version=tool_version,
+        )
 
     @server.tool()
     def verify_refund(order_id: str, amount: str) -> dict[str, Any]:
