@@ -406,3 +406,11 @@ Run `python -m pytest -q tests/test_refund_gateway.py tests/test_tool_registry.p
 | Interruption after a synthetic provider commits | The approval remains consumed and the reservation survives. After disabling the tool and restarting the gateway lifespan, two overlapping lookups settle one execution without a second submission. New work remains blocked. |
 
 The recovery case injects an exception between the synthetic provider commit and local settlement, then reopens the adapter against its persisted ledger. It does not exercise a host failure or a live payment provider.
+
+### Phase 13 follow-up — Order status policy checks
+
+After PR #78, the first extension beyond refunds is `get_order_status` v1. An active tenant registration and an explicit tool grant are required. The strict schema accepts only `order_id`. Existing order scope and explicit denials apply. The policy keeps its required refund spending fields, but the read evaluator uses no amount or spending thresholds. The SDK checks for the `read_only` side effect on resolved order status simulations.
+
+The contract has a policy-only binding. Preview, simulation and verification can report approval requirements. Execution records a block before approval creation or dispatch, even with an approval ID. No order lookup occurs. The isolated example provisions the registration and reader policy in its own database. No tenant receives an automatic grant or schema change.
+
+Before enabling execution, review tenant ownership of order data, response field permissions, reauthorization on retries, approval binding and audit redaction. Keep refund budgeting and recovery independent of any future read adapter.

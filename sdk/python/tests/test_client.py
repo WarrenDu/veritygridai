@@ -57,6 +57,12 @@ def test_simulation_rejects_incompatible_responses(changes):
             sdk.simulate(tool="issue_refund", parameters={})
 
 
+def test_order_status_simulation_rejects_a_financial_response():
+    with client(lambda _: httpx.Response(200, json=SIMULATION)) as sdk:
+        with pytest.raises(VerityGridError, match="contract"):
+            sdk.simulate(tool="get_order_status", parameters={"order_id": "ORDER-1024"})
+
+
 def test_simulation_rejects_unsupported_contracts_before_transport():
     with client(lambda _: pytest.fail("Unexpected request")) as sdk:
         for tool, version in [("other", "1"), ("issue_refund", "2"), ("issue_refund", 1)]:

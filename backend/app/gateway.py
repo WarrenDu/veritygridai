@@ -148,11 +148,17 @@ class Gateway:
 
     def _verify(
         self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict,
-        *, create_approval: bool = False,
+        *, create_approval: bool = False, for_execution: bool = False,
     ) -> tuple[dict, str | None, ToolContract | None]:
         started = time.perf_counter()
         result = self._evaluate(organization_id, agent_id, session_id, tool_name, parameters)
         tool = result.contract
+        # An advisory result cannot open a review or dispatch a policy-only contract.
+        if (for_execution or create_approval) and result.decision != "BLOCK" and tool is not REFUND_V1:
+            result = PolicyEvaluation(
+                "BLOCK", ["UNSUPPORTED_TOOL"], "This contract supports policy evaluation only.",
+                result.policy_version, tool,
+            )
         decision = self._record_decision(
             started, organization_id, agent_id, session_id, tool_name, parameters,
             result.decision, result.reason_codes, result.explanation, result.policy_version, contract=tool,
@@ -368,7 +374,8 @@ class Gateway:
         organization_id = intent.organization_id
         agent_id = intent.agent_id
         decision, expected_approval, contract = self._verify(
-            organization_id, agent_id, session_id, tool_name, parameters, create_approval=approval_id is None
+            organization_id, agent_id, session_id, tool_name, parameters,
+            create_approval=approval_id is None, for_execution=True,
         )
         if approval_id is not None and decision["decision"] == "ALLOW":
             append_audit(self.db, organization_id, {

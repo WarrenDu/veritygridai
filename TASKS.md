@@ -172,6 +172,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 - [x] 13.1 Resolve tenant registrations against server-owned versioned contracts, validate strict refund inputs and block unsupported tools across preview, verification and execution.
 - [ ] 13.2 Generalized deterministic policy enforcement
   - [x] Apply registry side-effect restrictions across policy preview, verification and execution. Preserve explicit denials, tool-specific checks and completed retries.
+  - [x] Evaluate order status v1 as a second, read-only contract with separate grants and shared order scope. Keep execution disabled pending boundary review.
 - [ ] 13.3 Trusted execution adapters
   - [x] Bind refund writes to a server-owned contract, require explicit idempotency and replay capabilities, and recheck the reservation after downstream calls.
 - [ ] 13.4 Approval and audit integration
@@ -179,6 +180,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 - [x] 13.5 Simulate the active policy through `POST /api/v1/simulate`, check parity with verification and keep simulation separate from execution evidence.
 - [ ] 13.6 SDK and MCP expansion
   - [x] Expose refund v1 simulation in Python and MCP with contract validation, separate simulation results and server-configured MCP credentials.
+  - [x] Add order status simulation to Python and MCP and check the side effect against the requested tool.
 - [x] 13.7 Show tenant tool registrations, permission keys, versions and side effects. Let administrators enable or disable existing registrations with audited, version-checked changes.
 - [x] 13.8 Run local Python examples for contract reads, policy simulation, denied refunds, human review and exact retries against a disposable gateway.
 - [x] 13.9 Validate refund tenant isolation, input denial, policy changes, concurrent approval use and recovery after provider commit on SQLite and PostgreSQL. See the [validation scenarios](IMPLEMENTATION_PLAN.md#139-refund-security-concurrency-and-recovery-validation).

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import Policy
-from .tool_registry import REFUND_V1, OrderID, SideEffect, get_contract
+from .tool_registry import ORDER_STATUS_V1, REFUND_V1, OrderID, SideEffect, get_contract
 
 
 class ToolPermissions(BaseModel):
@@ -57,13 +57,29 @@ class PolicyEngine:
             return self._result("BLOCK", "EXPLICIT_EFFECT_DENY", "The policy denies this class of action.")
 
         # Every contract needs an explicit evaluator, even when its effect requires review.
-        if contract is not REFUND_V1:
+        if contract is REFUND_V1:
+            result = self._evaluate_refund(rules, parameters)
+        elif contract is ORDER_STATUS_V1:
+            try:
+                inputs = ORDER_STATUS_V1.inputs.model_validate(parameters)
+            except ValidationError:
+                return self._result("BLOCK", "INVALID_PARAMETERS", "Provide only a valid order identifier.")
+            result = self._order_denial(rules, inputs.order_id) or self._result(
+                "ALLOW", "POLICY_ALLOW", "The policy permits this order status request."
+            )
+        else:
             return self._result("BLOCK", "UNSUPPORTED_TOOL", "No policy evaluator supports this tool version.")
-        result = self._evaluate_refund(rules, parameters)
         if result["decision"] == "ALLOW" and restriction == "REQUIRE_APPROVAL":
             return self._result("REQUIRE_APPROVAL", "EFFECT_APPROVAL_REQUIRED",
                                 "The policy requires approval for this class of action.")
         return result
+
+    def _order_denial(self, rules: RefundPolicy, order_id: str) -> dict | None:
+        if order_id in rules.deny_orders:
+            return self._result("BLOCK", "EXPLICIT_RESOURCE_DENY", "The order is explicitly denied.")
+        if rules.allow_orders is not None and order_id not in rules.allow_orders:
+            return self._result("BLOCK", "UNAUTHORIZED_RESOURCE", "The policy does not permit this order.")
+        return None
 
     def _evaluate_refund(self, rules: RefundPolicy, parameters: dict) -> dict:
         amount_error = None
@@ -77,11 +93,9 @@ class PolicyEngine:
             amount_error = ("Refund amount must be positive." if errors[0]["type"] == "value_error"
                             else "Use a decimal string with up to two fractional digits.")
 
-        order_id = parameters["order_id"]
-        if order_id in rules.deny_orders:
-            return self._result("BLOCK", "EXPLICIT_RESOURCE_DENY", "The order is explicitly denied.")
-        if rules.allow_orders is not None and order_id not in rules.allow_orders:
-            return self._result("BLOCK", "UNAUTHORIZED_RESOURCE", "The policy does not permit this order.")
+        denial = self._order_denial(rules, parameters["order_id"])
+        if denial:
+            return denial
         if amount_error:
             return self._result("BLOCK", "INVALID_AMOUNT", amount_error)
         amount = Decimal(inputs.amount)

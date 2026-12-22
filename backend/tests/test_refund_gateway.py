@@ -160,6 +160,58 @@ def test_invalid_refund_inputs_leave_no_intent_or_authority(monkeypatch, invalid
             assert len(decisions) == 2 and all(row.action_parameters == {} for row in decisions)
 
 
+@pytest.mark.parametrize(("overrides", "parameters", "decision", "reason"), [
+    ({}, {"order_id": "ORDER-1024"}, "ALLOW", "POLICY_ALLOW"),
+    ({"allow_tools": ["issue_refund"]}, {"order_id": "ORDER-1024"}, "BLOCK", "UNAUTHORIZED_TOOL"),
+    ({"deny_orders": ["ORDER-1024"]}, {"order_id": "ORDER-1024"}, "BLOCK", "EXPLICIT_RESOURCE_DENY"),
+    ({}, {"order_id": "ORDER-2000"}, "BLOCK", "UNAUTHORIZED_RESOURCE"),
+    ({}, {"order_id": "ORDER-1024", "amount": "1"}, "BLOCK", "INVALID_PARAMETERS"),
+    ({}, {"order_id": 1024}, "BLOCK", "INVALID_PARAMETERS"),
+    ({"effect_rules": {"read_only": "BLOCK"}}, {"order_id": "ORDER-1024"}, "BLOCK", "EXPLICIT_EFFECT_DENY"),
+    ({"effect_rules": {"read_only": "REQUIRE_APPROVAL"}}, {"order_id": "ORDER-1024"},
+     "REQUIRE_APPROVAL", "EFFECT_APPROVAL_REQUIRED"),
+])
+def test_order_status_policy_is_advisory_only(monkeypatch, overrides, parameters, decision, reason):
+    from app.models import ApprovalRequest, DownstreamRefund, ExecutionIntent, ExecutionRecord, RegisteredTool
+
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected dispatch"))
+    tool = "get_order_status"
+    rules = {
+        "allow_tools": [tool], "deny_tools": [], "allow_orders": ["ORDER-1024"],
+        "daily_limit": "100", "approval_threshold": "0", "effect_rules": {"financial": "BLOCK"}, **overrides,
+    }
+    tenant = {"organization_id": "demo-org"}
+    path = "/api/v1/agents/agent-permitted/policies"
+    action = refund_payload(tool_name=tool, parameters=parameters)
+    auth = {"Authorization": "Bearer " + action["credential"]}
+    request = {k: v for k, v in action.items() if k not in ("credential", "idempotency_key")}
+    with client() as api:
+        assert api.post(path, params=tenant, headers=ADMIN, json={"version": "read-v1", "rules": rules}).status_code == 201
+        assert api.post("/api/v1/simulate", headers=auth, json=request).json()["reason_codes"] == ["UNREGISTERED_TOOL"]
+        with db.SessionLocal.begin() as session:
+            session.add(RegisteredTool(organization_id="demo-org", name=tool, version="1"))
+        preview = api.post(path + "/preview", params=tenant, headers=ADMIN, json={
+            "tool": tool, "parameters": parameters, "rules": rules,
+        }).json()
+        simulated = api.post("/api/v1/simulate", headers=auth, json=request).json()
+        assert (simulated["tool_version"], simulated["side_effect"]) == ("1", "read_only")
+        verified = api.post("/api/v1/verify", headers=auth, json=request).json()
+        for result in (preview, simulated, verified):
+            assert result["decision"] == decision and result["reason_codes"] == [reason]
+            assert not {"approval_id", "execution_id", "execution", "customer_id"} & result.keys()
+        for payload in (action, {**action, "approval_id": "unrelated"}):
+            blocked = api.post("/api/v1/execute", json=payload).json()
+            assert blocked["execution_status"] == "BLOCKED"
+            assert blocked["reason_codes"] == ([reason] if decision == "BLOCK" else ["UNSUPPORTED_TOOL"])
+        with db.SessionLocal() as session:
+            for model in (ApprovalRequest, DownstreamRefund, ExecutionIntent, ExecutionRecord):
+                assert session.query(model).count() == 0
+        records = api.get("/api/v1/audit/records", params=tenant, headers=ADMIN).json()
+        checks = [row["payload"] for row in records if row["payload"]["event"] == "verification"]
+        assert [row["decision"] for row in checks] == [decision, "BLOCK", "BLOCK"]
+        assert all(row["side_effect"] == "read_only" and row["tool_version"] == "1" for row in checks)
+
+
 def test_changed_contract_version_cannot_consume_existing_approval(monkeypatch):
     from app.models import ApprovalRequest, DownstreamRefund, ExecutionRecord, RegisteredTool
 
