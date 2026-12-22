@@ -123,7 +123,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .order-list strong { display: block; margin-top: .8rem; font-size: .9rem; }
 .order-list > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; margin-top: .5rem; }
 .order-list .row-link { margin-top: .5rem; }
-.policy-preview [hidden] { display: none; }
+.scenario { margin-top: .8rem; border-top: 1px solid var(--line); padding-top: .7rem; }
+.scenario .detail-heading { margin-bottom: .55rem; }
+.scenario .row-link + .row-link { margin-left: .8rem; }
+.preview-results small { color: var(--muted); }
 .policy-preview p { font-size: .9rem; margin-top: .55rem; }
 .preview-results > div { border-top: 1px solid var(--line); margin-top: .9rem; padding-top: .9rem; overflow-wrap: anywhere; }
 .preview-results code { display: block; color: var(--muted); margin-top: .35rem; }

@@ -221,7 +221,30 @@ def exercise(browser, width):
                 expect(results).to_contain_text("UNAUTHORIZED_RESOURCE")
                 expect(results).to_contain_text("POLICY_ALLOW")
                 assert sorted(seen[1:]) == ["get_order_status", "issue_refund"]
+                first = editor.get_by_role("group", name="Scenario 1", exact=True)
+                first.get_by_role("button", name="Duplicate").click()
+                expect(results).to_have_count(0)
+                second = editor.get_by_role("group", name="Scenario 2", exact=True)
+                expect(second.get_by_label("Refund amount")).to_have_value("150.00")
+                second.get_by_label("Action").select_option("get_order_status")
+                second.get_by_label("Order ID").fill("ORDER-2000")
+
+                def multiple(route):
+                    body = route.request.post_data_json
+                    if body["parameters"]["order_id"] == "ORDER-1024":
+                        return preview(route)
+                    assert body == {"tool": "get_order_status", "parameters": {"order_id": "ORDER-2000"}, "rules": draft}
+                    route.fulfill(json={"mode": "POLICY_PREVIEW", "decision": "BLOCK",
+                                        "reason_codes": ["EXPLICIT_RESOURCE_DENY"], "explanation": "Denied"})
+
+                page.route("**/policies/preview?*", multiple, times=3)
+                run_preview.click()
+                expect(results).to_contain_text("1 allowed · 2 blocked · 0 for review")
+                expect(results).to_contain_text("EXPLICIT_RESOURCE_DENY")
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                first.get_by_role("button", name="Remove", exact=True).click()
+                expect(results).to_have_count(0)
+                expect(first.get_by_label("Order ID")).to_have_value("ORDER-2000")
                 shared.get_by_role("button", name="Remove allowed order 1").click()
                 expect(results).to_have_count(0)
                 assert json.loads(source.input_value())["allow_orders"] == []
