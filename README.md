@@ -190,7 +190,11 @@ For an **Order lookup**, check the order ID, agent, session and policy before se
 
 To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting or building the dashboard. Its default is `http://127.0.0.1:8000`.
 
-Open **Agents & policies** and connect with an organization admin token to register agents, rotate credentials, or disable agents. Select an agent to inspect its policy versions, preview a refund against draft rules, or publish a new version. The credential returned after rotation is shown until you hide it, switch agents, or leave the page.
+Open **Agents & policies** and connect with an organization admin token to register agents, rotate credentials, or disable agents. Select an agent to inspect its policy versions, preview draft rules, or publish a new version. The credential returned after rotation is shown until you hide it, switch agents, or leave the page.
+
+Under **Preview draft policy**, choose **Refund**, **Order lookup** or **Compare both**. Enter an order ID and, for refunds, a decimal amount. Select **Preview policy** to see each decision, explanation and reason code. For example, the [tool-specific order rules](#allow-status-checks-on-more-orders-than-refunds) allow a lookup for `ORDER-2000` while blocking a refund for that order.
+
+Comparison sends two preview requests with the same draft. Each checks current tool registration independently. An unavailable registration returns `UNREGISTERED_TOOL`. Preview does not publish rules, retrieve order data, request approval or execute a tool. Execution rechecks access and spending.
 
 The selected agent's **Refund budgets** panel shows successful refund spending, the active daily and monthly policy limits, and how much remains until each UTC reset. It includes successful refunds recorded earlier in the same period, including before a policy change. Use **Refresh budget** to read the latest figures. Organization admins can also read the same summary through `GET /api/v1/agents/{agent_id}/budget?organization_id=demo-org`.
 

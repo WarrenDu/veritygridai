@@ -158,6 +158,46 @@ def exercise(browser, width):
             token.fill(admin)
             submit.click()
             expect(disconnect).to_be_visible()
+            if title == "Agents & policies":
+                page.get_by_role("button", name="Permitted Refund Agent").click()
+                editor = page.locator(".policy-editor")
+                mode = editor.get_by_role("combobox", name="Action")
+                expect(mode).to_have_value("issue_refund")
+                mode.select_option("get_order_status")
+                expect(editor.get_by_label("Refund amount")).to_be_hidden()
+                draft = {"allow_tools": ["get_order_status", "issue_refund"], "deny_tools": [],
+                         "daily_limit": "200", "approval_threshold": "100",
+                         "tool_order_scopes": {"issue_refund": {"allow_orders": ["ORDER-2000"]}}}
+                editor.get_by_label("Policy rules (JSON)").fill(json.dumps(draft))
+                seen = []
+
+                def preview(route):
+                    body = route.request.post_data_json
+                    assert route.request.method == "POST" and body["rules"] == draft
+                    assert route.request.headers["authorization"] == f"Bearer {admin}"
+                    lookup = body["tool"] == "get_order_status"
+                    assert body["parameters"] == ({"order_id": "ORDER-1024"} if lookup else
+                                                  {"order_id": "ORDER-1024", "amount": "150.00"})
+                    seen.append(body["tool"])
+                    route.fulfill(json={"mode": "POLICY_PREVIEW", "decision": "ALLOW" if lookup else "BLOCK",
+                                        "reason_codes": ["POLICY_ALLOW" if lookup else "UNAUTHORIZED_RESOURCE"],
+                                        "explanation": "Allowed" if lookup else "Outside refund scope"})
+
+                page.route("**/policies/preview?*", preview, times=3)
+                run_preview = editor.get_by_role("button", name="Preview policy")
+                results = editor.locator(".preview-results")
+                run_preview.click()
+                expect(results).to_contain_text("POLICY_ALLOW")
+                assert seen == ["get_order_status"]
+                mode.select_option("both")
+                expect(results).to_have_count(0)
+                run_preview.click()
+                expect(results).to_contain_text("UNAUTHORIZED_RESOURCE")
+                expect(results).to_contain_text("POLICY_ALLOW")
+                assert sorted(seen[1:]) == ["get_order_status", "issue_refund"]
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                editor.get_by_label("Order ID").fill("ORDER-2000")
+                expect(results).to_have_count(0)
             if title == "Tools":
                 card = page.get_by_role("region", name="issue_refund")
                 expect(card).to_contain_text("financial")

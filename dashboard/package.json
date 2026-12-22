@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test tests/approvals.test.mjs tests/security.test.mjs tests/connection.test.mjs tests/audit.test.mjs tests/budget.test.mjs tests/controls.test.mjs tests/evaluations.test.mjs tests/overview.test.mjs tests/tools.test.mjs"
+    "test": "node --test tests/approvals.test.mjs tests/preview.test.mjs tests/security.test.mjs tests/connection.test.mjs tests/audit.test.mjs tests/budget.test.mjs tests/controls.test.mjs tests/evaluations.test.mjs tests/overview.test.mjs tests/tools.test.mjs"
   },
   "engines": { "node": ">=20.9.0" },
   "dependencies": {
