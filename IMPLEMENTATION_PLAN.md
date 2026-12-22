@@ -386,3 +386,9 @@ Agent credentials and identity come from the MCP server configuration. Existing 
 The administrator page at `/tools` reads registrations for one organization and resolves the exact name and version against the server registry, including disabled registrations. The permission key is the tool name. Agent and resource permissions remain subject to the active policy. An unsupported registration can be disabled and cannot be enabled.
 
 The gateway checks the registration ID, contract version and organization control version under the write lock. A state change advances the same version used by pause and shared budget edits and commits the audit event atomically. All unused approvals for that organization become stale, even after a tool is enabled again. Existing reservations and recorded results remain available for recovery and exact retries. No migration is needed. Creation of registrations, contract replacement and adapter selection remain outside this page.
+
+### 13.8 Local developer examples
+
+The [local examples](README.md#run-the-local-python-examples) route SDK requests through FastAPI's in-process test client. Each script runs in a separate process with a temporary SQLite database, synthetic orders and disposable operator tokens. The read example uses the existing task contract endpoint and simulates two amounts. The write example exercises policy denial, explicit reviewer input, retries and recorded evidence. The approved path requires identical retry results and a single execution event. The rejected path requires zero executions.
+
+Run `python -m pytest -q sdk/python/tests/test_local_examples.py` to exercise the documented entry points, including invalid reviewer input and isolation from inherited deployment settings.
