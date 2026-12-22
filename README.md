@@ -665,11 +665,27 @@ with VerityGrid(
     print(reply.output)
 ```
 
-Both tools accept only `order_id` and `amount` as strings. The host chooses a stable key for each intended refund and calls `adapter.handle(call, idempotency_key=key)` for `execute_refund`. Keep the original call, key, and session for retries. Provider call IDs only correlate messages.
+By default, the adapter exposes `verify_refund` and `execute_refund`. Both accept only `order_id` and `amount` as strings. The host chooses a stable key for each intended refund and calls `adapter.handle(call, idempotency_key=key)` for `execute_refund`. Keep the original call, key, and session for retries. Provider call IDs only correlate messages.
 
 If execution returns `REQUIRE_APPROVAL`, keep `reply.result.approval_id` in the host. After operator approval, call `adapter.handle(call, idempotency_key=key, approval_id=approved_id)`. Only `reply.result.execution_status == "SUCCEEDED"` confirms a refund. A `PENDING` outcome or transport timeout requires reconciliation with the same key and inputs. The adapter never retries automatically.
 
 Send only `reply.output` back to the model. It includes the decision, reason codes, and execution status when available. The host retains the full SDK result in `reply.result`. Malformed calls raise `ValueError` before dispatch. Gateway failures raise `VerityGridError`.
+
+### Give a model read-only order access
+
+Set `allowed_tools` in the host application to select the complete set of tools the adapter advertises and accepts. For example, with the `reader` client in [the synthetic order example](examples/read_order_status.py), this sample call allows only order lookups.
+
+```python
+adapter = ModelAdapter(reader, "openai", allowed_tools=("get_order_status",))
+call = {
+    "type": "function_call", "call_id": "call_2", "name": "get_order_status",
+    "arguments": '{"order_id":"ORDER-1024"}',
+}
+reply = adapter.handle(call, idempotency_key="model-order-read")
+print(reply.output)
+```
+
+The same selection works with `anthropic` and `ollama`. The model supplies only the order ID. The host chooses a fresh key per lookup and reuses it for retries. Each attempt checks current gateway access. A successful reply shares the order status with the model and keeps the execution ID in `reply.result`. A blocked reply gives reason codes without an order status. Selecting the tool grants no gateway permissions and does not install the synthetic fixture.
 
 ## Signed audit checkpoints
 

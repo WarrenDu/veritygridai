@@ -1,28 +1,32 @@
-"""Translate completed model tool calls to protected synthetic refund requests."""
+"""Translate completed model tool calls to protected synthetic gateway requests."""
 
 import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from . import Result, VerityGrid
+from . import OrderStatusResult, Result, VerityGrid
 
 
 Provider = Literal["openai", "anthropic", "ollama"]
+ToolName = Literal["verify_refund", "execute_refund", "get_order_status"]
 
 _TOOLS = {
     "verify_refund": "Check synthetic refund policy without executing or opening an approval.",
     "execute_refund": "Submit a synthetic refund for enforcement. Only SUCCEEDED confirms a refund.",
+    "get_order_status": "Read a synthetic order status. Only SUCCEEDED confirms the current status.",
 }
 
 
-def _parameters() -> dict[str, Any]:
+def _parameters(name: str) -> dict[str, Any]:
+    properties = {"order_id": {"type": "string", "description": "Order identifier, e.g. ORDER-1024."}}
+    if name == "get_order_status":
+        properties["order_id"]["pattern"] = r"^ORDER-[0-9]{1,12}$"
+    else:
+        properties["amount"] = {"type": "string", "description": "Positive decimal string, e.g. 50.00."}
     return {
         "type": "object",
-        "properties": {
-            "order_id": {"type": "string", "description": "Order identifier, e.g. ORDER-1024."},
-            "amount": {"type": "string", "description": "Positive decimal string, e.g. 50.00."},
-        },
-        "required": ["order_id", "amount"],
+        "properties": properties,
+        "required": list(properties),
         "additionalProperties": False,
     }
 
@@ -42,16 +46,22 @@ def _unique_arguments(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class ToolReply:
-    result: Result
+    result: Result | OrderStatusResult
     output: dict[str, str]
 
 
 class ModelAdapter:
     """Bind a provider's tool format to a host-configured VerityGrid client."""
 
-    def __init__(self, client: VerityGrid, provider: Provider) -> None:
+    def __init__(
+        self, client: VerityGrid, provider: Provider, *,
+        allowed_tools: tuple[ToolName, ...] = ("verify_refund", "execute_refund"),
+    ) -> None:
         if provider not in ("openai", "anthropic", "ollama"):
             raise ValueError("Unsupported model provider")
+        self._allowed_tools = frozenset(allowed_tools)
+        if not self._allowed_tools.issubset(_TOOLS):
+            raise ValueError("Unsupported model tool")
         self._client = client
         self._provider = provider
 
@@ -59,13 +69,16 @@ class ModelAdapter:
         """Return fresh tool definitions for the provider's tools parameter."""
         tools = []
         for name, description in _TOOLS.items():
+            if name not in self._allowed_tools:
+                continue
             tool = {"name": name, "description": description}
+            schema = _parameters(name)
             if self._provider == "openai":
-                tools.append({"type": "function", **tool, "parameters": _parameters(), "strict": True})
+                tools.append({"type": "function", **tool, "parameters": schema, "strict": True})
             elif self._provider == "anthropic":
-                tools.append({**tool, "input_schema": _parameters()})
+                tools.append({**tool, "input_schema": schema})
             else:
-                tools.append({"type": "function", "function": {**tool, "parameters": _parameters()}})
+                tools.append({"type": "function", "function": {**tool, "parameters": schema}})
         return tools
 
     def _parse(self, call: dict[str, Any]) -> tuple[str, dict[str, str], str]:
@@ -93,10 +106,10 @@ class ModelAdapter:
         else:
             raise ValueError("Unexpected tool call type")
 
-        if not isinstance(name, str) or name not in _TOOLS:
-            raise ValueError("Unsupported refund tool")
-        if not isinstance(arguments, dict) or set(arguments) != {"order_id", "amount"}:
-            raise ValueError("Expected exactly order_id and amount")
+        if not isinstance(name, str) or name not in self._allowed_tools:
+            raise ValueError("Unsupported model tool")
+        if not isinstance(arguments, dict) or arguments.keys() != _parameters(name)["properties"].keys():
+            raise ValueError("Unexpected tool arguments")
         parameters = {key: _required_string(value, key) for key, value in arguments.items()}
         return name, parameters, reference
 
@@ -109,19 +122,37 @@ class ModelAdapter:
     ) -> ToolReply:
         """Handle one complete call. The host supplies execution keys and approved IDs."""
         name, parameters, reference = self._parse(call)
-        if name == "verify_refund":
+        result: Result | OrderStatusResult
+        if name == "get_order_status":
+            if approval_id is not None:
+                raise ValueError("Order reads do not accept approvals")
+            result = self._client.get_order_status(
+                order_id=parameters["order_id"],
+                idempotency_key=_required_string(idempotency_key, "idempotency_key"),
+            )
+        elif name == "verify_refund":
             result = self._client.verify(tool="issue_refund", parameters=parameters)
-        else:
+        elif name == "execute_refund":
             result = self._client.execute(
                 tool="issue_refund",
                 parameters=parameters,
                 idempotency_key=_required_string(idempotency_key, "idempotency_key"),
                 approval_id=approval_id,
             )
+        else:
+            raise ValueError("Unsupported model tool")
 
-        # Keep approval references and raw downstream results in the host application.
-        public_fields = ("decision", "reason_codes", "execution_status")
-        content = json.dumps({key: result.data[key] for key in public_fields if key in result.data})
+        # Keep execution IDs, approvals and raw downstream results in the host.
+        if isinstance(result, OrderStatusResult):
+            public: dict[str, Any] = {"decision": result.decision, "execution_status": result.execution_status}
+            if result.order_status is not None:
+                public["order_status"] = result.order_status
+            else:
+                public["reason_codes"] = result.reason_codes
+        else:
+            public_fields = ("decision", "reason_codes", "execution_status")
+            public = {key: result.data[key] for key in public_fields if key in result.data}
+        content = json.dumps(public)
         if self._provider == "openai":
             output = {"type": "function_call_output", "call_id": reference, "output": content}
         elif self._provider == "anthropic":

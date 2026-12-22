@@ -184,6 +184,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Expose refund v1 simulation in Python and MCP with contract validation, separate simulation results and server-configured MCP credentials.
   - [x] Add order status simulation to Python and MCP and check the side effect against the requested tool.
   - [x] Expose typed synthetic order reads in Python and MCP, validate v1 responses and send retries through current gateway authorization.
+  - [x] Let hosts opt into order reads for OpenAI, Anthropic and Ollama, enforce the selected tools at dispatch and keep execution IDs out of model replies.
 - [x] 13.7 Show tenant tool registrations, permission keys, versions and side effects. Let administrators enable or disable existing registrations with audited, version-checked changes.
 - [x] 13.8 Run local Python examples for contract reads, policy simulation, denied refunds, human review and exact retries against a disposable gateway.
 - [x] 13.9 Validate refund tenant isolation, input denial, policy changes, concurrent approval use and recovery after provider commit on SQLite and PostgreSQL. See the [validation scenarios](IMPLEMENTATION_PLAN.md#139-refund-security-concurrency-and-recovery-validation).

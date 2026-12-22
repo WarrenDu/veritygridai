@@ -116,6 +116,79 @@ def test_reject_untrusted_arguments_before_dispatch(provider):
             adapter.handle(tool_call(provider, "execute_refund"))
 
 
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_read_only_adapter_rechecks_each_call_and_limits_model_output(provider):
+    requests = []
+    execution_id = "315b47f6-1305-4451-8c17-784d11f8b461"
+
+    def execute(request):
+        assert request.url.path == "/api/v1/execute"
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, json={
+                "decision": "ALLOW", "execution_status": "SUCCEEDED", "execution_id": execution_id,
+                "execution": {"status": "SUCCEEDED", "order_status": "shipped"},
+            })
+        return httpx.Response(200, json={
+            "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["UNAUTHORIZED_RESOURCE"],
+        })
+
+    with client(execute) as sdk:
+        adapter = ModelAdapter(sdk, provider, allowed_tools=("get_order_status",))
+        definition, = adapter.tools()
+        if provider == "ollama":
+            definition = definition["function"]
+        assert definition["name"] == "get_order_status"
+        schema = definition["input_schema" if provider == "anthropic" else "parameters"]
+        assert schema["additionalProperties"] is False
+        assert schema["required"] == list(schema["properties"]) == ["order_id"]
+        assert schema["properties"]["order_id"]["pattern"] == "^ORDER-[0-9]{1,12}$"
+        call = tool_call(provider, "get_order_status", {"order_id": "ORDER-1024"})
+        reply = adapter.handle(call, idempotency_key="host-key")
+        assert reply.result.execution_id == execution_id
+        content = json.dumps({"decision": "ALLOW", "execution_status": "SUCCEEDED", "order_status": "shipped"})
+        assert reply.output == {
+            "openai": {"type": "function_call_output", "call_id": "call-1", "output": content},
+            "anthropic": {"type": "tool_result", "tool_use_id": "call-1", "content": content},
+            "ollama": {"role": "tool", "tool_name": "get_order_status", "content": content},
+        }[provider]
+        retry = adapter.handle(call, idempotency_key="host-key")
+        assert json.loads(retry.output["output" if provider == "openai" else "content"]) == {
+            "decision": "BLOCK", "execution_status": "BLOCKED", "reason_codes": ["UNAUTHORIZED_RESOURCE"],
+        }
+    assert requests == [{
+        "organization_id": "org", "agent_id": "agent", "session_id": "session",
+        "credential": "fixture-agent-key", "tool_name": "get_order_status",
+        "parameters": {"order_id": "ORDER-1024"}, "idempotency_key": "host-key", "approval_id": None,
+    }] * 2
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_model_tool_selection_and_read_inputs_are_enforced_before_dispatch(provider):
+    with client(lambda _: pytest.fail("Unexpected gateway request")) as sdk:
+        args = {"order_id": "ORDER-1024"}
+        call = tool_call(provider, "get_order_status", args)
+        with pytest.raises(ValueError):
+            ModelAdapter(sdk, provider, allowed_tools=("unknown",))
+        with pytest.raises(ValueError):
+            ModelAdapter(sdk, provider).handle(call, idempotency_key="host-key")
+        reader = ModelAdapter(sdk, provider, allowed_tools=("get_order_status",))
+        for name in ("verify_refund", "execute_refund"):
+            with pytest.raises(ValueError):
+                reader.handle(tool_call(provider, name), idempotency_key="host-key")
+        with pytest.raises(ValueError):
+            reader.handle(call)
+        with pytest.raises(ValueError):
+            reader.handle(call, idempotency_key="host-key", approval_id="approved")
+        for field in ("amount", "idempotency_key", "credential", "approval_id", "tool_version", "agent_id"):
+            with pytest.raises(ValueError):
+                reader.handle(tool_call(provider, "get_order_status", {**args, field: "model"}),
+                              idempotency_key="host-key")
+        for invalid in ({}, {"order_id": 123}, {"order_id": "other"}):
+            with pytest.raises(ValueError):
+                reader.handle(tool_call(provider, "get_order_status", invalid), idempotency_key="host-key")
+
+
 def test_reject_incomplete_or_ambiguous_calls_before_dispatch():
     with client(lambda _: pytest.fail("Unexpected gateway request")) as sdk:
         with pytest.raises(ValueError):
