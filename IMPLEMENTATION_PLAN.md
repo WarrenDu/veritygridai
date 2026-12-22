@@ -374,3 +374,9 @@ Follow `approval_id` from request through review and consumption. The request an
 `POST /api/v1/simulate` shares the verification credential scope, rate limit and policy evaluator with `/verify`. It reads current organization controls, registration and policy. The existing administrator preview continues to evaluate proposed rules. Simulation returns the decision, reasons, explanation, policy version and available contract details under `mode=SIMULATION`. It produces no decision ID, audit reference, approval ID or execution evidence.
 
 The dry run stops at policy evaluation. Live spending, holds, adapter checks and idempotency remain execution-time checks. Run `python -m pytest -q tests/test_refund_gateway.py -k simulation` from `backend` to check parity, read-only database access and dispatch isolation.
+
+### 13.6 Python and MCP simulation
+
+The Python client and MCP `simulate_refund` tool accept refund v1. The version is a client expectation. The gateway selects the registered contract. The client checks the returned version and financial side effect before returning a typed `SimulationResult`. A block before contract resolution can omit both values. The client rejects mixed simulation and execution evidence and never retries a failed simulation through another route.
+
+Agent credentials and identity come from the MCP server configuration. Existing verification, shadow and execution calls retain their request formats. Additional tool contracts and version selection for writes remain outside this change.

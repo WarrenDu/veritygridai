@@ -85,6 +85,19 @@ with VerityGrid(
 
 Use `client.shadow(tool="issue_refund", parameters={"order_id": "ORDER-1024", "amount": "50.00"})` to record what the policy would decide without issuing a refund or creating an approval request. Shadow mode uses the same advisory endpoint as `verify()`.
 
+For a dry run that leaves decision history unchanged, use the open SDK client with a gateway that supports `/api/v1/simulate`.
+
+```python
+simulation = client.simulate(
+    tool="issue_refund",
+    tool_version="1",
+    parameters={"order_id": "ORDER-1024", "amount": "50.00"},
+)
+print(simulation.decision, simulation.reason_codes, simulation.policy_version)
+```
+
+`SimulationResult` includes the resolved tool version and side effect. Both can be absent when the gateway blocks before resolving a contract. The SDK supports refund v1 and checks the server-selected contract. Unsupported requests raise `ValueError` locally. Unexpected responses and HTTP failures raise `VerityGridError` without falling back to a recorded verification. A policy block returns a normal simulation result.
+
 In an operator process with an open SDK client, use an admin token scoped to the client's organization. After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
 
 ```python
@@ -560,7 +573,15 @@ From the repository root, install the Python SDK with `python -m pip install "./
 | `VERITYGRID_AGENT_KEY` | Agent credential, supplied through the MCP client's secret environment |
 | `VERITYGRID_SESSION_ID` | Stable session ID for the operation, including approval and retries |
 
-`verify_refund` evaluates policy without opening an approval. `execute_refund` submits through the backend's normal policy, approval, and idempotency checks. Pass the amount as a decimal string. For an exact retry, reuse the order, amount, and idempotency key. When execution requests approval, have an operator review the request through the existing approval workflow, then retry with the approved ID. The MCP process uses its configured agent identity for both tools.
+All three tools use the configured agent identity. Pass the amount as a positive decimal string.
+
+| MCP tool | Behavior |
+| --- | --- |
+| `simulate_refund` | Checks active policy without recording a decision. Accepts `order_id`, `amount` and optional `tool_version` (defaults to `"1"`). |
+| `verify_refund` | Records an advisory policy decision without opening an approval. |
+| `execute_refund` | Submits through the backend's policy, approval and idempotency checks. |
+
+For an exact execution retry, reuse the order, amount and idempotency key. When execution requests approval, have an operator review the request, then retry with the approved ID.
 
 ## Model tool adapters
 

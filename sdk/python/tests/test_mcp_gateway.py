@@ -12,6 +12,7 @@ if find_spec("mcp") is None:
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.server.fastmcp.exceptions import ToolError
 from veritygrid import VerityGrid
 from veritygrid.mcp_gateway import create_server
 
@@ -34,9 +35,39 @@ def test_mcp_gateway_is_discoverable_over_stdio():
             async with stdio_client(config) as (read, write), ClientSession(read, write) as session:
                 await session.initialize()
                 result = await session.list_tools()
-                assert {tool.name for tool in result.tools} == {"verify_refund", "execute_refund"}
+                tools = {tool.name: tool for tool in result.tools}
+                assert set(tools) == {"simulate_refund", "verify_refund", "execute_refund"}
+                simulation = tools["simulate_refund"]
+                assert simulation.inputSchema["properties"]["tool_version"]["const"] == "1"
+                assert simulation.outputSchema["properties"]["mode"]["const"] == "SIMULATION"
 
     asyncio.run(discover())
+
+
+def test_mcp_simulation_validates_inputs_and_sanitizes_gateway_errors():
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(401, text="private gateway detail")
+
+    async def exercise(server):
+        args = {"order_id": "ORDER-1024", "amount": "5.00"}
+        for invalid in ({"tool_version": "2"}, {"order_id": "other"}, {"amount": "1e2"}):
+            with pytest.raises(ToolError):
+                await server.call_tool("simulate_refund", {**args, **invalid})
+        assert not calls
+        with pytest.raises(ToolError) as error:
+            await server.call_tool("simulate_refund", args)
+        assert "private gateway detail" not in str(error.value)
+        assert "fixture-credential" not in str(error.value)
+        assert len(calls) == 1 and calls[0].url.path == "/api/v1/simulate"
+
+    with VerityGrid(
+        "fixture-credential", organization_id="org", agent_id="agent", session_id="session",
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        asyncio.run(exercise(create_server(client)))
 
 
 def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
@@ -44,6 +75,12 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
 
     def respond(request):
         requests.append(request)
+        if request.url.path == "/api/v1/simulate":
+            return httpx.Response(200, json={
+                "mode": "SIMULATION", "decision": "REQUIRE_APPROVAL", "reason_codes": ["HUMAN_APPROVAL_REQUIRED"],
+                "explanation": "Review required", "policy_version": "v3", "tool_version": "1",
+                "side_effect": "financial",
+            })
         if request.url.path == "/api/v1/verify":
             return httpx.Response(200, json={"decision": "REQUIRE_APPROVAL", "reason_codes": ["AMOUNT_THRESHOLD"]})
         return httpx.Response(200, json={
@@ -52,10 +89,13 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
 
     async def exercise_tools(server):
         tools = {tool.name: tool for tool in await server.list_tools()}
-        assert set(tools) == {"verify_refund", "execute_refund"}
+        assert set(tools) == {"simulate_refund", "verify_refund", "execute_refund"}
         for tool in tools.values():
             assert not {"credential", "agent_id", "organization_id", "session_id"} & tool.inputSchema["properties"].keys()
         arguments = {"order_id": "ORDER-1024", "amount": "150.00"}
+        _, simulation = await server.call_tool("simulate_refund", arguments)
+        assert simulation["mode"] == "SIMULATION" and simulation["tool_version"] == "1"
+        assert simulation["decision"] == "REQUIRE_APPROVAL" and "approval_id" not in simulation
         _, verification = await server.call_tool("verify_refund", arguments)
         assert verification["decision"] == "REQUIRE_APPROVAL"
         _, execution = await server.call_tool(
@@ -69,11 +109,14 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
     ) as client:
         asyncio.run(exercise_tools(create_server(client)))
 
-    verify, execute = requests
+    simulate, verify, execute = requests
     common = {
         "organization_id": "org", "agent_id": "agent", "session_id": "session",
         "tool_name": "issue_refund", "parameters": {"order_id": "ORDER-1024", "amount": "150.00"},
     }
+    assert simulate.url.path == "/api/v1/simulate"
+    assert simulate.headers["Authorization"] == "Bearer fixture-credential"
+    assert json.loads(simulate.content) == common
     assert verify.url.path == "/api/v1/verify"
     assert verify.headers["Authorization"] == "Bearer fixture-credential"
     assert json.loads(verify.content) == common
