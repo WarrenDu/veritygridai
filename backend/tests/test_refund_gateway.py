@@ -443,6 +443,7 @@ def test_rate_limit_applies_after_authentication_and_before_gateway_writes(monke
         assert test_client.post("/api/v1/verify", headers=auth, json=verify_payload).json()["decision"] == "ALLOW"
         limited_verify = test_client.post("/api/v1/verify", headers=auth, json=verify_payload)
         assert limited_verify.status_code == 429
+        assert test_client.post("/api/v1/simulate", headers=auth, json=verify_payload).status_code == 429
         assert 1 <= int(limited_verify.headers["Retry-After"]) <= main_module.settings.rate_limit_window_seconds
 
         assert test_client.post("/api/v1/execute", json=payload).json()["execution_status"] == "SUCCEEDED"
@@ -554,6 +555,61 @@ def test_concurrent_exact_retries_complete_one_intent(monkeypatch):
         with db.SessionLocal() as observer:
             assert observer.query(ExecutionRecord).count() == 1
             assert observer.query(ExecutionIntent).one().execution_id == first["execution_id"]
+
+
+@pytest.mark.parametrize(("action", "expected"), [
+    (refund_payload(), "ALLOW"),
+    (refund_payload(agent="approval", amount="150.00"), "REQUIRE_APPROVAL"),
+    (refund_payload(agent="unauthorized"), "BLOCK"),
+    (refund_payload(amount="invalid"), "BLOCK"),
+    (refund_payload(tool_name="unknown"), "BLOCK"),
+])
+def test_simulation_matches_verification_without_writes_or_dispatch(
+    gateway_database, monkeypatch, tmp_path, action, expected,
+):
+    from sqlalchemy import event
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "simulation.db")
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    monkeypatch.setattr(main_module._environment, "execute_refund", lambda *_: pytest.fail("Unexpected dispatch"))
+    payload = {k: v for k, v in action.items() if k not in {"credential", "idempotency_key"}}
+    headers = {"Authorization": "Bearer " + action["credential"]}
+
+    def forbid_writes(conn, cursor, statement, parameters, context, executemany):
+        assert statement.split()[0].upper() in {"SELECT", "SAVEPOINT", "RELEASE"}
+
+    with client() as api:
+        event.listen(gateway_database, "before_cursor_execute", forbid_writes)
+        try:
+            simulated = api.post("/api/v1/simulate", json=payload, headers=headers).json()
+            assert api.post("/api/v1/simulate", json=payload, headers=headers).json() == simulated
+        finally:
+            event.remove(gateway_database, "before_cursor_execute", forbid_writes)
+        assert not adapter.submissions and not adapter.lookups
+        verified = api.post("/api/v1/verify", json=payload, headers=headers).json()
+        assert simulated["decision"] == expected
+        assert simulated == {
+            "mode": "SIMULATION",
+            "tool_version": None if action["tool_name"] == "unknown" else "1",
+            "side_effect": None if action["tool_name"] == "unknown" else "financial",
+            **{k: verified[k] for k in ("decision", "reason_codes", "explanation", "policy_version")},
+        }
+
+
+def test_simulation_enforces_authentication_target_and_live_controls():
+    payload = refund_payload()
+    headers = {"Authorization": "Bearer " + payload.pop("credential")}
+    payload.pop("idempotency_key")
+    path = "/api/v1/simulate"
+    with client() as api:
+        assert api.post(path, json=payload).status_code == 401
+        assert api.post(path, json=payload, headers=ADMIN).status_code == 401
+        assert api.post(path, json={**payload, "organization_id": "other"}, headers=headers).status_code == 401
+        assert api.post(path, json={**payload, "target_resource": "other"}, headers=headers).status_code == 422
+        change_pause(api, "pause")
+        assert api.post(path, json=payload, headers=headers).json()["reason_codes"] == ["ORGANIZATION_PAUSED"]
+        change_pause(api, "resume")
+        assert api.post(path, json=payload, headers=headers).json()["decision"] == "ALLOW"
 
 
 class SimulatedDownstreamRefunds:
@@ -1478,11 +1534,13 @@ def test_credential_scope_and_expiration_gate_both_routes(monkeypatch):
         assert rotated.json()["scopes"] == ["verify"]
         action = refund_payload(credential=rotated.json()["credential"])
         headers = {"Authorization": f"Bearer {action['credential']}"}
+        assert api.post("/api/v1/simulate", json=action, headers=headers).json()["decision"] == "ALLOW"
         assert api.post("/api/v1/verify", json=action, headers=headers).json()["decision"] == "ALLOW"
         assert api.post("/api/v1/execute", json=action).json()["reason_codes"] == ["INVALID_CREDENTIAL"]
         with db.SessionLocal.begin() as session:
             session.get(CredentialGrant, "agent-permitted").expires_at = utcnow()
         assert api.post("/api/v1/verify", json=action, headers=headers).status_code == 401
+        assert api.post("/api/v1/simulate", json=action, headers=headers).status_code == 401
 
 
 def test_expired_execute_credential_cannot_retrieve_cached_result():
@@ -1495,6 +1553,8 @@ def test_expired_execute_credential_cannot_retrieve_cached_result():
         )
         assert rotated.status_code == 200
         action = refund_payload(credential=rotated.json()["credential"])
+        headers = {"Authorization": "Bearer " + action["credential"]}
+        assert api.post("/api/v1/simulate", json=action, headers=headers).status_code == 401
         assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
         with db.SessionLocal.begin() as session:
             session.get(CredentialGrant, "agent-permitted").expires_at = utcnow()
@@ -1622,6 +1682,9 @@ def test_effect_policy_controls_preview_approval_and_retries(monkeypatch):
         assert published.status_code == 201
         assert published.json()["rules"]["effect_rules"] == rules["effect_rules"]
         auth = {"Authorization": "Bearer " + action["credential"]}
+        simulated = api.post("/api/v1/simulate", headers=auth, json=action).json()
+        assert simulated["policy_version"] == "review"
+        assert simulated["reason_codes"] == ["EFFECT_APPROVAL_REQUIRED"]
         assert api.post("/api/v1/verify", headers=auth, json=action).json()["decision"] == "REQUIRE_APPROVAL"
         with db.SessionLocal() as session:
             assert session.query(ApprovalRequest).count() == 0

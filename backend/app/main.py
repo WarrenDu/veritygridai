@@ -39,7 +39,7 @@ from .models import (
     VerificationDecision,
     utcnow,
 )
-from .schemas import AgentCreate, ExecutionRequest, VerificationRequest
+from .schemas import AgentCreate, ExecutionRequest, SimulationResponse, VerificationRequest
 from .operators import bearer, deployment_operators, require_operator
 from .management import Auth, OperatorReason, ReadDB, router as management_router
 from .rate_limit import RateLimiter
@@ -310,14 +310,28 @@ def register_agent(
     return {"id": agent.id, "organization_id": agent.organization_id, "name": agent.name, "active": agent.active}
 
 
-@app.post("/api/v1/verify")
-def verify(
-    payload: VerificationRequest, request: Request, auth: HTTPAuthorizationCredentials | None = Depends(bearer),
-    db: Session = Depends(get_write_db, scope="function"),
-) -> dict:
+def verification_gateway(payload: VerificationRequest, request: Request, auth: Auth, db: Session) -> Gateway:
     gateway = agent_gateway(request, db)
     if auth is None or gateway.authenticate(payload.organization_id, payload.agent_id, auth.credentials, "verify") is None:
         raise HTTPException(401, "Agent authentication required", headers={"WWW-Authenticate": "Bearer"})
+    return gateway
+
+
+@app.post("/api/v1/simulate", response_model=SimulationResponse)
+def simulate(payload: VerificationRequest, request: Request, auth: Auth, db: ReadDB) -> dict:
+    """Evaluate the active policy without recording a decision or authorizing execution."""
+    gateway = verification_gateway(payload, request, auth, db)
+    return gateway.simulate(
+        payload.organization_id, payload.agent_id, payload.session_id, payload.tool_name, payload.parameters,
+    )
+
+
+@app.post("/api/v1/verify")
+def verify(
+    payload: VerificationRequest, request: Request, auth: Auth,
+    db: Session = Depends(get_write_db, scope="function"),
+) -> dict:
+    gateway = verification_gateway(payload, request, auth, db)
     return gateway.verify(
         payload.organization_id,
         payload.agent_id,

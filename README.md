@@ -40,6 +40,24 @@ The expected refund statuses are `SUCCEEDED`, `BLOCKED`, and `BLOCKED` with `REQ
 
 `POST /api/v1/verify` uses an agent bearer credential and returns an advisory decision. To request approval, submit the action to `POST /api/v1/execute`.
 
+## Simulate a refund policy
+
+Use `POST /api/v1/simulate` to check the active policy without creating a decision, audit event, approval, reservation or refund. It accepts the same request and agent bearer token as `/verify` and shares its rate limit. Try this against the local demo.
+
+```powershell
+$body = @{
+  organization_id = "demo-org"
+  agent_id = "agent-approval"
+  session_id = "session-demo"
+  tool_name = "issue_refund"
+  parameters = @{order_id = "ORDER-1024"; amount = "150.00"}
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/v1/simulate" `
+  -Headers @{Authorization = "Bearer demo-approval-key-123456"} -ContentType "application/json" -Body $body
+```
+
+The default policy returns `mode=SIMULATION` and `decision=REQUIRE_APPROVAL` with reason `HUMAN_APPROVAL_REQUIRED`. Only `/execute` can request approval. An `ALLOW` simulation describes policy eligibility. Execution rechecks policy and separately enforces cumulative budgets, pending reservations, duplicate refunds and adapter availability.
+
 ## Python SDK
 
 From the repository root, run `python -m pip install ./sdk/python`. With the backend running, set `VERITYGRID_API_KEY` to the demo credential for `agent-permitted`.

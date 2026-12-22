@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -31,6 +31,16 @@ class ExecutionRequest(VerificationRequest):
     credential: str = Field(min_length=16)
     idempotency_key: str = Field(min_length=1)
     approval_id: str | None = None
+
+
+class SimulationResponse(BaseModel):
+    mode: Literal["SIMULATION"]
+    decision: Literal["ALLOW", "BLOCK", "REQUIRE_APPROVAL"]
+    reason_codes: list[str]
+    explanation: str
+    policy_version: str
+    tool_version: str | None
+    side_effect: str | None
 
 
 class DecisionResponse(BaseModel):

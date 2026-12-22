@@ -2,6 +2,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
@@ -30,6 +31,16 @@ from .models import (
 from .policies import PolicyEngine, active_refund_policies
 from .refund_spending import RefundSpending, recorded_refund
 from .tool_registry import REFUND_V1, Adapter, ToolContract, resolve_tool
+
+
+@dataclass(frozen=True)
+class PolicyEvaluation:
+    decision: str
+    reason_codes: list[str]
+    explanation: str
+    policy_version: str = "none"
+    contract: ToolContract | None = None
+    approval_fingerprint: str | None = None
 
 
 class Gateway:
@@ -85,11 +96,9 @@ class Gateway:
         )
         return decision
 
-    def _verify(
+    def _evaluate(
         self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict,
-        *, create_approval: bool = False,
-    ) -> tuple[dict, str | None, ToolContract | None]:
-        started = time.perf_counter()
+    ) -> PolicyEvaluation:
         agent = self.db.query(Agent).filter(
             Agent.id == agent_id,
             Agent.organization_id == organization_id,
@@ -97,56 +106,62 @@ class Gateway:
             Agent.disabled_at.is_(None),
         ).first()
         if agent is None:
-            return self._record_decision(
-                started, organization_id, agent_id, session_id, tool_name, parameters,
-                "BLOCK", ["INVALID_OR_INACTIVE_AGENT"], "The agent identity is unknown or inactive.",
-                "none",
-            ), None, None
+            return PolicyEvaluation("BLOCK", ["INVALID_OR_INACTIVE_AGENT"], "The agent identity is unknown or inactive.")
 
         control = read_organization_control(self.db, organization_id)
         if control is None:
-            return self._record_decision(
-                started, organization_id, agent_id, session_id, tool_name, parameters,
-                "BLOCK", ["ORGANIZATION_CONTROL_UNAVAILABLE"], "Organization execution controls are unavailable.",
-                "none",
-            ), None, None
+            return PolicyEvaluation("BLOCK", ["ORGANIZATION_CONTROL_UNAVAILABLE"], "Organization execution controls are unavailable.")
         if control.execution_paused:
-            return self._record_decision(
-                started, organization_id, agent_id, session_id, tool_name, parameters,
-                "BLOCK", ["ORGANIZATION_PAUSED"], "The organization has paused protected execution.",
-                "none",
-            ), None, None
+            return PolicyEvaluation("BLOCK", ["ORGANIZATION_PAUSED"], "The organization has paused protected execution.")
 
         tool = resolve_tool(self.db, organization_id, tool_name)
         if tool is None:
-            return self._record_decision(
-                started, organization_id, agent_id, session_id, tool_name, parameters,
-                "BLOCK", ["UNREGISTERED_TOOL"], "The tool is not registered or enabled.",
-                "none",
-            ), None, None
+            return PolicyEvaluation("BLOCK", ["UNREGISTERED_TOOL"], "The tool is not registered or enabled.")
 
         policies = active_refund_policies(self.db, organization_id, agent_id)
         if len(policies) != 1:
-            return self._record_decision(
-                started, organization_id, agent_id, session_id, tool_name, parameters,
-                "BLOCK", ["POLICY_NOT_FOUND"], "Exactly one recognized policy must apply.",
-                "none",
-            ), None, None
+            return PolicyEvaluation("BLOCK", ["POLICY_NOT_FOUND"], "Exactly one recognized policy must apply.")
 
         policy = policies[0]
         result = self.policy_engine.evaluate(policy, agent_id, tool_name, parameters, version=tool.version)
+        fingerprint = None
+        if result["decision"] == "REQUIRE_APPROVAL":
+            fingerprint = self._fingerprint(
+                organization_id, agent_id, session_id, tool_name, parameters,
+                [policy.version, policy.rules, agent.credential_hash, tool.version, control.version],
+            )
+        return PolicyEvaluation(**result, policy_version=policy.version, contract=tool, approval_fingerprint=fingerprint)
+
+    def simulate(
+        self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict,
+    ) -> dict:
+        result = self._evaluate(organization_id, agent_id, session_id, tool_name, parameters)
+        return {
+            "mode": "SIMULATION",
+            "decision": result.decision,
+            "reason_codes": result.reason_codes,
+            "explanation": result.explanation,
+            "policy_version": result.policy_version,
+            "tool_version": result.contract.version if result.contract else None,
+            "side_effect": result.contract.side_effect.value if result.contract else None,
+        }
+
+    def _verify(
+        self, organization_id: str, agent_id: str, session_id: str, tool_name: str, parameters: dict,
+        *, create_approval: bool = False,
+    ) -> tuple[dict, str | None, ToolContract | None]:
+        started = time.perf_counter()
+        result = self._evaluate(organization_id, agent_id, session_id, tool_name, parameters)
+        tool = result.contract
         decision = self._record_decision(
             started, organization_id, agent_id, session_id, tool_name, parameters,
-            result["decision"], result["reason_codes"], result["explanation"], policy.version, contract=tool,
+            result.decision, result.reason_codes, result.explanation, result.policy_version, contract=tool,
         )
+        if result.decision != "REQUIRE_APPROVAL":
+            return decision, None, tool if result.decision == "ALLOW" else None
 
-        if decision["decision"] != "REQUIRE_APPROVAL":
-            return decision, None, tool if decision["decision"] == "ALLOW" else None
-
-        fingerprint = self._fingerprint(
-            organization_id, agent_id, session_id, tool_name, parameters,
-            [policy.version, policy.rules, agent.credential_hash, tool.version, control.version],
-        )
+        fingerprint = result.approval_fingerprint
+        assert tool is not None and fingerprint is not None
         if create_approval:
             approval = ApprovalRequest(
                 organization_id=organization_id,
@@ -155,10 +170,10 @@ class Gateway:
                 tool_name=tool_name,
                 tool_version=tool.version,
                 side_effect=tool.side_effect.value,
-                approval_reason=result["reason_codes"][0],
+                approval_reason=result.reason_codes[0],
                 action_parameters=parameters,
                 action_fingerprint=fingerprint,
-                policy_version=policy.version,
+                policy_version=result.policy_version,
                 status="PENDING",
                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
             )
@@ -170,7 +185,7 @@ class Gateway:
                 "approval_id": approval.id,
                 "decision_id": decision["decision_id"],
                 "tool_name": tool.name, "tool_version": tool.version, "side_effect": tool.side_effect.value,
-                "approval_reason": approval.approval_reason, "policy_version": policy.version,
+                "approval_reason": approval.approval_reason, "policy_version": result.policy_version,
             })
         return decision, fingerprint, tool
 
