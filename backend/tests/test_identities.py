@@ -35,7 +35,7 @@ def test_migrate_existing_org_and_round_trip(gateway_database):
         assert conn.scalar(select(UserIdentity.id)) is None
         assert inspect(conn).has_table("session_generations")
         if engine.dialect.name == "sqlite":
-            assert conn.scalar(text("PRAGMA user_version")) == 10
+            assert conn.scalar(text("PRAGMA user_version")) == 11
         assert inspect(conn).has_table("pending_reviewers")
         command.downgrade(config, "0010")
         assert not inspect(conn).has_table("pending_reviewers")
@@ -53,6 +53,33 @@ def test_migrate_existing_org_and_round_trip(gateway_database):
         command.check(config)
 
 
+def test_approval_upgrade_keeps_historical_context_unknown(gateway_database):
+    config = Config(Path(__file__).resolve().parents[1] / "alembic.ini")
+    with gateway_database.begin() as conn:
+        config.attributes["connection"] = conn
+        if conn.dialect.name == "postgresql":
+            command.downgrade(config, "0011")
+        else:
+            command.upgrade(config, "0011")
+        conn.execute(text(
+            "INSERT INTO approval_requests (id, organization_id, agent_id, session_id, tool_name, "
+            "action_parameters, action_fingerprint, policy_version, status, expires_at, created_at) "
+            "VALUES ('old', 'org', 'agent', 'session', 'issue_refund', '{}', 'digest', 'v1', "
+            "'PENDING', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ))
+        if conn.dialect.name == "sqlite":
+            with Session(conn) as db:
+                initialize_sqlite_schema(db)
+                initialize_sqlite_schema(db)
+                db.commit()
+            assert conn.scalar(text("PRAGMA user_version")) == 11
+        command.upgrade(config, "head")
+        command.check(config)
+        assert conn.execute(text(
+            "SELECT tool_version, side_effect, approval_reason FROM approval_requests WHERE id='old'"
+        )).one() == (None, None, None)
+
+
 @pytest.mark.parametrize("version", [6, 8, 9])
 def test_legacy_sqlite_creates_identity_tables_once(gateway_database, version):
     if gateway_database.dialect.name != "sqlite":
@@ -64,7 +91,7 @@ def test_legacy_sqlite_creates_identity_tables_once(gateway_database, version):
         db.add(UserIdentity(issuer=ISSUER, subject="pending"))
         db.flush()
         initialize_sqlite_schema(db)
-        assert db.scalar(text("PRAGMA user_version")) == 10
+        assert db.scalar(text("PRAGMA user_version")) == 11
         assert db.scalar(select(UserIdentity.subject)) == "pending"
         assert inspect(db.connection()).has_table("organization_memberships")
         assert inspect(db.connection()).has_table("session_generations")

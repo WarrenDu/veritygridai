@@ -137,7 +137,7 @@ class Gateway:
         result = self.policy_engine.evaluate(policy, agent_id, tool_name, parameters, version=tool.version)
         decision = self._record_decision(
             started, organization_id, agent_id, session_id, tool_name, parameters,
-            result["decision"], result["reason_codes"], result["explanation"], policy.version,
+            result["decision"], result["reason_codes"], result["explanation"], policy.version, contract=tool,
         )
 
         if decision["decision"] != "REQUIRE_APPROVAL":
@@ -153,6 +153,9 @@ class Gateway:
                 agent_id=agent_id,
                 session_id=session_id,
                 tool_name=tool_name,
+                tool_version=tool.version,
+                side_effect=tool.side_effect.value,
+                approval_reason=result["reason_codes"][0],
                 action_parameters=parameters,
                 action_fingerprint=fingerprint,
                 policy_version=policy.version,
@@ -166,6 +169,8 @@ class Gateway:
                 "event": "approval_requested",
                 "approval_id": approval.id,
                 "decision_id": decision["decision_id"],
+                "tool_name": tool.name, "tool_version": tool.version, "side_effect": tool.side_effect.value,
+                "approval_reason": approval.approval_reason, "policy_version": policy.version,
             })
         return decision, fingerprint, tool
 
@@ -357,7 +362,9 @@ class Gateway:
             return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["INVALID_APPROVAL"]}
         if decision["decision"] == "REQUIRE_APPROVAL":
             if not approval_id:
-                append_audit(self.db, organization_id, {"event": "execution_blocked", "reason": "APPROVAL_REQUIRED"})
+                append_audit(self.db, organization_id, {
+                    "event": "execution_blocked", "reason": "APPROVAL_REQUIRED", "decision_id": decision["decision_id"],
+                })
                 return {"execution_status": "BLOCKED", "decision": "REQUIRE_APPROVAL", "approval_id": decision["approval_id"]}
 
             approval = self.db.query(ApprovalRequest).filter(
@@ -368,12 +375,22 @@ class Gateway:
             expires = approval.expires_at if approval else None
             if (
                 approval is None
+                or contract is None
                 or approval.action_fingerprint != expected_approval
+                or approval.agent_id != agent_id or approval.session_id != session_id
+                or approval.tool_name != tool_name or approval.action_parameters != parameters
+                or approval.policy_version != decision["policy_version"]
+                or (approval.tool_version, approval.side_effect, approval.approval_reason) not in (
+                    (None, None, None),  # Pre-0012 rows still require the exact version-bound fingerprint.
+                    (contract.version, contract.side_effect.value, decision["reason_codes"][0]),
+                )
                 or approval.consumed_at is not None
                 or expires is None
                 or expires.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)
             ):
-                append_audit(self.db, organization_id, {"event": "execution_blocked", "reason": "INVALID_APPROVAL"})
+                append_audit(self.db, organization_id, {
+                    "event": "execution_blocked", "reason": "INVALID_APPROVAL", "decision_id": decision["decision_id"],
+                })
                 return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": ["INVALID_APPROVAL"]}
 
         if decision["decision"] != "ALLOW" and decision["decision"] != "REQUIRE_APPROVAL":
@@ -445,6 +462,10 @@ class Gateway:
                 return {"execution_status": "BLOCKED", "decision": "BLOCK", "reason_codes": [budget_block]}
             if decision["decision"] == "REQUIRE_APPROVAL":
                 approval.consumed_at = utcnow()
+                append_audit(self.db, organization_id, {
+                    "event": "approval_consumed", "approval_id": approval.id,
+                    "decision_id": decision["decision_id"],
+                })
             if duplicate:
                 result = {"status": "FAILED", "reason": "DUPLICATE_REFUND"}
             else:
@@ -562,11 +583,12 @@ class Gateway:
         intent.execution_id = record.id
         append_audit(self.db, intent.organization_id, {
             "event": "tool_executed",
+            "execution_id": record.id,
             "tool_name": tool_name,
             "status": status,
             "decision_id": decision_id,
             **({"operation_id": operation_id} if operation_id else {}),
-            **({"execution_id": record.id, **receipt} if receipt is not None else {}),
+            **(receipt or {}),
             **({"operator_id": operator_id} if operator_id else {}),
         })
         return {"execution_status": status, "decision": "ALLOW", "execution_id": record.id, "execution": result}
@@ -597,6 +619,7 @@ class Gateway:
         reason_codes: list[str],
         explanation: str,
         policy_version: str,
+        *, contract: ToolContract | None = None,
     ) -> dict:
         latency = int((time.perf_counter() - started) * 1000)
         record = VerificationDecision(
@@ -618,6 +641,8 @@ class Gateway:
             "decision_id": record.id,
             "decision": decision,
             "tool_name": tool_name,
+            **({"tool_version": contract.version, "side_effect": contract.side_effect.value,
+                "policy_version": policy_version, "reason_codes": reason_codes} if contract else {}),
         })
         return {
             "decision_id": record.id,

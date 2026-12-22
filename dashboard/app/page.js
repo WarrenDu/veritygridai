@@ -23,6 +23,16 @@ function amount(value) {
   return value == null ? "—" : money.format(Number(value));
 }
 
+function approvalReason(request) {
+  if (request.approval_reason === "EFFECT_APPROVAL_REQUIRED") {
+    return "The policy requires approval for every financial action.";
+  }
+  if (request.approval_reason === "HUMAN_APPROVAL_REQUIRED" && request.policy_rules?.approval_threshold != null) {
+    return `This refund exceeded the policy’s ${amount(request.policy_rules.approval_threshold)} approval threshold.`;
+  }
+  return "The gateway required human approval for this request.";
+}
+
 function Status({ value }) {
   return <span className={`badge ${value.toLowerCase()}`}>{value[0] + value.slice(1).toLowerCase()}</span>;
 }
@@ -116,7 +126,7 @@ export default function ApprovalQueue() {
           <ConnectionForm reviewer action="Load approval queue" busy={busy} error={error} onConnect={connect} />
         ) : (
           <>
-            <div className="toolbar">
+            <div className="toolbar approval-toolbar">
               <div className="filters" aria-label="Request filter" role="group">
                 <button aria-pressed={pendingOnly} disabled={busy} onClick={() => browse(true, 0)}>Pending</button>
                 <button aria-pressed={!pendingOnly} disabled={busy} onClick={() => browse(false, 0)}>All requests</button>
@@ -151,13 +161,13 @@ export default function ApprovalQueue() {
                     <dt>Order</dt><dd>{selected.parameters.order_id ?? "—"}</dd>
                     <dt>Agent</dt><dd>{selected.agent_id}</dd>
                     <dt>Tool</dt><dd>{selected.tool_name}</dd>
+                    <dt>Tool version</dt><dd>{selected.tool_version ?? "Not recorded"}</dd>
+                    <dt>Side effect</dt><dd>{selected.side_effect ?? "Not recorded"}</dd>
                     <dt>Policy version</dt><dd>{selected.policy_version}</dd>
                     <dt>Requested</dt><dd>{date.format(new Date(selected.created_at))}</dd>
                     <dt>Expires</dt><dd>{date.format(new Date(selected.expires_at))}</dd>
                   </dl>
-                  <p className="reason">{selected.policy_rules?.approval_threshold != null
-                    ? `This refund exceeded the policy’s ${amount(selected.policy_rules.approval_threshold)} approval threshold.`
-                    : "The gateway required human approval for this request."}</p>
+                  <p className="reason">{approvalReason(selected)}</p>
                   {selected.status === "PENDING" ? <>
                     <label>Review comment <span className="optional">(optional)</span>
                       <textarea rows={3} maxLength={1000} value={comment} disabled={busy} onChange={(event) => setComment(event.target.value)} />

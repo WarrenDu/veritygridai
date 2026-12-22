@@ -52,6 +52,7 @@ main { padding-bottom: 3rem; }
 .danger { color: #a12834; border-color: #d8a5aa; }
 .danger:hover:not(:disabled) { background: #fff0f2; }
 .toolbar { margin-bottom: 1rem; }
+.approval-toolbar, .approval-toolbar .filters { flex-wrap: wrap; }
 .filters { display: flex; gap: .35rem; padding: .25rem; background: #e5ebf3; border-radius: 9px; }
 .filters button { background: transparent; border-color: transparent; color: var(--muted); }
 .filters button[aria-pressed="true"] { background: var(--surface); border-color: var(--line); color: var(--ink); }

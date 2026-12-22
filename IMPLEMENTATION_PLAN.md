@@ -360,3 +360,11 @@ The current table has one row per organization and tool name. Treat the version 
 The first implementation uses the existing synthetic refund path. The verified contract selects the refund handler. External test adapters must declare that exact contract, their account ID, deduplication lifetime and replay support. Initial submission, lookup and operator replay are distinct operations. Validate the write binding before consuming approval and again after the reservation commits. On return, compare the pending reservation and intent with the original attempt under the write lock before posting a result.
 
 Only refund v1 is executable. Keep provider selection in trusted server code. Before introducing another write contract, review how the contract version, account and recovery capabilities will remain bound to outstanding operations across upgrades.
+
+### 13.4 Refund approval and audit
+
+Migration `0012` adds the tool version, side effect and approval reason to approval requests. SQLite startup also upgrades local files to schema version 11. Historical rows keep all three fields null. They remain usable only if the original fingerprint and stored action match the current decision. A partial snapshot fails closed.
+
+The gateway rechecks the tenant, agent, session, tool, parameters (including order), policy and contract before consuming approval. The fingerprint also covers the credential hash and organization control version. Consumption and its audit event commit with the local result or downstream reservation. A pending operation can be reconciled without consuming the approval again.
+
+Follow `approval_id` from request through review and consumption. The request and consumption each reference their own verification decision. Use the consumption `decision_id` to locate the reservation or final `tool_executed` event and its `execution_id`. The corresponding decision rows retain the action details. The approval events omit raw parameters, session IDs, credentials and review comments. This implementation covers refund v1 only.
