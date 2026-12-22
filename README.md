@@ -86,7 +86,7 @@ Run `python examples/read_policy.py` to compare policy decisions. The policy's `
 
 Run [the synthetic order read](examples/read_order_status.py) with `python examples/read_order_status.py`. The example installs an in-memory catalog, tenant registration and reader grant in a disposable gateway. It returns `shipped` for `ORDER-1024`, repeats the same request with the same execution ID, then blocks access to `ORDER-2000`. No customer or payment fields are returned.
 
-The default server has no order status adapter. Only trusted server code can install the fixture. Each read requires an execute-scoped credential and current authorization. If policy requires human review, an ordinary lookup returns `READ_APPROVAL_UNAVAILABLE`. MCP and model adapters keep this behavior.
+The default server has no order status adapter. Only trusted server code can install the fixture. Each read requires an execute-scoped credential and current authorization. If policy requires human review, an ordinary lookup returns `READ_APPROVAL_UNAVAILABLE`. This includes MCP and the default model adapter method `handle()`.
 
 With a configured Python client, use a fresh key for each new lookup and reuse it for retries of that lookup.
 
@@ -722,6 +722,23 @@ print(reply.output)
 ```
 
 The same selection works with `anthropic` and `ollama`. The model supplies only the order ID. The host chooses a fresh key per lookup and reuses it for retries. Each attempt checks current gateway access. A successful reply shares the order status with the model and keeps the execution ID in `reply.result`. A blocked reply gives reason codes without an order status. Selecting the tool grants no gateway permissions and does not install the synthetic fixture.
+
+### Pause a model call for human review
+
+Use `handle_reviewed_read()` for an order lookup that needs [human approval](#require-human-approval-for-one-order-lookup). Upgrade the gateway first. The host selects this workflow, and the model still supplies only `order_id`. This works with all three providers using the adapter and completed call from the preceding example.
+
+```python
+key = "reviewed-lookup-1"  # Use a fresh key for each new lookup.
+reply = adapter.handle_reviewed_read(call, idempotency_key=key)
+if reply.result.decision == "REQUIRE_APPROVAL":
+    # The host pauses here until a reviewer decides through the approvals API.
+    approval_id = reply.result.approval_id
+    wait_for_reviewer(approval_id)  # Application-provided callback
+    reply = adapter.handle_reviewed_read(call, idempotency_key=key, approval_id=approval_id)
+print(reply.output)
+```
+
+Keep the original call, session, key and approval ID in the host while waiting. Send only the final `reply.output` to the provider. A rejection, expired approval or replay returns a block without order data. The adapter never switches to an ordinary lookup or retries a timeout automatically.
 
 ## Signed audit checkpoints
 
