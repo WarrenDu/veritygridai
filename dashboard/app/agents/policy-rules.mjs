@@ -39,9 +39,36 @@ export function setOrderList(rules, tool, field, orders) {
   return Object.keys(scopes).length ? { ...rest, tool_order_scopes: scopes } : rest;
 }
 
-export function permission(rules, tool) {
-  if (rules.deny_tools.includes(tool)) return "deny";
-  return rules.allow_tools.includes(tool) ? "allow" : "unset";
+function agentTools(map, id) {
+  return map && Object.hasOwn(map, id) ? map[id] : [];
+}
+
+export function permission(rules, tool, agentId) {
+  const general = agentId === undefined;
+  const denied = general ? rules.deny_tools : agentTools(rules.agent_denies, agentId);
+  const allowed = general ? rules.allow_tools : agentTools(rules.agent_allows, agentId);
+  if (denied.includes(tool)) return "deny";
+  return allowed.includes(tool) ? "allow" : "unset";
+}
+
+export function combinedPermission(rules, tool, agentId) {
+  const choices = [permission(rules, tool), permission(rules, tool, agentId)];
+  if (choices.includes("deny")) return "deny";
+  return choices.includes("allow") ? "allow" : "unset";
+}
+
+export function setAgentPermission(rules, agentId, tool, access) {
+  const next = { ...rules };
+  for (const [field, choice] of [["agent_allows", "allow"], ["agent_denies", "deny"]]) {
+    const map = { ...rules[field] };
+    const tools = agentTools(map, agentId).filter(name => name !== tool);
+    if (access === choice) tools.push(tool);
+    delete map[agentId];
+    if (tools.length) next[field] = { ...map, [agentId]: tools };
+    else if (Object.keys(map).length) next[field] = map;
+    else delete next[field];
+  }
+  return next;
 }
 
 export function setPermission(rules, tool, access) {

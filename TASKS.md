@@ -178,6 +178,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Edit tool permissions, approval requirements and refund limits visually while preserving advanced JSON rules.
   - [x] Edit shared and per-tool order allow and deny lists visually, distinguishing an empty allow list from an unrestricted one.
   - [x] Preview multiple independent order and refund scenarios against a draft policy and summarize outcomes by action.
+  - [x] Edit the selected agent's lookup and refund permissions visually and show how they combine with general grants and denials.
 - [ ] 13.3 Trusted execution adapters
   - [x] Bind refund writes to a server-owned contract, require explicit idempotency and replay capabilities, and recheck the reservation after downstream calls.
   - [x] Review the [synthetic order read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) and add an opt-in tenant-scoped status adapter with reauthorization on every retry.

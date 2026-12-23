@@ -202,7 +202,9 @@ Use the visual builder to edit the selected agent's draft.
 
 **Removing the last allowed order blocks every order in that list's scope.** To remove the allow list, choose **All orders** under Shared or **Use shared rules** under an individual action. Existing denials still apply. For example, leave Shared unrestricted and list only `ORDER-1024` under Refund to let a permitted agent look up other orders without refunding them.
 
-The **Advanced JSON editor** shares the same draft. Use it for agent-specific grants and denials or other tools. Editing a visual field preserves unrelated rules. If incomplete JSON prevents the builder from displaying the controls, correct the draft in the JSON editor.
+Under **Agent-specific permissions**, choose **Allow** to grant the selected agent a tool that has **No grant** in the general rules. **Explicit deny** in either set of rules wins. **Use general rules** removes both agent-specific entries for that tool. The combined permission reflects only tool grants and denials. Preview a scenario to check the remaining policy rules.
+
+The **Advanced JSON editor** shares the same draft. Use it for other tools or to inspect rules for other agents. Editing a visual field preserves unrelated rules. If incomplete JSON prevents the builder from displaying the controls, correct the draft in the JSON editor.
 
 Under **Preview draft policy**, choose **Refund**, **Order lookup** or **Compare both**. Enter an order ID and, for refunds, a decimal amount. Select **Preview policy** to see each decision, explanation and reason code. For example, the [tool-specific order rules](#allow-status-checks-on-more-orders-than-refunds) allow a lookup for `ORDER-2000` while blocking a refund for that order.
 

@@ -1,4 +1,4 @@
-import { builderRules, permission, setPermission, setRestriction } from "./policy-rules.mjs";
+import { builderRules, combinedPermission, permission, setAgentPermission, setPermission, setRestriction } from "./policy-rules.mjs";
 import OrderScope from "./order-scope";
 
 const tools = [
@@ -36,12 +36,27 @@ export default function PolicyBuilder({ text, agentId, disabled, onChange }) {
             </select>
           </label>
         </div>
-        {rules.agent_denies?.[agentId]?.includes?.(name) ?
-          <p className="muted">An agent-specific rule denies this tool, even if allowed above.</p> :
-          rules.agent_allows?.[agentId]?.includes?.(name) &&
-          <p className="muted">An agent-specific rule grants this tool. Explicit deny overrides that grant.</p>}
       </div>)}
       <p className="muted">Restrictions apply to every action in the category. Allow still requires registration and all policy checks.</p>
+    </fieldset>
+    <fieldset className="policy-builder" disabled={disabled}>
+      <legend>Agent-specific permissions</legend>
+      <p className="muted">Rules for <strong>{agentId}</strong> combine with the general permissions above. An explicit deny in either list wins.</p>
+      <div className="form-columns">
+        {tools.map(({ name, label }) => <div key={name}>
+          <label>{label} rule for this agent
+            <select value={permission(rules, name, agentId)}
+              onChange={event => update(setAgentPermission(rules, agentId, name, event.target.value))}>
+              <option value="unset">Use general rules</option>
+              <option value="allow">Allow</option>
+              <option value="deny">Explicit deny</option>
+            </select>
+          </label>
+          <p className="muted" aria-live="polite">Combined permission: {
+            { deny: "Explicit deny", allow: "Granted, subject to policy checks", unset: "No grant" }[combinedPermission(rules, name, agentId)]
+          }</p>
+        </div>)}
+      </div>
     </fieldset>
     <fieldset className="policy-builder" disabled={disabled}>
       <legend>Order access</legend>
