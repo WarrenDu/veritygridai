@@ -14,11 +14,12 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
 from veritygrid import VerityGrid
-from veritygrid.mcp_gateway import create_server
+from veritygrid.mcp_gateway import create_server, main
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_mcp_gateway_is_discoverable_over_stdio(enabled):
+@pytest.mark.parametrize("simulation_only", [False, True])
+def test_mcp_gateway_is_discoverable_over_stdio(enabled, simulation_only):
     config = StdioServerParameters(
         command=sys.executable,
         args=["-m", "veritygrid.mcp_gateway"],
@@ -29,6 +30,7 @@ def test_mcp_gateway_is_discoverable_over_stdio(enabled):
             "VERITYGRID_AGENT_ID": "agent",
             "VERITYGRID_SESSION_ID": "session",
             "VERITYGRID_MCP_READ_REVIEWS": "1" if enabled else "0",
+            "VERITYGRID_MCP_SIMULATION_ONLY": "1" if simulation_only else "0",
         },
     )
 
@@ -38,6 +40,11 @@ def test_mcp_gateway_is_discoverable_over_stdio(enabled):
                 await session.initialize()
                 result = await session.list_tools()
                 tools = {tool.name: tool for tool in result.tools}
+                if simulation_only:
+                    assert set(tools) == {"simulate_order_status", "simulate_refund"}
+                    for tool in tools.values():
+                        assert tool.outputSchema["properties"]["mode"]["const"] == "SIMULATION"
+                    return
                 read = tools["get_order_status"]
                 assert set(read.inputSchema["properties"]) == {"order_id", "idempotency_key", "tool_version"}
                 assert set(read.inputSchema["required"]) == {"order_id", "idempotency_key"}
@@ -56,6 +63,15 @@ def test_mcp_gateway_is_discoverable_over_stdio(enabled):
                 assert simulation.outputSchema["properties"]["mode"]["const"] == "SIMULATION"
 
     asyncio.run(discover())
+
+
+@pytest.mark.parametrize("value", ["", "true", " 1", "2"])
+def test_invalid_simulation_setting_stops_startup(monkeypatch, value):
+    for field in ("AGENT_KEY", "ORGANIZATION_ID", "AGENT_ID", "SESSION_ID"):
+        monkeypatch.setenv(f"VERITYGRID_{field}", "fixture")
+    monkeypatch.setenv("VERITYGRID_MCP_SIMULATION_ONLY", value)
+    with pytest.raises(SystemExit, match="VERITYGRID_MCP_SIMULATION_ONLY must be 0 or 1"):
+        main()
 
 
 def test_mcp_review_is_private_bound_and_single_use():
@@ -243,7 +259,8 @@ def test_mcp_order_retry_rechecks_access_with_bound_identity():
     }] * 2
 
 
-def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
+@pytest.mark.parametrize("simulation_only", [False, True])
+def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity(simulation_only):
     requests = []
 
     def respond(request):
@@ -268,9 +285,10 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
 
     async def exercise_tools(server):
         tools = {tool.name: tool for tool in await server.list_tools()}
-        assert set(tools) == {
-            "get_order_status", "simulate_order_status", "simulate_refund", "verify_refund", "execute_refund",
-        }
+        expected = {"simulate_order_status", "simulate_refund"}
+        if not simulation_only:
+            expected.update(("get_order_status", "verify_refund", "execute_refund"))
+        assert set(tools) == expected
         for tool in tools.values():
             assert not {"credential", "agent_id", "organization_id", "session_id"} & tool.inputSchema["properties"].keys()
         arguments = {"order_id": "ORDER-1024", "amount": "150.00"}
@@ -279,6 +297,16 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
         _, simulation = await server.call_tool("simulate_refund", arguments)
         assert simulation["mode"] == "SIMULATION" and simulation["tool_version"] == "1"
         assert simulation["decision"] == "REQUIRE_APPROVAL" and "approval_id" not in simulation
+        if simulation_only:
+            lookup = {"order_id": "ORDER-1024", "idempotency_key": "read-key"}
+            for name, args in (
+                ("get_order_status", lookup), ("request_order_status_approval", lookup),
+                ("get_reviewed_order_status", lookup), ("verify_refund", arguments),
+                ("execute_refund", {**arguments, "idempotency_key": "refund-key"}),
+            ):
+                with pytest.raises(ToolError, match="Unknown tool"):
+                    await server.call_tool(name, args)
+            return
         _, verification = await server.call_tool("verify_refund", arguments)
         assert verification["decision"] == "REQUIRE_APPROVAL"
         _, execution = await server.call_tool(
@@ -290,18 +318,25 @@ def test_mcp_tools_forward_refunds_through_the_bound_gateway_identity():
         "fixture-credential", organization_id="org", agent_id="agent", session_id="session",
         transport=httpx.MockTransport(respond),
     ) as client:
-        asyncio.run(exercise_tools(create_server(client)))
+        asyncio.run(exercise_tools(create_server(
+            client, simulation_only=simulation_only, enable_read_reviews=simulation_only,
+        )))
 
-    read, simulate, verify, execute = requests
+    read, simulate, *remaining = requests
     common = {
         "organization_id": "org", "agent_id": "agent", "session_id": "session",
         "tool_name": "issue_refund", "parameters": {"order_id": "ORDER-1024", "amount": "150.00"},
     }
+    assert read.url.path == "/api/v1/simulate"
     assert read.headers["Authorization"] == "Bearer fixture-credential"
     assert json.loads(read.content) == {**common, "tool_name": "get_order_status", "parameters": {"order_id": "ORDER-1024"}}
     assert simulate.url.path == "/api/v1/simulate"
     assert simulate.headers["Authorization"] == "Bearer fixture-credential"
     assert json.loads(simulate.content) == common
+    if simulation_only:
+        assert not remaining
+        return
+    verify, execute = remaining
     assert verify.url.path == "/api/v1/verify"
     assert verify.headers["Authorization"] == "Bearer fixture-credential"
     assert json.loads(verify.content) == common

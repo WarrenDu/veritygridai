@@ -74,27 +74,15 @@ def _register_read_reviews(server: FastMCP, client: VerityGrid) -> None:
         return ReadReviewResult(result.decision, result.execution_status, result.reason_codes, result.order_status)
 
 
-def create_server(client: VerityGrid, *, enable_read_reviews: bool = False) -> FastMCP:
+def create_server(
+    client: VerityGrid, *, enable_read_reviews: bool = False, simulation_only: bool = False,
+) -> FastMCP:
     server = FastMCP("VerityGrid")
-    if enable_read_reviews:
-        _register_read_reviews(server, client)
 
     @server.tool()
     def simulate_order_status(order_id: OrderID, tool_version: Literal["1"] = "1") -> SimulationResult:
         """Check order status access policy only. This never looks up an order or returns its status."""
         return client.simulate(tool="get_order_status", parameters={"order_id": order_id}, tool_version=tool_version)
-
-    @server.tool()
-    def get_order_status(
-        order_id: OrderID,
-        idempotency_key: ReadKey,
-        tool_version: Literal["1"] = "1",
-    ) -> OrderStatusResult:
-        """Read a synthetic order through the gateway. Reuse the same key and order for a retry.
-
-        Every attempt checks current access. Only SUCCEEDED confirms an order status.
-        """
-        return client.get_order_status(order_id=order_id, idempotency_key=idempotency_key, tool_version=tool_version)
 
     @server.tool()
     def simulate_refund(
@@ -109,6 +97,24 @@ def create_server(client: VerityGrid, *, enable_read_reviews: bool = False) -> F
         return client.simulate(
             tool="issue_refund", parameters={"order_id": order_id, "amount": amount}, tool_version=tool_version,
         )
+
+    if simulation_only:
+        return server
+
+    if enable_read_reviews:
+        _register_read_reviews(server, client)
+
+    @server.tool()
+    def get_order_status(
+        order_id: OrderID,
+        idempotency_key: ReadKey,
+        tool_version: Literal["1"] = "1",
+    ) -> OrderStatusResult:
+        """Read a synthetic order through the gateway. Reuse the same key and order for a retry.
+
+        Every attempt checks current access. Only SUCCEEDED confirms an order status.
+        """
+        return client.get_order_status(order_id=order_id, idempotency_key=idempotency_key, tool_version=tool_version)
 
     @server.tool()
     def verify_refund(order_id: str, amount: str) -> dict[str, Any]:
@@ -139,6 +145,9 @@ def main() -> None:
     missing = [name for name in required if not os.environ.get(name, "").strip()]
     if missing:
         raise SystemExit(f"Missing MCP gateway configuration: {', '.join(missing)}")
+    simulation_only = os.environ.get("VERITYGRID_MCP_SIMULATION_ONLY", "0")
+    if simulation_only not in ("0", "1"):
+        raise SystemExit("VERITYGRID_MCP_SIMULATION_ONLY must be 0 or 1")
     with VerityGrid(
         os.environ["VERITYGRID_AGENT_KEY"],
         organization_id=os.environ["VERITYGRID_ORGANIZATION_ID"],
@@ -146,9 +155,10 @@ def main() -> None:
         session_id=os.environ["VERITYGRID_SESSION_ID"],
         base_url=os.environ.get("VERITYGRID_BASE_URL", "http://localhost:8000"),
     ) as client:
-        create_server(client, enable_read_reviews=os.environ.get("VERITYGRID_MCP_READ_REVIEWS") == "1").run(
-            transport="stdio",
-        )
+        create_server(
+            client, enable_read_reviews=os.environ.get("VERITYGRID_MCP_READ_REVIEWS") == "1",
+            simulation_only=simulation_only == "1",
+        ).run(transport="stdio")
 
 
 if __name__ == "__main__":

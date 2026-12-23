@@ -463,6 +463,12 @@ Hosts can opt into `simulate_order_status` and `simulate_refund` independently b
 
 Run `python -m pytest -q sdk/python/tests/test_model_adapters.py` for provider schemas, tool selection, private fields and contract mismatch handling.
 
+### Phase 13.6 follow-up — Simulation-only MCP gateway
+
+After PR #93, hosts can set `VERITYGRID_MCP_SIMULATION_ONLY=1` or pass `simulation_only=True` to `create_server`. The server registers the two simulation tools and returns before registering any other tools. Existing gateway credentials, rate limits and policy evaluation still apply.
+
+Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extra installed to check stdio discovery, invalid startup settings, direct calls to excluded tools and the two simulation request bodies.
+
 ### Phase 13.4 follow-up — Reviewer dashboard for order lookups
 
 After PR #86, the reviewer queue identifies order lookups and refunds by tool contract. Reviewers see the agent, session, policy, expiry and scope of the requested action. Only an exact v1 read contract with the expected approval reason offers **Approve one lookup**. The dashboard uses the existing reviewer endpoints and never performs a lookup. The **Used** label reflects `consumed_at` independently of execution success.
