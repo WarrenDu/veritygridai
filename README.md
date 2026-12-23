@@ -740,6 +740,21 @@ If execution returns `REQUIRE_APPROVAL`, keep `reply.result.approval_id` in the 
 
 Send only `reply.output` back to the model. It includes the decision, reason codes, and execution status when available. The host retains the full SDK result in `reply.result`. Malformed calls raise `ValueError` before dispatch. Gateway failures raise `VerityGridError`.
 
+### Give a model simulation-only access
+
+For OpenAI, Anthropic or Ollama, enable only the dry runs to check active policy without reading an order, issuing a refund or opening an approval. The host selects the v1 contracts. Pass no execution key or approval ID.
+
+```python
+adapter = ModelAdapter(client, "openai", allowed_tools=("simulate_order_status", "simulate_refund"))
+reply = adapter.handle({
+    "type": "function_call", "call_id": "preview_1", "name": "simulate_refund",
+    "arguments": '{"order_id":"ORDER-1024","amount":"150.00"}',
+})
+assert reply.result.mode == "SIMULATION"
+```
+
+`simulate_order_status` accepts only `order_id`. Both tools return the mode, decision and reason codes to the model. The host retains the full `SimulationResult`. An `ALLOW` describes the current policy and cannot authorize a later execution.
+
 ### Give a model read-only order access
 
 Set `allowed_tools` in the host application to select the complete set of tools the adapter advertises and accepts. For example, with the `reader` client in [the synthetic order example](examples/read_order_status.py), this sample call allows only order lookups.

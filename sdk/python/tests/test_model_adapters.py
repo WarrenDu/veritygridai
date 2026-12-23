@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from veritygrid import VerityGrid, VerityGridError
+from veritygrid import SimulationResult, VerityGrid, VerityGridError
 from veritygrid.model_adapters import ModelAdapter
 
 
@@ -27,6 +27,73 @@ def tool_call(provider, name, arguments=PARAMETERS):
     if provider == "anthropic":
         return {"type": "tool_use", "id": "call-1", "name": name, "input": arguments}
     return {"function": {"index": 0, "name": name, "arguments": arguments}}
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("name,tool,parameters,effect,decision", [
+    ("simulate_refund", "issue_refund", PARAMETERS, "financial", "REQUIRE_APPROVAL"),
+    ("simulate_order_status", "get_order_status", {"order_id": "ORDER-1024"}, "read_only", "ALLOW"),
+])
+def test_simulation_only_adapter(provider, name, tool, parameters, effect, decision):
+    requests = []
+
+    def simulate(request):
+        requests.append(request.url.path)
+        assert json.loads(request.content) == {
+            "organization_id": "org", "agent_id": "agent", "session_id": "session",
+            "tool_name": tool, "parameters": parameters,
+        }
+        return httpx.Response(200, json={
+            "mode": "SIMULATION", "decision": decision, "reason_codes": ["POLICY_CHECK"],
+            "explanation": "Host only", "policy_version": "private", "tool_version": "1", "side_effect": effect,
+        })
+
+    with client(simulate) as sdk:
+        adapter = ModelAdapter(sdk, provider, allowed_tools=(name,))
+        definition, = adapter.tools()
+        if provider == "ollama":
+            definition = definition["function"]
+        assert definition["name"] == name
+        schema = definition["input_schema" if provider == "anthropic" else "parameters"]
+        assert set(schema["required"]) == set(schema["properties"]) == set(parameters)
+        assert schema["additionalProperties"] is False
+        call = tool_call(provider, name, parameters)
+        with pytest.raises(ValueError):
+            ModelAdapter(sdk, provider).handle(call)
+        for action in ("get_order_status", "execute_refund", "verify_refund"):
+            with pytest.raises(ValueError, match="Unsupported model tool"):
+                adapter.handle(tool_call(provider, action), idempotency_key="host-key")
+        for field in ("approval_id", "tool_version", "idempotency_key"):
+            with pytest.raises(ValueError):
+                adapter.handle(tool_call(provider, name, {**parameters, field: "1"}))
+        with pytest.raises(ValueError):
+            adapter.handle(call, approval_id="private")
+        with pytest.raises(ValueError):
+            adapter.handle(call, idempotency_key="key")
+        reply = adapter.handle(call)
+        assert requests == ["/api/v1/simulate"]
+        assert isinstance(reply.result, SimulationResult)
+        assert reply.result.policy_version == "private"
+        assert json.loads(reply.output["output" if provider == "openai" else "content"]) == {
+            "mode": "SIMULATION", "decision": decision, "reason_codes": ["POLICY_CHECK"],
+        }
+
+
+def test_simulation_contract_mismatch_never_falls_back_to_execution():
+    paths = []
+
+    def mismatch(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={
+            "mode": "SIMULATION", "decision": "ALLOW", "reason_codes": ["POLICY_ALLOW"],
+            "explanation": "Allowed", "policy_version": "v1", "tool_version": "1", "side_effect": "read_only",
+        })
+
+    with client(mismatch) as sdk:
+        adapter = ModelAdapter(sdk, "openai", allowed_tools=("simulate_refund", "execute_refund"))
+        with pytest.raises(VerityGridError, match="Unexpected tool contract"):
+            adapter.handle(tool_call("openai", "simulate_refund"))
+    assert paths == ["/api/v1/simulate"]
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)

@@ -195,6 +195,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Let hosts opt into order reads for OpenAI, Anthropic and Ollama, enforce the selected tools at dispatch and keep execution IDs out of model replies.
   - [x] Let a host pause an order lookup for human review and resume the original model call with a single-use approval.
   - [x] Offer opt-in MCP order review and retrieval tools with server-held approval IDs and separate human review.
+  - [x] Let hosts offer order and refund simulations to OpenAI, Anthropic and Ollama independently of verification, reads and execution.
 - [x] 13.7 Show tenant tool registrations, permission keys, versions and side effects. Let administrators enable or disable existing registrations with audited, version-checked changes.
 - [x] 13.8 Run local Python examples for contract reads, policy simulation, denied refunds, human review and exact retries against a disposable gateway.
 - [x] 13.9 Validate refund tenant isolation, input denial, policy changes, concurrent approval use and recovery after provider commit on SQLite and PostgreSQL. See the [validation scenarios](IMPLEMENTATION_PLAN.md#139-refund-security-concurrency-and-recovery-validation).

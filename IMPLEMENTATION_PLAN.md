@@ -457,6 +457,12 @@ After PR #85, the local stdio gateway can enable two tools with `VERITYGRID_MCP_
 
 Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extra installed to check discovery, private replies, mismatched calls, expiry, eviction and transport errors.
 
+### Phase 13.6 follow-up — Model policy simulation
+
+Hosts can opt into `simulate_order_status` and `simulate_refund` independently by passing `allowed_tools` to `ModelAdapter`. Both use the existing v1 SDK simulation checks. The model receives the simulation mode, decision and reason codes. A simulation-only selection excludes advisory verification and execution.
+
+Run `python -m pytest -q sdk/python/tests/test_model_adapters.py` for provider schemas, tool selection, private fields and contract mismatch handling.
+
 ### Phase 13.4 follow-up — Reviewer dashboard for order lookups
 
 After PR #86, the reviewer queue identifies order lookups and refunds by tool contract. Reviewers see the agent, session, policy, expiry and scope of the requested action. Only an exact v1 read contract with the expected approval reason offers **Approve one lookup**. The dashboard uses the existing reviewer endpoints and never performs a lookup. The **Used** label reflects `consumed_at` independently of execution success.
