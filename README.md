@@ -256,7 +256,11 @@ Newly registered and rotated credentials default to a 24-hour lifetime and both 
 
 For a **simulation-only credential**, send `{"scopes":["simulate"],"expires_in_hours":1}` as the rotation body or as `credential_options` at registration. This allows policy dry runs for orders and refunds. The gateway rejects recorded verification, order reads, approval requests, refunds and retrieval of cached execution results with that key.
 
-Specify the restricted scope on every rotation. Rotating without options, including through the current dashboard, restores the default `verify` and `execute` scopes.
+In **Agents & policies**, choose **Register agent** or select an agent and choose **Rotate credential**. Set **Credential access** and a lifetime of 1–720 whole hours. Registration defaults to **Verify and execute** for 24 hours. Rotation requires a fresh access choice and starts at 24 hours. Check the agent, scopes and lifetime in the confirmation before replacing the key.
+
+Choose **Simulation only** for dry runs, **Verify only** to also record advisory decisions, or **Execute only** for protected actions without either policy check endpoint. **Simulate and execute** permits dry runs and protected actions without advisory verification. Execution always rechecks policy. Deploy the gateway with `simulate` scope support before selecting either option that explicitly requests it.
+
+When rotating through the API, specify the restricted scope on every rotation. Omitting options restores the default `verify` and `execute` scopes.
 
 ### Try a proposed policy
 

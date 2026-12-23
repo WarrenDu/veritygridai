@@ -5,6 +5,63 @@ import os
 from playwright.sync_api import expect, sync_playwright
 
 
+def exercise_credentials(page):
+    access = page.get_by_label("Credential access")
+    hours = page.get_by_label("Lifetime in hours")
+    rotate = page.get_by_role("button", name="Rotate credential")
+    rotate.click()
+    expect(access).to_have_value("")
+    assert not access.evaluate("field => field.checkValidity()")
+    access.select_option("verify")
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    rotate.click()
+    expect(access).to_have_value("")
+    access.select_option("simulate")
+    for invalid in ("0", "721", "1.5"):
+        hours.fill(invalid)
+        assert not hours.evaluate("field => field.checkValidity()")
+    hours.fill("1")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    prompts = []
+
+    def confirm(dialog):
+        prompts.append(dialog.message)
+        dialog.accept()
+
+    def replacement(route):
+        assert route.request.method == "POST"
+        assert route.request.post_data_json == {"scopes": ["simulate"], "expires_in_hours": 1}
+        route.fulfill(json={"id": "agent-permitted", "name": "Permitted Refund Agent", "active": True,
+                            "credential": "fixture-replacement-key", "scopes": ["simulate"]})
+
+    page.route("**/agents/agent-permitted/rotate?*", replacement, times=1)
+    page.once("dialog", confirm)
+    page.get_by_role("button", name="Confirm rotation").click()
+    expect(page.get_by_label("New credential")).to_have_value("fixture-replacement-key")
+    assert len(prompts) == 1 and all(part in prompts[0] for part in ("agent-permitted", "simulate", "1 h"))
+    page.get_by_role("button", name="Register agent").click()
+    expect(page.get_by_label("New credential")).to_have_count(0)
+    expect(access).to_have_value("verify,execute")
+    expect(hours).to_have_value("24")
+    page.get_by_label("Agent name").fill("Lookup tester")
+    page.get_by_label("Initial credential").fill("fixture-registration-key")
+    access.select_option("simulate,execute")
+    hours.fill("720")
+
+    def registration(route):
+        assert route.request.method == "POST"
+        assert route.request.post_data_json == {
+            "organization_id": "demo-org", "name": "Lookup tester", "credential": "fixture-registration-key",
+            "credential_options": {"scopes": ["simulate", "execute"], "expires_in_hours": 720},
+        }
+        route.fulfill(status=409, json={"detail": "Registration fixture rejected"})
+
+    page.route("**/api/agents?*", registration, times=1)
+    page.get_by_role("button", name="Register", exact=True).click()
+    expect(page.get_by_role("main").get_by_role("alert")).to_contain_text("Registration fixture rejected")
+    expect(access).to_have_value("simulate,execute")
+
+
 def exercise(browser, width):
     page = browser.new_page(viewport={"width": width, "height": 850})
     page.set_default_timeout(8000)
@@ -262,6 +319,7 @@ def exercise(browser, width):
                 assert json.loads(source.input_value())["allow_orders"] == []
                 shared.get_by_label("Shared allow list").select_option("all")
                 assert json.loads(source.input_value())["allow_orders"] is None
+                exercise_credentials(page)
             if title == "Tools":
                 card = page.get_by_role("region", name="issue_refund")
                 expect(card).to_contain_text("financial")

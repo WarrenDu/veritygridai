@@ -7,6 +7,33 @@ import BudgetSummary from "./budget-summary";
 import PolicyEditor from "./policy-editor";
 
 const pageSize = 20;
+const accessLevels = [
+  ["verify,execute", "Verify and execute"],
+  ["simulate", "Simulation only"],
+  ["verify", "Verify only"],
+  ["execute", "Execute only"],
+  ["simulate,execute", "Simulate and execute"],
+];
+
+function CredentialFields({ rotating = false, busy }) {
+  return <fieldset className="credential-options" disabled={busy}>
+    <legend>{rotating ? "Replacement credential" : "Credential settings"}</legend>
+    <label>Credential access
+      <select name="access" required defaultValue={rotating ? "" : "verify,execute"}>
+        {rotating && <option value="" disabled>Choose access</option>}
+        {accessLevels.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    <p className="muted">Verify includes simulations and records advisory decisions. Execute permits order reads and refunds subject to policy.</p>
+    <label>Lifetime in hours
+      <input name="hours" type="number" required min="1" max="720" step="1" defaultValue="24" />
+    </label>
+  </fieldset>;
+}
+
+function credentialOptions(fields) {
+  return { scopes: fields.get("access").split(","), expires_in_hours: Number(fields.get("hours")) };
+}
 
 export default function AgentsPage() {
   const [session, setSession] = useState(null);
@@ -15,6 +42,7 @@ export default function AgentsPage() {
   const [selected, setSelected] = useState(null);
   const [credential, setCredential] = useState("");
   const [registering, setRegistering] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -49,6 +77,7 @@ export default function AgentsPage() {
   function choose(agent) {
     setCredential("");
     setRegistering(false);
+    setRotating(false);
     setError("");
     setNotice("");
     setSelected(agent);
@@ -63,7 +92,10 @@ export default function AgentsPage() {
       if (!name) throw new Error("Enter an agent name.");
       const agent = await gatewayRequest(session, "agents", {
         method: "POST",
-        body: { organization_id: session.organization, name, credential: fields.get("credential") },
+        body: {
+          organization_id: session.organization, name, credential: fields.get("credential"),
+          credential_options: credentialOptions(fields),
+        },
       });
       form.reset();
       choose(agent);
@@ -72,15 +104,23 @@ export default function AgentsPage() {
     });
   }
 
-  function changeAgent(action) {
+  function rotate(event) {
+    event.preventDefault();
+    changeAgent("rotate", credentialOptions(new FormData(event.currentTarget)));
+  }
+
+  function changeAgent(action, options) {
     const prompt = action === "rotate"
-      ? "Replace this agent’s credential? Its current credential will stop working."
+      ? `Replace the credential for ${selected.name} (${selected.id})? Its current credential will stop working. New scopes: ${options.scopes.join(", ")}. Lifetime: ${options.expires_in_hours} h.`
       : "Disable this agent? It will lose access to protected tools.";
     if (!window.confirm(prompt)) return;
     run(async () => {
-      const updated = await gatewayRequest(session, `agents/${encodeURIComponent(selected.id)}/${action}`, { method: "POST" });
+      const updated = await gatewayRequest(session, `agents/${encodeURIComponent(selected.id)}/${action}`, {
+        method: "POST", body: options,
+      });
       const { credential: replacement, ...agent } = updated;
       setSelected(agent);
+      setRotating(false);
       setCredential(replacement ?? "");
       setAgents((current) => current.map((row) => row.id === agent.id ? agent : row));
       setNotice(action === "rotate" ? "Credential rotated." : "Agent disabled.");
@@ -123,16 +163,23 @@ export default function AgentsPage() {
               <h2>Register an agent</h2>
               <label>Agent name<input name="name" required /></label>
               <label>Initial credential<input name="credential" type="password" autoComplete="new-password" minLength={16} required /></label>
+              <CredentialFields busy={busy} />
               <div className="review-actions">
                 <button type="button" disabled={busy} onClick={() => setRegistering(false)}>Cancel</button>
                 <button className="primary" disabled={busy}>Register</button>
               </div>
             </form> : selected ? <>
               <h2>{selected.name}</h2><p className="agent-id">{selected.id}</p>
-              <div className="review-actions agent-actions">
-                <button disabled={busy || !selected.active} onClick={() => changeAgent("rotate")}>Rotate credential</button>
+              {rotating ? <form className="stack" method="post" onSubmit={rotate}>
+                <CredentialFields rotating busy={busy} />
+                <div className="review-actions agent-actions">
+                  <button type="button" disabled={busy} onClick={() => setRotating(false)}>Cancel</button>
+                  <button className="primary" disabled={busy}>Confirm rotation</button>
+                </div>
+              </form> : <div className="review-actions agent-actions">
+                <button disabled={busy || !selected.active} onClick={() => setRotating(true)}>Rotate credential</button>
                 <button className="danger" disabled={busy || !selected.active} onClick={() => changeAgent("disable")}>Disable agent</button>
-              </div>
+              </div>}
               {credential && <div className="credential">
                 <label>New credential<input value={credential} readOnly onFocus={(event) => event.target.select()} /></label>
                 <p>Save this credential before leaving this agent.</p>

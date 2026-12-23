@@ -463,6 +463,12 @@ Administrators can issue a `simulate` scope through the existing registration an
 
 Run `python -m pytest -q tests/test_credentials.py tests/test_refund_gateway.py` from `backend`. Set `VERITYGRID_TEST_REDIS_URL` to a disposable Redis instance to include the shared quota check.
 
+### Phase 13.5 follow-up — Dashboard credential settings
+
+The registration and rotation forms use the gateway credential options from PR #95. Registration retains the gateway defaults. Rotation starts with no access selected and asks the administrator to confirm the agent, scopes and lifetime. The dashboard sends registration options under `credential_options` and rotation options as the request body.
+
+The operator browser checks cover access selection, lifetime bounds, cancellation, confirmation, request bodies and rejected registration at desktop and mobile widths.
+
 ### Phase 13.6 follow-up — Model policy simulation
 
 Hosts can opt into `simulate_order_status` and `simulate_refund` independently by passing `allowed_tools` to `ModelAdapter`. Both use the existing v1 SDK simulation checks. The model receives the simulation mode, decision and reason codes. A simulation-only selection excludes advisory verification and execution.
