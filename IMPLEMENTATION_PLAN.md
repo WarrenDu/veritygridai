@@ -486,3 +486,9 @@ Run `npm test` in `dashboard` to check list editing and preservation of other po
 After PR #90, the dashboard supports up to 10 scenarios per preview. Each scenario can test a lookup, a refund or both. The dashboard evaluates one scenario at a time against the same draft through the existing preview route, with up to two requests in flight. Results stay in input order. A failed request stops the run without presenting an incomplete summary. Scenarios stay in the editor and are excluded from published policies.
 
 Run `npm test` in `dashboard` for mixed outcomes, request limits and failure handling. The operator browser checks cover duplication, removal, editing and responsive layouts.
+
+### Phase 13.2 follow-up — Agent-specific permissions
+
+After PR #91, administrators can edit the selected agent's order lookup and refund entries in `agent_allows` and `agent_denies`. The builder shows the combined tool permission before category, order and spending checks. Either explicit denial takes precedence. Changing an entry clears previous preview results and preserves other agents and tools.
+
+Run `npm test` in `dashboard` for all nine permission combinations and conflicting JSON entries. The operator browser checks exercise the combined permission, draft preview payload and removal of a grant on desktop and mobile.

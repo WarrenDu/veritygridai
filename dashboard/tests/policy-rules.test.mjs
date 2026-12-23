@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { builderRules, permission, setOrderList, setPermission, setRestriction } from "../app/agents/policy-rules.mjs";
+import { builderRules, combinedPermission, permission, setAgentPermission, setOrderList, setPermission, setRestriction } from "../app/agents/policy-rules.mjs";
 
 const rules = {
   allow_tools: ["issue_refund", "other"], deny_tools: ["issue_refund"],
@@ -9,6 +9,31 @@ const rules = {
   tool_order_scopes: { issue_refund: { allow_orders: ["ORDER-1"] } },
   daily_limit: "200.00", monthly_limit: null, approval_threshold: "0.00",
 };
+
+test("either explicit denial wins over a general or agent grant", () => {
+  for (const general of ["unset", "allow", "deny"]) {
+    for (const agent of ["unset", "allow", "deny"]) {
+      const base = setPermission(rules, "issue_refund", general);
+      const draft = setAgentPermission(base, "current", "issue_refund", agent);
+      assert.equal(permission(draft, "issue_refund", "current"), agent);
+      const expected = general === "deny" || agent === "deny" ? "deny" :
+        general === "allow" || agent === "allow" ? "allow" : "unset";
+      assert.equal(combinedPermission(draft, "issue_refund", "current"), expected);
+      assert.deepEqual(setAgentPermission(draft, "current", "issue_refund", "unset"), base);
+    }
+  }
+});
+
+test("editing conflicting agent rules preserves unrelated tools and other agents", () => {
+  const draft = { ...rules, agent_allows: { ...rules.agent_allows, current: ["other", "get_order_status"] } };
+  assert.equal(permission(draft, "get_order_status", "current"), "deny");
+  const grant = setAgentPermission(draft, "current", "get_order_status", "allow");
+  assert.equal("agent_denies" in grant, false);
+  assert.deepEqual(grant.agent_allows, draft.agent_allows);
+  const reset = setAgentPermission(grant, "current", "get_order_status", "unset");
+  assert.deepEqual(reset.agent_allows, { other: ["issue_refund"], current: ["other"] });
+  assert.deepEqual(draft.agent_denies, { current: ["get_order_status"] });
+});
 
 test("removing the last allowed order keeps the restriction until explicitly cleared", () => {
   const empty = setOrderList(rules, "issue_refund", "allow_orders", []);
