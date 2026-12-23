@@ -678,6 +678,9 @@ From the repository root, install the Python SDK with `python -m pip install "./
 | `VERITYGRID_AGENT_KEY` | Agent credential, supplied through the MCP client's secret environment |
 | `VERITYGRID_SESSION_ID` | Stable session ID for the operation, including approval and retries |
 | `VERITYGRID_MCP_READ_REVIEWS` | Optional. Set to `1` to expose the two reviewed order lookup tools. Disabled by default. |
+| `VERITYGRID_MCP_SIMULATION_ONLY` | Optional. Set to `1` for policy dry runs only. Omit or set to `0` for standard operation. Any other value stops startup. |
+
+For **simulation-only access**, set `VERITYGRID_MCP_SIMULATION_ONLY=1` in the MCP process environment and restart it. Check that the client lists only `simulate_order_status` and `simulate_refund`. This setting takes precedence over `VERITYGRID_MCP_READ_REVIEWS`. Neither simulation reads an order, records a verification, opens an approval or issues a refund. The setting limits this MCP process only. Keep the agent key private because its gateway permissions remain unchanged.
 
 All tools use the configured agent identity. For refunds, pass the amount as a positive decimal string.
 
