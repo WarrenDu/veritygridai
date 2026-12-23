@@ -160,6 +160,23 @@ def exercise(browser, width):
             expect(disconnect).to_be_visible()
             if title == "Agents & policies":
                 page.get_by_role("button", name="Permitted Refund Agent").click()
+                status = page.get_by_role("region", name="Credential status")
+                expect(status).to_contain_text("No scope or expiration record")
+                refresh = status.get_by_role("button", name="Refresh status")
+                endpoint = "**/agents/agent-permitted/credential-status?*"
+                snapshot = {"status": "ACTIVE", "scopes": ["simulate"],
+                            "checked_at": "2026-01-02T03:04:05Z", "expires_at": "2026-01-02T04:04:05Z"}
+                page.route(endpoint, lambda route: route.fulfill(json=snapshot), times=1)
+                refresh.click()
+                expect(status).to_contain_text("Granted scopes: simulate")
+                expect(status).to_contain_text("Expiration:")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.route(endpoint, lambda route: route.fulfill(status=503, json={}), times=1)
+                refresh.click()
+                expect(status.get_by_role("alert")).to_be_visible()
+                expect(status).not_to_contain_text("Granted scopes")
+                refresh.click()
+                expect(status).to_contain_text("No scope or expiration record")
                 editor = page.locator(".policy-editor")
                 mode = editor.get_by_role("combobox", name="Action", exact=True)
                 expect(mode).to_have_value("issue_refund")

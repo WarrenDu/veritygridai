@@ -457,6 +457,12 @@ After PR #85, the local stdio gateway can enable two tools with `VERITYGRID_MCP_
 
 Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extra installed to check discovery, private replies, mismatched calls, expiry, eviction and transport errors.
 
+### Phase 13.4 follow-up — Agent credential status
+
+The admin-only credential status endpoint reads the agent and grant in one tenant-scoped query. It excludes credential hashes and returns a UTC snapshot with caching disabled. The dashboard requests a fresh snapshot on selection, rotation, disablement or manual refresh and clears old results if a refresh fails.
+
+Run `python -m pytest -q tests/test_refund_gateway.py -k credential_status` from `backend` for authorization, legacy grants, rotation, expiry and disablement. The operator browser checks cover refresh failures and recovery at desktop and mobile widths.
+
 ### Phase 13.5 follow-up — Simulation-only agent credentials
 
 Administrators can issue a `simulate` scope through the existing registration and rotation APIs. A grant containing only this scope permits active policy simulation. Verification still requires `verify` and execution still requires `execute`, including cached retries. Existing `verify` credentials retain simulation access. Both policy checks use the same verification quota. The grant stores scopes in the existing JSON column.

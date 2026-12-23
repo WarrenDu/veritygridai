@@ -12,11 +12,11 @@ from sqlalchemy.orm import Session
 
 from .audit import append_audit
 from .controls import read_organization_control
-from .credentials import CredentialOptions, issue_grant
+from .credentials import CredentialOptions, Scope, issue_grant
 from .db import get_db, get_write_db
 from .evaluation import run_evaluation
 from .models import (
-    Agent, ApprovalRequest, AuditRecord, DownstreamRefund, ExecutionRecord, Organization, OrganizationControl, Policy,
+    Agent, ApprovalRequest, AuditRecord, CredentialGrant, DownstreamRefund, ExecutionRecord, Organization, OrganizationControl, Policy,
     RegisteredTool, VerificationDecision, utcnow,
 )
 from .operators import bearer, require_operator
@@ -271,6 +271,41 @@ def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50,
     agents = db.scalars(select(Agent).filter_by(organization_id=organization_id).order_by(Agent.id)
                         .limit(limit).offset(offset))
     return [agent_details(agent) for agent in agents]
+
+
+class CredentialStatus(BaseModel):
+    status: Literal["ACTIVE", "EXPIRED", "DISABLED", "LEGACY"]
+    scopes: list[Scope] | None
+    expires_at: datetime | None
+    checked_at: datetime
+
+
+@router.get("/agents/{agent_id}/credential-status")
+def credential_status(
+    agent_id: str, organization_id: str, response: Response, auth: Auth, db: ReadDB,
+) -> CredentialStatus:
+    require_operator(organization_id, "ADMIN", auth)
+    row = db.execute(
+        select(Agent.active, Agent.disabled_at, CredentialGrant.scopes, CredentialGrant.expires_at)
+        .outerjoin(CredentialGrant, CredentialGrant.agent_id == Agent.id)
+        .where(Agent.organization_id == organization_id, Agent.id == agent_id)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Agent not found")
+    response.headers["Cache-Control"] = "no-store"
+    now = utcnow()
+    expiry = row.expires_at
+    if expiry is not None and expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    if not row.active or row.disabled_at is not None:
+        status = "DISABLED"
+    elif expiry is None:
+        status = "LEGACY"
+    elif expiry <= now:
+        status = "EXPIRED"
+    else:
+        status = "ACTIVE"
+    return CredentialStatus(status=status, scopes=row.scopes, expires_at=expiry, checked_at=now)
 
 
 class RefundBudgetPeriod(BaseModel):
