@@ -4,22 +4,25 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from . import OrderStatusResult, Result, VerityGrid
+from . import OrderStatusResult, Result, SimulationResult, VerityGrid
 
 
 Provider = Literal["openai", "anthropic", "ollama"]
-ToolName = Literal["verify_refund", "execute_refund", "get_order_status"]
+ToolName = Literal["verify_refund", "execute_refund", "get_order_status", "simulate_refund", "simulate_order_status"]
+ToolResult = Result | OrderStatusResult | SimulationResult
 
 _TOOLS = {
     "verify_refund": "Check synthetic refund policy without executing or opening an approval.",
     "execute_refund": "Submit a synthetic refund for enforcement. Only SUCCEEDED confirms a refund.",
     "get_order_status": "Read a synthetic order status. Only SUCCEEDED confirms the current status.",
+    "simulate_refund": "Preview refund policy without issuing a refund or requesting approval.",
+    "simulate_order_status": "Preview lookup policy without reading the order or requesting approval.",
 }
 
 
 def _parameters(name: str) -> dict[str, Any]:
     properties = {"order_id": {"type": "string", "description": "Order identifier, e.g. ORDER-1024."}}
-    if name == "get_order_status":
+    if name in ("get_order_status", "simulate_order_status"):
         properties["order_id"]["pattern"] = r"^ORDER-[0-9]{1,12}$"
     else:
         properties["amount"] = {"type": "string", "description": "Positive decimal string, e.g. 50.00."}
@@ -46,7 +49,7 @@ def _unique_arguments(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class ToolReply:
-    result: Result | OrderStatusResult
+    result: ToolResult
     output: dict[str, str]
 
 
@@ -145,8 +148,15 @@ class ModelAdapter:
     ) -> ToolReply:
         """Handle one complete call. The host supplies execution keys and approved IDs."""
         name, parameters, reference = self._parse(call)
-        result: Result | OrderStatusResult
-        if name == "get_order_status":
+        result: ToolResult
+        if name in ("simulate_refund", "simulate_order_status"):
+            if idempotency_key is not None or approval_id is not None:
+                raise ValueError("Simulation does not accept execution keys or approvals")
+            result = self._client.simulate(
+                tool="issue_refund" if name == "simulate_refund" else "get_order_status",
+                parameters=parameters,
+            )
+        elif name == "get_order_status":
             if approval_id is not None:
                 raise ValueError("Use handle_reviewed_read for an approved order lookup")
             result = self._client.get_order_status(
@@ -166,10 +176,13 @@ class ModelAdapter:
             raise ValueError("Unsupported model tool")
         return self._reply(reference, result)
 
-    def _reply(self, reference: str, result: Result | OrderStatusResult) -> ToolReply:
+    def _reply(self, reference: str, result: ToolResult) -> ToolReply:
         # Keep execution IDs, approvals and raw downstream results in the host.
-        if isinstance(result, OrderStatusResult):
-            public: dict[str, Any] = {"decision": result.decision, "execution_status": result.execution_status}
+        public: dict[str, Any]
+        if isinstance(result, SimulationResult):
+            public = {"mode": result.mode, "decision": result.decision, "reason_codes": result.reason_codes}
+        elif isinstance(result, OrderStatusResult):
+            public = {"decision": result.decision, "execution_status": result.execution_status}
             if result.order_status is not None:
                 public["order_status"] = result.order_status
             else:
