@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from .models import CredentialGrant, utcnow
 
 
-Scope = Literal["verify", "execute"]
+Scope = Literal["simulate", "verify", "execute"]
 
 
 class CredentialOptions(BaseModel):
@@ -20,7 +20,9 @@ def grant_allows(grant: CredentialGrant, scope: Scope, now: datetime) -> bool:
     expires_at = grant.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
-    return now < expires_at and scope in grant.scopes
+    # Existing verification grants include dry runs. The reverse would permit writes.
+    allowed = scope in grant.scopes or (scope == "simulate" and "verify" in grant.scopes)
+    return now < expires_at and allowed
 
 
 def issue_grant(db: Session, agent_id: str, options: CredentialOptions) -> CredentialGrant:

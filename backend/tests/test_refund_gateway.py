@@ -2044,6 +2044,54 @@ def test_admin_audit_pagination_returns_redacted_events():
         assert api.get(f"{url}&event=tool_executed&after_sequence={second[0]['sequence']}", headers=ADMIN).json() == []
 
 
+def test_simulation_only_rotation_blocks_verification_execution_and_cached_retries():
+    from app.models import CredentialGrant, VerificationDecision, utcnow
+
+    with client() as api:
+        original = refund_payload()
+        assert api.post("/api/v1/execute", json=original).json()["execution_status"] == "SUCCEEDED"
+        rotated = api.post(
+            "/api/v1/agents/agent-permitted/rotate?organization_id=demo-org",
+            headers=ADMIN, json={"scopes": ["simulate"], "expires_in_hours": 1},
+        ).json()
+        assert rotated["scopes"] == ["simulate"]
+        headers = {"Authorization": "Bearer " + rotated["credential"]}
+        action = refund_payload(credential=rotated["credential"])
+        payload = {k: v for k, v in action.items() if k not in {"credential", "idempotency_key"}}
+        with db.SessionLocal() as session:
+            before = session.query(VerificationDecision).count()
+        result = api.post("/api/v1/simulate", json=payload, headers=headers).json()
+        assert (result["mode"], result["decision"]) == ("SIMULATION", "ALLOW")
+        assert api.post("/api/v1/verify", json=payload, headers=headers).status_code == 401
+        for request in (action, refund_payload(credential=rotated["credential"], idempotency_key="new")):
+            denied = api.post("/api/v1/execute", json=request).json()
+            assert denied["reason_codes"] == ["INVALID_CREDENTIAL"]
+            assert "execution" not in denied
+        with db.SessionLocal.begin() as session:
+            assert session.query(VerificationDecision).count() == before
+            session.get(CredentialGrant, "agent-permitted").expires_at = utcnow()
+        assert api.post("/api/v1/simulate", json=payload, headers=headers).status_code == 401
+
+
+def test_registered_simulation_only_agent_can_check_lookup_policy_without_reading():
+    with client() as api:
+        credential = "simulation-fixture-key"
+        agent = api.post("/api/v1/agents", headers=ADMIN, json={
+            "organization_id": "demo-org", "name": "Dry runs", "credential": credential,
+            "credential_options": {"scopes": ["simulate"]},
+        }).json()
+        headers = {"Authorization": "Bearer " + credential}
+        request = {
+            "organization_id": "demo-org", "agent_id": agent["id"], "session_id": "session-1",
+            "tool_name": "get_order_status", "parameters": {"order_id": "ORDER-1024"},
+        }
+        result = api.post("/api/v1/simulate", json=request, headers=headers).json()
+        assert (result["mode"], result["decision"]) == ("SIMULATION", "BLOCK")
+        assert api.post("/api/v1/verify", json=request, headers=headers).status_code == 401
+        action = {**request, "credential": credential, "idempotency_key": "read"}
+        assert api.post("/api/v1/execute", json=action).json()["reason_codes"] == ["INVALID_CREDENTIAL"]
+
+
 def test_credential_scope_and_expiration_gate_both_routes(monkeypatch):
     from app.models import CredentialGrant, utcnow
 

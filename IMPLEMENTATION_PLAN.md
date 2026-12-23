@@ -457,6 +457,12 @@ After PR #85, the local stdio gateway can enable two tools with `VERITYGRID_MCP_
 
 Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extra installed to check discovery, private replies, mismatched calls, expiry, eviction and transport errors.
 
+### Phase 13.5 follow-up — Simulation-only agent credentials
+
+Administrators can issue a `simulate` scope through the existing registration and rotation APIs. A grant containing only this scope permits active policy simulation. Verification still requires `verify` and execution still requires `execute`, including cached retries. Existing `verify` credentials retain simulation access. Both policy checks use the same verification quota. The grant stores scopes in the existing JSON column.
+
+Run `python -m pytest -q tests/test_credentials.py tests/test_refund_gateway.py` from `backend`. Set `VERITYGRID_TEST_REDIS_URL` to a disposable Redis instance to include the shared quota check.
+
 ### Phase 13.6 follow-up — Model policy simulation
 
 Hosts can opt into `simulate_order_status` and `simulate_refund` independently by passing `allowed_tools` to `ModelAdapter`. Both use the existing v1 SDK simulation checks. The model receives the simulation mode, decision and reason codes. A simulation-only selection excludes advisory verification and execution.

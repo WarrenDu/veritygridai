@@ -86,7 +86,8 @@ class Gateway:
         if not valid:
             return None
         if self.check_rate_limit is not None:
-            self.check_rate_limit(agent.organization_id, agent.id, scope)
+            # Dry runs and advisory checks share the existing verification quota.
+            self.check_rate_limit(agent.organization_id, agent.id, "verify" if scope == "simulate" else scope)
         return agent
 
     def verify(
