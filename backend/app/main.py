@@ -311,9 +311,11 @@ def register_agent(
     return {"id": agent.id, "organization_id": agent.organization_id, "name": agent.name, "active": agent.active}
 
 
-def verification_gateway(payload: VerificationRequest, request: Request, auth: Auth, db: Session) -> Gateway:
+def verification_gateway(
+    payload: VerificationRequest, request: Request, auth: Auth, db: Session, *, scope: Literal["verify", "simulate"],
+) -> Gateway:
     gateway = agent_gateway(request, db)
-    if auth is None or gateway.authenticate(payload.organization_id, payload.agent_id, auth.credentials, "verify") is None:
+    if auth is None or gateway.authenticate(payload.organization_id, payload.agent_id, auth.credentials, scope) is None:
         raise HTTPException(401, "Agent authentication required", headers={"WWW-Authenticate": "Bearer"})
     return gateway
 
@@ -321,7 +323,7 @@ def verification_gateway(payload: VerificationRequest, request: Request, auth: A
 @app.post("/api/v1/simulate", response_model=SimulationResponse)
 def simulate(payload: VerificationRequest, request: Request, auth: Auth, db: ReadDB) -> dict:
     """Evaluate the active policy without recording a decision or authorizing execution."""
-    gateway = verification_gateway(payload, request, auth, db)
+    gateway = verification_gateway(payload, request, auth, db, scope="simulate")
     return gateway.simulate(
         payload.organization_id, payload.agent_id, payload.session_id, payload.tool_name, payload.parameters,
     )
@@ -332,7 +334,7 @@ def verify(
     payload: VerificationRequest, request: Request, auth: Auth,
     db: Session = Depends(get_write_db, scope="function"),
 ) -> dict:
-    gateway = verification_gateway(payload, request, auth, db)
+    gateway = verification_gateway(payload, request, auth, db, scope="verify")
     return gateway.verify(
         payload.organization_id,
         payload.agent_id,

@@ -62,7 +62,7 @@ The expected refund statuses are `SUCCEEDED`, `BLOCKED`, and `BLOCKED` with `REQ
 
 ## Simulate a refund policy
 
-Use `POST /api/v1/simulate` to check the active policy without creating a decision, audit event, approval, reservation or refund. It accepts the same request and agent bearer token as `/verify` and shares its rate limit. Try this against the local demo.
+Use `POST /api/v1/simulate` to check the active policy without creating a decision, audit event, approval, reservation or refund. It accepts an agent bearer token with `simulate` or `verify` scope and shares the request format and rate limit of `/verify`. Try this against the local demo.
 
 ```powershell
 $body = @{
@@ -253,6 +253,10 @@ Call `client.audit_records(admin_token=..., after_sequence=0, limit=50)` from op
 The activity endpoint returns newest records first and accepts `limit` (1–100) and `offset`. Each entry includes its source record ID, type, timestamp, and outcome. Tool-related entries also include the tool name. Approval entries show the stored status at the time the page is read. Activity summaries omit request parameters and credentials.
 
 Newly registered and rotated credentials default to a 24-hour lifetime and both `verify` and `execute` scopes. To issue a one-hour advisory credential, send `{"scopes":["verify"],"expires_in_hours":1}` as the rotation body or as `credential_options` in the registration body. Lifetimes range from 1 to 720 hours. Agent policies still control which tools and actions the agent can use. Existing credentials retain their previous behavior until an admin rotates or disables them.
+
+For a **simulation-only credential**, send `{"scopes":["simulate"],"expires_in_hours":1}` as the rotation body or as `credential_options` at registration. This allows policy dry runs for orders and refunds. The gateway rejects recorded verification, order reads, approval requests, refunds and retrieval of cached execution results with that key.
+
+Specify the restricted scope on every rotation. Rotating without options, including through the current dashboard, restores the default `verify` and `execute` scopes.
 
 ### Try a proposed policy
 
