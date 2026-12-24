@@ -497,6 +497,12 @@ The administrator agent list accepts an optional credential status filter. The g
 
 Run `python -m pytest -q tests/test_refund_gateway.py -k credential_filters` from `backend` for time boundaries, isolation, disabled agents and pagination. The operator browser checks exercise filtering and selection at four widths.
 
+### Phase 13.6 follow-up — SDK credential status
+
+The Python SDK reads the configured agent's credential status with a per-call administrator token. It validates scope names, grant presence and expiration against the gateway check time. Disabled agents can retain a grant or have no stored grant. The SDK never retries with the agent key.
+
+Run `python -m pytest -q sdk/python/tests/test_client.py sdk/python/tests/test_local_examples.py` to check response handling and the [read-only gateway example](examples/read_policy.py).
+
 ### Phase 13.6 follow-up — Model policy simulation
 
 Hosts can opt into `simulate_order_status` and `simulate_refund` independently by passing `allowed_tools` to `ModelAdapter`. Both use the existing v1 SDK simulation checks. The model receives the simulation mode, decision and reason codes. A simulation-only selection excludes advisory verification and execution.

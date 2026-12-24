@@ -152,7 +152,18 @@ print(simulation.decision, simulation.reason_codes, simulation.policy_version)
 
 `SimulationResult` includes the resolved tool version and side effect. Both can be absent when the gateway blocks before resolving a contract. The SDK checks the selected version and side effect against the requested tool, either `issue_refund` v1 or `get_order_status` v1. Unsupported requests raise `ValueError` locally. Unexpected responses and HTTP failures raise `VerityGridError` without falling back to a recorded verification. A policy block returns a normal simulation result.
 
-In an operator process with an open SDK client, use an admin token scoped to the client's organization. After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
+In an operator process, use an administrator token scoped to the SDK client's organization to check the configured agent's current credential grant.
+
+```python
+snapshot = client.credential_status(admin_token=os.environ["VERITYGRID_DEMO_ADMIN_TOKEN"])
+print(snapshot.status, snapshot.checked_at)
+if snapshot.expires_at is not None:
+    print(snapshot.scopes, snapshot.expires_at)
+```
+
+Each call returns a fresh `CredentialStatus` with UTC timestamps. Status is `ACTIVE`, `EXPIRED`, `DISABLED` or `LEGACY`. An agent without a stored grant has `None` for both scopes and expiration. The method uses only the administrator token, so it cannot confirm that a locally held agent key still works. Keep the token in operator code.
+
+After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
 
 ```python
 admin_token = os.environ["VERITYGRID_DEMO_ADMIN_TOKEN"]

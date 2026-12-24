@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass, fields
+from datetime import datetime, timezone
 from typing import Any, Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -99,6 +100,48 @@ class SimulationResult:
         return cls(**data)
 
 
+@dataclass(frozen=True)
+class CredentialStatus:
+    """An administrator's snapshot of the configured agent's current grant."""
+
+    status: Literal["ACTIVE", "EXPIRED", "DISABLED", "LEGACY"]
+    scopes: tuple[Literal["simulate", "verify", "execute"], ...] | None
+    expires_at: datetime | None
+    checked_at: datetime
+
+    @staticmethod
+    def _timestamp(value: Any) -> datetime:
+        if not isinstance(value, str):
+            raise ValueError
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            raise ValueError
+        return parsed.astimezone(timezone.utc)
+
+    @classmethod
+    def from_response(cls, data: dict[str, Any]) -> "CredentialStatus":
+        if data.keys() != {field.name for field in fields(cls)}:
+            raise VerityGridError("Invalid credential status response")
+        status, scopes = data["status"], data["scopes"]
+        try:
+            checked = cls._timestamp(data["checked_at"])
+            expiry = cls._timestamp(data["expires_at"]) if data["expires_at"] is not None else None
+        except (ValueError, OverflowError):
+            raise VerityGridError("Invalid credential status response") from None
+        if scopes is None and expiry is None and status in ("LEGACY", "DISABLED"):
+            return cls(status, None, None, checked)
+        if (
+            expiry is None or status not in ("ACTIVE", "EXPIRED", "DISABLED")
+            or not isinstance(scopes, list) or not scopes
+            or any(scope not in ("simulate", "verify", "execute") for scope in scopes)
+            or len(set(scopes)) != len(scopes)
+            or (status == "ACTIVE" and expiry <= checked)
+            or (status == "EXPIRED" and expiry > checked)
+        ):
+            raise VerityGridError("Invalid credential status response")
+        return cls(status, tuple(scopes), expiry, checked)
+
+
 class VerityGrid:
     def __init__(
         self,
@@ -195,6 +238,14 @@ class VerityGrid:
         if not isinstance(data, dict):
             raise VerityGridError("Invalid gateway response")
         return data
+
+    def credential_status(self, *, admin_token: str) -> CredentialStatus:
+        """Read the configured agent's grant using only an organization administrator token."""
+        if not isinstance(admin_token, str) or not admin_token.strip():
+            raise ValueError("An administrator token is required")
+        agent = quote(self._identity["agent_id"], safe="")
+        data = self._operator_request("GET", f"/api/v1/agents/{agent}/credential-status", admin_token)
+        return CredentialStatus.from_response(data)
 
     def audit_records(
         self, *, admin_token: str, after_sequence: int = 0, limit: int = 50,

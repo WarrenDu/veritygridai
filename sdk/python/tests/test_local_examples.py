@@ -30,6 +30,7 @@ def run_example(script, tmp_path, choice=""):
 def test_read_policy_example(tmp_path):
     result = run_example("read_policy.py", tmp_path)
     assert result.returncode == 0, result.stderr
+    assert "Agent credential status: LEGACY" in result.stdout
     assert "Contract: synthetic-refund v1" in result.stdout
     assert "SIMULATION $50.00: ALLOW" in result.stdout
     assert "SIMULATION $150.00: REQUIRE_APPROVAL" in result.stdout
