@@ -271,6 +271,20 @@ Choose **Simulation only** for dry runs, **Verify only** to also record advisory
 
 When rotating through the API, specify the restricted scope on every rotation. Omitting options restores the default `verify` and `execute` scopes.
 
+### Check credential expiration from a trusted host
+
+From `backend`, set `VERITYGRID_DATABASE_URL` to the intended database and run the read-only check for one organization.
+
+```sh
+python -m app.credential_report --organization example-org --confirm-organization example-org
+```
+
+The JSON report counts active agents, expired credentials, credentials expiring within 24 hours and legacy agents with no stored grant. Disabled agents are excluded. The gateway counts an expiration exactly at check time as expired and includes the full 24-hour endpoint in `expiring_24h`.
+
+Exit code 3 means at least one credential has expired or expires within 24 hours. Exit code 0 means neither condition applies. Legacy agents alone do not trigger code 3. Other exit codes indicate a failed check. No credentials are changed.
+
+Optionally add `--metrics-dir /var/lib/veritygrid/credential-metrics` to publish `veritygrid_credentials.prom` for the Prometheus node exporter textfile collector. Use an existing restricted directory and a dedicated scrape target per organization. The five gauges use the prefix `veritygrid_credentials_` followed by `active_agents`, `expired`, `expiring_24h`, `legacy` and `last_check_timestamp_seconds`. Neither output includes agent or organization IDs. Successful checks, including code 3, replace the snapshot atomically. Monitor snapshot age because a failed check leaves the previous file in place.
+
 ### Try a proposed policy
 
 With the backend running, open the verification playground and enter the configured demo admin token. Run the prefilled refund example for an `ALLOW` decision, then try `150.00` for `REQUIRE_APPROVAL` or `501.00` for `BLOCK`. The results show the policy engine's explanation and reason codes. [Verification Playground](http://localhost:8000/playground)

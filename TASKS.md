@@ -183,6 +183,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Bind refund writes to a server-owned contract, require explicit idempotency and replay capabilities, and recheck the reservation after downstream calls.
   - [x] Review the [synthetic order read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) and add an opt-in tenant-scoped status adapter with reauthorization on every retry.
 - [ ] 13.4 Approval and audit integration
+  - [x] Report active agent credential expiration on a trusted host and optionally publish per-organization totals to the node exporter textfile collector.
   - [x] Show administrators a tenant-scoped credential status snapshot with grant scopes, expiration and disabled or legacy state.
   - [x] Record issued scopes and expiration at registration and compare previous and replacement grants in the rotation audit history.
   - [x] Capture the refund contract and approval reason for reviewers, recheck the approved action at execution, and link approval consumption to the execution decision and result.
