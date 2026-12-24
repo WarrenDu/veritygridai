@@ -6,7 +6,9 @@ from local_gateway import demo_agent, local_gateway
 def main():
     with local_gateway(order_status_demo=True) as (api, admin, _), demo_agent(api, "approval") as client:
         # The operator reads evidence requirements and previews rules. The agent only simulates.
-        snapshot = client.credential_status(admin_token=admin)
+        legacy = client.list_agents(admin_token=admin, credential_status="legacy")
+        agent = next(item for item in legacy if item.id == "agent-approval")
+        snapshot = client.credential_status(admin_token=admin, agent_id=agent.id)
         print(f"Agent credential status: {snapshot.status}")
         contract = client.get_task_contract(admin_token=admin, contract_id="synthetic-refund", version=1)
         print(f"Contract: {contract['contract_id']} v{contract['version']}")
