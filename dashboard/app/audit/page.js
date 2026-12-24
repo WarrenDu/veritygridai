@@ -28,6 +28,31 @@ function eventName(event) {
   return typeof event === "string" ? event.replaceAll("_", " ") : "Audit event";
 }
 
+function GrantDetails({ label, grant }) {
+  if (grant === null) return <><dt>{label}</dt><dd>Legacy credential with no stored grant</dd></>;
+  if (!Array.isArray(grant?.scopes) || !grant.scopes.every(scope => typeof scope === "string") ||
+      !Number.isFinite(Date.parse(grant.expires_at))) {
+    return <><dt>{label}</dt><dd>Grant details unavailable</dd></>;
+  }
+  return <>
+    <dt>{label}</dt><dd>{grant.scopes.join(", ")}</dd>
+    <dt>Expiration</dt><dd><time dateTime={grant.expires_at}>{new Date(grant.expires_at).toUTCString()}</time></dd>
+  </>;
+}
+
+function CredentialChange({ payload }) {
+  const rotated = payload.event === "agent_credential_rotated";
+  if (!rotated && payload.event !== "agent_registered") return null;
+  return <section aria-label="Credential change">
+    <h3>Credential change</h3>
+    <dl>
+      <dt>Agent</dt><dd>{payload.agent_id}</dd>
+      {rotated && <GrantDetails label="Previous scopes" grant={payload.previous_grant} />}
+      <GrantDetails label="Issued scopes" grant={payload.grant} />
+    </dl>
+  </section>;
+}
+
 export default function AuditHistory() {
   const [session, setSession] = useState(null);
   const [page, setPage] = useState({ records: [], nextCursor: null });
@@ -131,6 +156,7 @@ export default function AuditHistory() {
                 <dt>Previous hash</dt><dd className="hash">{selected.previous_hash}</dd>
                 <dt>Record hash</dt><dd className="hash">{selected.record_hash}</dd>
               </dl>
+              <CredentialChange payload={selected.payload} />
               <h3>Event payload</h3>
               <pre>{JSON.stringify(selected.payload, null, 2)}</pre>
             </> : <div className="detail-empty"><h2>Record details</h2><p>Select an event to see its stored payload and hashes.</p></div>}

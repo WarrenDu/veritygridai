@@ -2044,6 +2044,39 @@ def test_admin_audit_pagination_returns_redacted_events():
         assert api.get(f"{url}&event=tool_executed&after_sequence={second[0]['sequence']}", headers=ADMIN).json() == []
 
 
+def test_credential_audit_preserves_grants_across_rotations_without_secrets():
+    from datetime import datetime
+
+    tenant = {"organization_id": "demo-org"}
+    initial = "private-registration-fixture"
+    with client() as api:
+        agent = api.post("/api/v1/agents", headers=ADMIN, json={
+            **tenant, "name": "Dry runs", "credential": initial,
+            "credential_options": {"scopes": ["simulate"], "expires_in_hours": 1},
+        }).json()
+        path = f"/api/v1/agents/{agent['id']}"
+        status = api.get(path + "/credential-status", params=tenant, headers=ADMIN).json()
+        first = api.post(path + "/rotate", params=tenant, headers=ADMIN).json()
+        second = api.post(path + "/rotate", params=tenant, headers=ADMIN, json={"scopes": ["verify"]}).json()
+        records = "/api/v1/audit/records"
+        assert api.get(records, params=tenant, headers=REVIEWER).status_code == 401
+        audit = api.get(records, params=tenant, headers=ADMIN)
+        for secret in (initial, first["credential"], second["credential"], "credential_hash"):
+            assert secret not in audit.text
+        registered, rotated, latest = [
+            row["payload"] for row in audit.json() if row["payload"].get("agent_id") == agent["id"]
+        ]
+        assert registered == {"event": "agent_registered", "agent_id": agent["id"], "grant": rotated["previous_grant"]}
+        assert registered["grant"]["scopes"] == ["simulate"]
+        assert latest["previous_grant"] == rotated["grant"]
+        assert rotated["grant"]["scopes"] == ["execute", "verify"]
+        assert latest["grant"]["scopes"] == ["verify"]
+        for event, issued in ((registered, status), (rotated, first), (latest, second)):
+            assert set(event["grant"]) == {"scopes", "expires_at"}
+            assert datetime.fromisoformat(event["grant"]["expires_at"]) == datetime.fromisoformat(issued["expires_at"])
+        assert api.get("/api/v1/audit/verify", params=tenant, headers=ADMIN).json()["valid"]
+
+
 def test_credential_status_is_private_tenant_scoped_and_tracks_grant_lifecycle(monkeypatch):
     from datetime import datetime, timezone
     from app import management
@@ -2066,6 +2099,9 @@ def test_credential_status_is_private_tenant_scoped_and_tracks_grant_lifecycle(m
         assert rotated["credential"] not in active.text
         assert active.json()["status"] == "ACTIVE"
         assert active.json()["scopes"] == ["simulate"]
+        rotations = api.get("/api/v1/audit/records?organization_id=demo-org&event=agent_credential_rotated",
+                            headers=ADMIN).json()
+        assert rotations[-1]["payload"]["previous_grant"] is None
         expiry = datetime.fromisoformat(active.json()["expires_at"])
         assert expiry.tzinfo == timezone.utc and expiry == datetime.fromisoformat(rotated["expires_at"])
         assert datetime.fromisoformat(active.json()["checked_at"]) < expiry

@@ -398,6 +398,27 @@ def exercise(browser, width):
                 submit.click()
                 expect(disconnect).to_be_visible()
             if title == "Audit history":
+                event = {"event": "agent_credential_rotated", "agent_id": "agent-permitted"}
+                previous = {"scopes": ["simulate"], "expires_at": "2026-01-01T12:00:00+00:00"}
+                grant = {"scopes": ["execute", "verify"], "expires_at": "2026-01-02T12:00:00+00:00"}
+                records = [
+                    {"id": str(i), "sequence": i, "created_at": "2026-01-01T11:00:00Z", "payload": payload}
+                    for i, payload in enumerate((event, {**event, "previous_grant": None, "grant": previous},
+                                                 {**event, "previous_grant": previous, "grant": grant}), 1)
+                ]
+                page.route("**/audit/records?*event=agent_credential_rotated",
+                           lambda route: route.fulfill(json=records), times=1)
+                page.get_by_label("Event type").select_option("agent_credential_rotated")
+                change = page.get_by_role("region", name="Credential change")
+                page.get_by_role("button", name="Inspect event 1, Credential rotated").click()
+                expect(change).to_contain_text("Grant details unavailable")
+                page.get_by_role("button", name="Inspect event 2, Credential rotated").click()
+                expect(change).to_contain_text("Legacy credential with no stored grant")
+                page.get_by_role("button", name="Inspect event 3, Credential rotated").click()
+                expect(change).to_contain_text("simulate")
+                expect(change).to_contain_text("execute, verify")
+                expect(change.locator("time")).to_have_count(2)
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                 with page.expect_response("**/audit/records?*event=approval_consumed") as result:
                     page.get_by_label("Event type").select_option(label="Approval consumed")
                 assert result.value.ok

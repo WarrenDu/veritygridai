@@ -463,6 +463,12 @@ The admin-only credential status endpoint reads the agent and grant in one tenan
 
 Run `python -m pytest -q tests/test_refund_gateway.py -k credential_status` from `backend` for authorization, legacy grants, rotation, expiry and disablement. The operator browser checks cover refresh failures and recovery at desktop and mobile widths.
 
+### Phase 13.4 follow-up — Credential grant history
+
+After PR #97, new registration and rotation audit events include a `grant` snapshot with sorted scopes and UTC expiration. Rotation also captures `previous_grant` before replacing the grant in the same transaction. A null previous grant identifies a legacy credential. Older records omit these fields and remain unchanged. The dashboard reads each event independently of the agent's current status.
+
+Run `python -m pytest -q tests/test_refund_gateway.py -k "credential_audit or credential_status"` from `backend` for repeated rotations, legacy credentials, secret exclusion and chain verification. The operator browser checks cover earlier records and both sides of a rotation.
+
 ### Phase 13.5 follow-up — Simulation-only agent credentials
 
 Administrators can issue a `simulate` scope through the existing registration and rotation APIs. A grant containing only this scope permits active policy simulation. Verification still requires `verify` and execution still requires `execute`, including cached retries. Existing `verify` credentials retain simulation access. Both policy checks use the same verification quota. The grant stores scopes in the existing JSON column.
