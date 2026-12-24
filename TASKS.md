@@ -192,6 +192,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 - [x] 13.5 Simulate the active policy through `POST /api/v1/simulate`, check parity with verification and keep simulation separate from execution evidence.
   - [x] Issue simulation-only credentials at registration and rotation while preserving verification access and the shared rate limit.
   - [x] Let dashboard administrators select credential access and lifetime at registration and require an explicit access choice on rotation.
+  - [x] Filter active agents by expired, expiring within 24 hours or legacy credentials before pagination.
 - [ ] 13.6 SDK and MCP expansion
   - [x] Expose refund v1 simulation in Python and MCP with contract validation, separate simulation results and server-configured MCP credentials.
   - [x] Add order status simulation to Python and MCP and check the side effect against the requested tool.

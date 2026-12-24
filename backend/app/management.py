@@ -266,10 +266,25 @@ def agent_details(agent: Agent) -> dict:
 
 
 @router.get("/agents")
-def list_agents(organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0) -> list[dict]:
+def list_agents(
+    organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0,
+    credential_status: Literal["expired", "expiring", "legacy"] | None = None,
+) -> list[dict]:
     require_operator(organization_id, "ADMIN", auth)
-    agents = db.scalars(select(Agent).filter_by(organization_id=organization_id).order_by(Agent.id)
-                        .limit(limit).offset(offset))
+    query = select(Agent).where(Agent.organization_id == organization_id)
+    if credential_status is not None:
+        query = query.outerjoin(CredentialGrant, CredentialGrant.agent_id == Agent.id).where(
+            Agent.active.is_(True), Agent.disabled_at.is_(None),
+        )
+        now = utcnow()
+        if credential_status == "legacy":
+            query = query.where(CredentialGrant.agent_id.is_(None))
+        elif credential_status == "expired":
+            query = query.where(CredentialGrant.expires_at <= now)
+        else:
+            query = query.where(CredentialGrant.expires_at > now,
+                                CredentialGrant.expires_at <= now + timedelta(hours=24))
+    agents = db.scalars(query.order_by(Agent.id).limit(limit).offset(offset))
     return [agent_details(agent) for agent in agents]
 
 

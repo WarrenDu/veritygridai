@@ -2202,6 +2202,50 @@ def test_expired_execute_credential_cannot_retrieve_cached_result():
         assert "execution" not in response
 
 
+def test_agent_credential_filters_apply_before_pagination_and_exclude_disabled_agents(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app import management
+    from app.models import Agent, CredentialGrant, Organization
+
+    now = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(management, "utcnow", lambda: now)
+    with client() as api:
+        with db.SessionLocal.begin() as session:
+            session.add(Organization(id="other-org", name="Another organization"))
+            session.flush()
+            for name, seconds in [
+                ("past", -1), ("boundary", 0), ("soon", 1), ("tomorrow", 86400), ("later", 86401),
+                ("inactive", -1), ("disabled", 1), ("foreign", 1), ("legacy", None), ("disabled-legacy", None),
+            ]:
+                session.add(Agent(
+                    id=name, name=name, organization_id="other-org" if name == "foreign" else "demo-org",
+                    credential_hash="private-hash", active=name != "inactive",
+                    disabled_at=now if name.startswith("disabled") else None,
+                ))
+                session.flush()
+                if seconds is not None:
+                    session.add(CredentialGrant(agent_id=name, scopes=["simulate"],
+                                                expires_at=now + timedelta(seconds=seconds)))
+
+        path = "/api/v1/agents?organization_id=demo-org"
+
+        def ids(status, **paging):
+            response = api.get("/api/v1/agents", headers=ADMIN, params={
+                "organization_id": "demo-org", "credential_status": status, **paging,
+            })
+            assert response.status_code == 200
+            assert "private-hash" not in response.text
+            return [agent["id"] for agent in response.json()]
+
+        assert ids("expired") == ["boundary", "past"]
+        assert ids("expiring") == ["soon", "tomorrow"]
+        assert ids("expiring", limit=1, offset=1) == ["tomorrow"]
+        assert "legacy" in ids("legacy") and "disabled-legacy" not in ids("legacy")
+        assert "inactive" in {row["id"] for row in api.get(path, headers=ADMIN).json()}
+        assert api.get(path + "&credential_status=invalid", headers=ADMIN).status_code == 422
+        assert api.get(path + "&credential_status=expired", headers=REVIEWER).status_code == 401
+
+
 def test_admin_can_page_agent_activity_without_exposing_credentials_or_other_agents():
     with client() as api:
         tenant = {"organization_id": "demo-org"}

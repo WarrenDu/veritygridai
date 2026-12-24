@@ -40,6 +40,7 @@ export default function AgentsPage() {
   const [session, setSession] = useState(null);
   const [agents, setAgents] = useState([]);
   const [offset, setOffset] = useState(0);
+  const [credentialFilter, setCredentialFilter] = useState("");
   const [selected, setSelected] = useState(null);
   const [credential, setCredential] = useState("");
   const [registering, setRegistering] = useState(false);
@@ -62,10 +63,13 @@ export default function AgentsPage() {
     }
   }
 
-  async function loadAgents(connection, start) {
-    const page = await gatewayRequest(connection, "agents", { query: { offset: start, limit: pageSize + 1 } });
+  async function loadAgents(connection, start, filter = credentialFilter) {
+    const query = { offset: start, limit: pageSize + 1 };
+    if (filter) query.credential_status = filter;
+    const page = await gatewayRequest(connection, "agents", { query });
     setAgents(page);
     setOffset(start);
+    setCredentialFilter(filter);
   }
 
   function connect(connection) {
@@ -101,7 +105,7 @@ export default function AgentsPage() {
       form.reset();
       choose(agent);
       setNotice("Agent registered. Publish a policy to authorize its tools.");
-      await loadAgents(session, 0);
+      await loadAgents(session, 0, "");
     });
   }
 
@@ -125,6 +129,7 @@ export default function AgentsPage() {
       setCredential(replacement ?? "");
       setAgents((current) => current.map((row) => row.id === agent.id ? agent : row));
       setNotice(action === "rotate" ? "Credential rotated." : "Agent disabled.");
+      if (credentialFilter) await loadAgents(session, 0);
     });
   }
 
@@ -132,6 +137,7 @@ export default function AgentsPage() {
     choose(null);
     setSession(null);
     setAgents([]);
+    setCredentialFilter("");
   }
 
   return <>
@@ -147,12 +153,22 @@ export default function AgentsPage() {
         {notice && <p className="notice" role="status">{notice}</p>}
         <div className="workspace agent-workspace">
           <section className="panel" aria-label="Agents">
+            <label className="agent-filter">Credential filter
+              <select disabled={busy} value={credentialFilter}
+                onChange={event => run(() => loadAgents(session, 0, event.target.value))}>
+                <option value="">All agents</option>
+                <option value="expired">Expired</option>
+                <option value="expiring">Expires within 24 hours</option>
+                <option value="legacy">Legacy (no grant)</option>
+              </select>
+            </label>
+            {credentialFilter && <p className="muted">Only active agents are listed. Select an agent to check its credential.</p>}
             {agents.length ? <table><thead><tr><th scope="col">Agent</th><th scope="col">Status</th></tr></thead>
               <tbody>{agents.slice(0, pageSize).map((agent) => <tr key={agent.id} data-selected={selected?.id === agent.id}>
                 <td><button className="row-link" disabled={busy} aria-pressed={selected?.id === agent.id}
                   onClick={() => choose(agent)}>{agent.name}</button><small>{agent.id}</small></td>
                 <td><span className={`badge ${agent.active ? "approved" : "rejected"}`}>{agent.active ? "Active" : "Disabled"}</span></td>
-              </tr>)}</tbody></table> : <div className="empty"><h2>No agents found</h2></div>}
+              </tr>)}</tbody></table> : <div className="empty"><h2>{credentialFilter ? "No matching agents" : "No agents found"}</h2></div>}
             {(offset > 0 || agents.length > pageSize) && <div className="pagination">
               <button disabled={busy || offset === 0} onClick={() => run(() => loadAgents(session, offset - pageSize))}>Previous</button>
               <span>Page {offset / pageSize + 1}</span>

@@ -94,6 +94,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .operator-nav a { color: #dce6f6; text-decoration: none; padding: .45rem .55rem; border-radius: 6px; }
 .operator-nav a:hover, .operator-nav a[aria-current="page"] { background: #283f60; color: white; }
 .agent-workspace { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+.agent-filter { display: block; margin: 1rem 1rem 0; }
+.agent-filter + .muted { margin: 0 1rem 1rem; font-size: .9rem; }
 .agent-id, .muted, .credential p { color: var(--muted); overflow-wrap: anywhere; }
 .agent-actions { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 1rem; }
 .stack { display: grid; gap: .9rem; }
@@ -114,7 +116,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .policy-builder p { font-size: .9rem; margin-block: .4rem; }
 .credential-options { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 7px; padding: .8rem; }
 .credential-options p { font-size: .9rem; }
-.credential-options select, .policy-editor select { display: block; margin: .45rem 0 .8rem; width: 100%; padding: .6rem; font: inherit; color: var(--ink); background: white; border: 1px solid #bfcbd8; border-radius: 7px; }
+.agent-filter select, .credential-options select, .policy-editor select { display: block; margin: .45rem 0 .8rem; width: 100%; padding: .6rem; font: inherit; color: var(--ink); background: white; border: 1px solid #bfcbd8; border-radius: 7px; }
 .policy-editor .form-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
 .policy-builder .form-columns { align-items: end; }
 .policy-builder select { margin-bottom: 0; }
