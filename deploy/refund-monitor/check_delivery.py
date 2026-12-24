@@ -55,7 +55,9 @@ def stop(process):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reviewers", action="store_true", help="Exercise reviewer cleanup alerts with disposable SQLite")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reviewers", action="store_true", help="Exercise reviewer cleanup alerts with disposable SQLite")
+    mode.add_argument("--credentials", action="store_true", help="Exercise credential expiration alerts with disposable SQLite")
     args = parser.parse_args()
     with ExitStack() as stack:
         root = Path(stack.enter_context(TemporaryDirectory()))
@@ -88,11 +90,18 @@ def main():
 
         metrics = root / "metrics"
         metrics.mkdir()
-        if args.reviewers:
-            from reviewer_drill import rehearsal
-            job = "veritygrid-reviewers"
-            rules = HERE / "reviewer-alerts.yml"
-            names = ("ReviewerCheckStale", "ReviewerCleanupOverdue", "ReviewerMultipleBatches")
+        recover = None
+        if args.credentials or args.reviewers:
+            if args.credentials:
+                from credential_drill import rehearsal
+                job = "veritygrid-credentials"
+                rules = HERE / "credential-alerts.yml"
+                names = ("CredentialCheckStale", "AgentCredentialsExpired", "AgentCredentialsExpiringSoon")
+            else:
+                from reviewer_drill import rehearsal
+                job = "veritygrid-reviewers"
+                rules = HERE / "reviewer-alerts.yml"
+                names = ("ReviewerCheckStale", "ReviewerCleanupOverdue", "ReviewerMultipleBatches")
             receiver.snapshot, recover = stack.enter_context(rehearsal(metrics))
             exporter = f"127.0.0.1:{receiver.server_port}"
         else:
@@ -122,7 +131,7 @@ def main():
         start("prometheus", "--config.file=prometheus.json", "--storage.tsdb.path=prometheus-data")
         print("Waiting for firing notifications", flush=True)
         await_delivery("firing", 200)
-        if args.reviewers:
+        if recover is not None:
             recover()
         else:
             publish_metrics(metrics, {"holds": 0, "events": 0, "due": 0, "needs_review": 0}, datetime.now(timezone.utc))

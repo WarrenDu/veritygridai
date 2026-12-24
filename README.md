@@ -285,6 +285,8 @@ Exit code 3 means at least one credential has expired or expires within 24 hours
 
 Optionally add `--metrics-dir /var/lib/veritygrid/credential-metrics` to publish `veritygrid_credentials.prom` for the Prometheus node exporter textfile collector. Use an existing restricted directory and a dedicated scrape target per organization. The five gauges use the prefix `veritygrid_credentials_` followed by `active_agents`, `expired`, `expiring_24h`, `legacy` and `last_check_timestamp_seconds`. Neither output includes agent or organization IDs. Successful checks, including code 3, replace the snapshot atomically. Monitor snapshot age because a failed check leaves the previous file in place.
 
+See the [credential alert rules and local delivery rehearsal](deploy/refund-monitor/README.md#credential-expiration-alerts) to check upcoming expirations, expired credentials and missed reports.
+
 ### Try a proposed policy
 
 With the backend running, open the verification playground and enter the configured demo admin token. Run the prefilled refund example for an `ALLOW` decision, then try `150.00` for `REQUIRE_APPROVAL` or `501.00` for `BLOCK`. The results show the policy engine's explanation and reason codes. [Verification Playground](http://localhost:8000/playground)

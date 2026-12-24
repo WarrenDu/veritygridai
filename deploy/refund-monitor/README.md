@@ -4,6 +4,28 @@ The Ubuntu guest runs the refund worker on a systemd timer against its own synth
 
 The guest does not use Stripe keys, the Windows gateway database or live payments. Its inbox and monitoring stack share a failure domain. If the PC sleeps or the guest stops, the inbox cannot report that outage. Use an independent monitoring host and external receiver before relying on this for real payments.
 
+## Credential expiration alerts
+
+The optional [credential report](../../README.md#check-credential-expiration-from-a-trusted-host) writes one aggregate snapshot per organization. For this example, run the report once a minute with a dedicated textfile collector target per organization. Treat exit code 3 as a completed check with credentials needing attention. Scrape under the job name `veritygrid-credentials` and include `credential-alerts.yml` in Prometheus `rule_files`. Keep a mapping from each instance to its organization.
+
+| Alert | Operator action |
+| --- | --- |
+| `AgentCredentialsExpiringSoon` | Use **Expires within 24 hours** in **Agents & policies** and plan replacement with each agent owner. |
+| `AgentCredentialsExpired` | Review **Expired** agents and confirm which should regain access before rotating credentials. |
+| `CredentialCheckStale` | Check the report schedule, timestamp, file permissions and target availability. Verify the report again before acting on old counts. |
+
+The stale alert fires after a minute of failed scrapes, missing timestamps, a missing job or a snapshot older than five minutes. If a single target disappears from service discovery while others remain, monitor your expected target inventory separately. Legacy credentials alone do not trigger these rules.
+
+To rehearse locally, use a development shell with backend dependencies, `promtool`, `prometheus` and `alertmanager` on PATH. From the repository root run
+
+```sh
+promtool check rules deploy/refund-monitor/credential-alerts.yml
+promtool test rules deploy/refund-monitor/credential-alerts.test.yml
+python deploy/refund-monitor/check_delivery.py --credentials
+```
+
+The drill uses in-memory SQLite, a temporary metrics directory and a loopback receiver. It publishes a ten-minute-old report with one expired credential and one expiring soon. After all three firing notifications arrive, it extends the synthetic deadlines and publishes a fresh report. The drill waits for three resolved notifications. It installs no timer and sends no external notifications.
+
 ## Reviewer cleanup rehearsal
 
 From the repository root with backend dependencies installed, put `promtool`, `prometheus` and `alertmanager` (or `prometheus-alertmanager`) on PATH. Use a development shell without deployment credentials. Run the reviewer variant of the existing loopback delivery check separately from the refund demo.
