@@ -270,6 +270,8 @@ The [interactive API docs](http://localhost:8000/docs) expose these endpoints un
 
 Call `client.audit_records(admin_token=..., after_sequence=0, limit=50)` from operator code. Pass the last returned sequence to fetch the next page. Keep the admin token in operator code, outside agent configuration.
 
+Under **Agents & policies**, select an agent and expand **Agent activity** to see policy decisions, approvals, executions and credential changes. Use **Older** and **Newer** to move five records at a time. **Refresh activity** returns to the newest page. Rotating the credential or disabling the agent from this panel also reloads the newest page. Selecting another agent closes the history.
+
 The activity endpoint returns newest records first and accepts `limit` (1–100) and `offset`. Each entry includes its source record ID, type, timestamp, and outcome. Tool-related entries also include the tool name. Approval entries show the stored status at the time the page is read. Activity summaries omit request parameters and credentials.
 
 Newly registered and rotated credentials default to a 24-hour lifetime and both `verify` and `execute` scopes. To issue a one-hour advisory credential, send `{"scopes":["verify"],"expires_in_hours":1}` as the rotation body or as `credential_options` in the registration body. Lifetimes range from 1 to 720 hours. Agent policies still control which tools and actions the agent can use. Existing credentials retain their previous behavior until an admin rotates or disables them.
