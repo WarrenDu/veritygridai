@@ -25,6 +25,14 @@ def grant_allows(grant: CredentialGrant, scope: Scope, now: datetime) -> bool:
     return now < expires_at and allowed
 
 
+def grant_snapshot(grant: CredentialGrant) -> dict:
+    """Copy only the grant metadata before a rotation replaces it in the session."""
+    expiry = grant.expires_at
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    return {"scopes": sorted(grant.scopes), "expires_at": expiry.astimezone(timezone.utc).isoformat()}
+
+
 def issue_grant(db: Session, agent_id: str, options: CredentialOptions) -> CredentialGrant:
     grant = CredentialGrant(
         agent_id=agent_id,

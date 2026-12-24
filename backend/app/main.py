@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from .audit import append_audit, verified_audit_head
 from .audit_checkpoints import checkpoint_summary
 from .config import settings
-from .credentials import issue_grant
+from .credentials import grant_snapshot, issue_grant
 from .db import Base, SessionLocal, engine, get_db, get_write_db, lock_writes
 from .environment import SyntheticRefundEnvironment
 from .gateway import Gateway
@@ -305,9 +305,10 @@ def register_agent(
     )
     db.add(agent)
     db.flush()
-    issue_grant(db, agent.id, payload.credential_options)
-    append_audit(db, agent.organization_id, {"event": "agent_registered", "agent_id": agent.id},
-                 operator_id=operator_id)
+    grant = issue_grant(db, agent.id, payload.credential_options)
+    append_audit(db, agent.organization_id, {
+        "event": "agent_registered", "agent_id": agent.id, "grant": grant_snapshot(grant),
+    }, operator_id=operator_id)
     return {"id": agent.id, "organization_id": agent.organization_id, "name": agent.name, "active": agent.active}
 
 

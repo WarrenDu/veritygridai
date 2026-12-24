@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from .audit import append_audit
 from .controls import read_organization_control
-from .credentials import CredentialOptions, Scope, issue_grant
+from .credentials import CredentialOptions, Scope, grant_snapshot, issue_grant
 from .db import get_db, get_write_db
 from .evaluation import run_evaluation
 from .models import (
@@ -551,11 +551,15 @@ def rotate_agent(
     agent = find_agent(db, organization_id, agent_id)
     if not agent.active or agent.disabled_at is not None:
         raise HTTPException(409, "Agent is disabled")
+    existing = db.get(CredentialGrant, agent.id)
+    previous = grant_snapshot(existing) if existing is not None else None
     credential = token_urlsafe(32)
     agent.credential_hash = bcrypt.hashpw(credential.encode(), bcrypt.gensalt()).decode()
     grant = issue_grant(db, agent.id, options or CredentialOptions())
-    append_audit(db, organization_id, {"event": "agent_credential_rotated", "agent_id": agent.id},
-                 operator_id=operator_id)
+    append_audit(db, organization_id, {
+        "event": "agent_credential_rotated", "agent_id": agent.id,
+        "previous_grant": previous, "grant": grant_snapshot(grant),
+    }, operator_id=operator_id)
     response.headers["Cache-Control"] = "no-store"
     return {**agent_details(agent), "credential": credential, "scopes": grant.scopes, "expires_at": grant.expires_at}
 
