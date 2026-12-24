@@ -475,6 +475,12 @@ The registration and rotation forms use the gateway credential options from PR #
 
 The operator browser checks cover access selection, lifetime bounds, cancellation, confirmation, request bodies and rejected registration at desktop and mobile widths.
 
+### Phase 13.5 follow-up — Credential expiration filters
+
+The administrator agent list accepts an optional credential status filter. The gateway checks tenant and active state, applies the expiration window or missing-grant condition, then pages by agent ID. The dashboard keeps the selected detail panel open when a filter changes or a rotation removes the agent from the list.
+
+Run `python -m pytest -q tests/test_refund_gateway.py -k credential_filters` from `backend` for time boundaries, isolation, disabled agents and pagination. The operator browser checks exercise filtering and selection at four widths.
+
 ### Phase 13.6 follow-up — Model policy simulation
 
 Hosts can opt into `simulate_order_status` and `simulate_refund` independently by passing `allowed_tools` to `ModelAdapter`. Both use the existing v1 SDK simulation checks. The model receives the simulation mode, decision and reason codes. A simulation-only selection excludes advisory verification and execution.

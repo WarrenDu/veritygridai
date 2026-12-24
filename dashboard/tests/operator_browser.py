@@ -216,9 +216,21 @@ def exercise(browser, width):
             submit.click()
             expect(disconnect).to_be_visible()
             if title == "Agents & policies":
+                credential_filter = page.get_by_label("Credential filter")
+                expect(credential_filter).to_have_value("")
+                credential_filter.select_option("expired")
+                expect(page.get_by_text("No matching agents")).to_be_visible()
+                credential_filter.select_option("legacy")
+                expect(credential_filter).to_have_value("legacy")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                 page.get_by_role("button", name="Permitted Refund Agent").click()
                 status = page.get_by_role("region", name="Credential status")
                 expect(status).to_contain_text("No scope or expiration record")
+                credential_filter.select_option("expiring")
+                expect(page.get_by_text("No matching agents")).to_be_visible()
+                expect(status).to_be_visible()
+                credential_filter.select_option(value="")
+                expect(credential_filter).to_have_value("")
                 refresh = status.get_by_role("button", name="Refresh status")
                 endpoint = "**/agents/agent-permitted/credential-status?*"
                 snapshot = {"status": "ACTIVE", "scopes": ["simulate"],

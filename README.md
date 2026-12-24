@@ -192,6 +192,10 @@ To use a different backend address, set `VERITYGRID_GATEWAY_URL` before starting
 
 Open **Agents & policies** and connect with an organization admin token to register agents, rotate credentials, or disable agents. Select an agent to inspect its policy versions, preview draft rules, or publish a new version. The credential returned after rotation is shown until you hide it, switch agents, or leave the page.
 
+Use **Credential filter** to find active agents with expired credentials, credentials expiring within 24 hours, or legacy credentials without a stored grant. **All agents** includes disabled agents. Filters apply across all pages and preserve the open agent's details. Use **Refresh agents** to recheck the time window. Rotation and disablement refresh a filtered list automatically.
+
+The admin endpoint `GET /api/v1/agents` accepts `credential_status=expired`, `expiring` or `legacy` alongside `organization_id`. The gateway counts credentials expiring exactly now as expired and includes the full 24-hour endpoint in the upcoming window.
+
 Use the visual builder to edit the selected agent's draft.
 
 1. Under **Tool permissions**, set order lookup and refund access independently. **No grant** removes the tool from both general lists, so an agent-specific grant can still allow it. **Explicit deny** overrides any grant.
