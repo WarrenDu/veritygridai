@@ -457,6 +457,12 @@ After PR #85, the local stdio gateway can enable two tools with `VERITYGRID_MCP_
 
 Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extra installed to check discovery, private replies, mismatched calls, expiry, eviction and transport errors.
 
+### Phase 13.4 follow-up — Credential expiration monitoring
+
+The [trusted-host credential report](README.md#check-credential-expiration-from-a-trusted-host) counts active agents and credential expiration categories in one read-only query. It distinguishes an empty organization from an unknown one. Optional metrics contain aggregate counts and a check timestamp. Operators choose the schedule and monitoring target.
+
+Run `python -m pytest -q tests/test_credential_report.py tests/test_credentials.py` from `backend`. Tests cover tenant isolation, expiration boundaries, disabled and legacy agents, exit codes and preservation of the last successful metrics file after a failed check.
+
 ### Phase 13.4 follow-up — Agent credential status
 
 The admin-only credential status endpoint reads the agent and grant in one tenant-scoped query. It excludes credential hashes and returns a UTC snapshot with caching disabled. The dashboard requests a fresh snapshot on selection, rotation, disablement or manual refresh and clears old results if a refresh fails.
