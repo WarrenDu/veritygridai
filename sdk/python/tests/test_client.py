@@ -1,10 +1,11 @@
 import json
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from veritygrid import SimulationResult, VerityGrid, VerityGridError
+from veritygrid import CredentialStatus, SimulationResult, VerityGrid, VerityGridError
 
 
 def client(handler):
@@ -202,6 +203,70 @@ def test_http_error_preserves_status_without_echoing_response():
             sdk.verify(tool="issue_refund", parameters={})
     assert error.value.status_code == 401
     assert "sensitive error detail" not in str(error.value)
+
+
+CHECKED = "2026-12-02T12:00:00Z"
+ACTIVE = {"status": "ACTIVE", "scopes": ["simulate"], "checked_at": CHECKED,
+          "expires_at": "2026-12-02T08:00:00-05:00"}
+
+
+def test_credential_status_uses_admin_only_and_rechecks_each_time():
+    responses = iter([ACTIVE, {**ACTIVE, "status": "EXPIRED", "checked_at": "2026-12-02T13:00:00Z"}])
+
+    def respond(request):
+        assert request.method == "GET" and not request.content
+        assert request.url.path == "/api/v1/agents/agent-approval/credential-status"
+        assert dict(request.url.params) == {"organization_id": "demo-org"}
+        assert request.headers["Authorization"] == "Bearer operator-test"
+        return httpx.Response(200, json=next(responses))
+
+    with client(respond) as sdk:
+        active = sdk.credential_status(admin_token="operator-test")
+        assert active == CredentialStatus("ACTIVE", ("simulate",), datetime(2026, 12, 2, 13, tzinfo=timezone.utc),
+                                          datetime(2026, 12, 2, 12, tzinfo=timezone.utc))
+        assert active.expires_at.tzinfo == timezone.utc
+        assert sdk.credential_status(admin_token="operator-test").status == "EXPIRED"
+
+
+@pytest.mark.parametrize("status", ["LEGACY", "DISABLED"])
+def test_credential_status_handles_agents_without_grants(status):
+    response = {"status": status, "checked_at": CHECKED, "scopes": None, "expires_at": None}
+    with client(lambda request: httpx.Response(200, json=response)) as sdk:
+        result = sdk.credential_status(admin_token="operator-test")
+        assert result.status == status and result.scopes is None and result.expires_at is None
+
+
+def test_disabled_credential_can_retain_expired_grant():
+    result = CredentialStatus.from_response({**ACTIVE, "status": "DISABLED", "expires_at": CHECKED})
+    assert result.status == "DISABLED" and result.scopes == ("simulate",)
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "UNKNOWN"}, {"status": "LEGACY"}, {"status": "EXPIRED"}, {"expires_at": CHECKED},
+    {"expires_at": None}, {"scopes": None}, {"scopes": []}, {"scopes": ["admin"]},
+    {"scopes": ["verify", "verify"]}, {"scopes": [{}]}, {"checked_at": "2026-12-02T12:00:00"},
+    {"checked_at": 0}, {"expires_at": "invalid"}, {"credential": "private"},
+])
+def test_credential_status_rejects_inconsistent_or_unexpected_metadata(change):
+    with client(lambda request: httpx.Response(200, json={**ACTIVE, **change})) as sdk:
+        with pytest.raises(VerityGridError, match="^Invalid credential status response$"):
+            sdk.credential_status(admin_token="operator-test")
+
+
+def test_credential_status_does_not_fall_back_to_agent_credentials():
+    calls = []
+
+    def denied(request):
+        calls.append(request.headers["Authorization"])
+        return httpx.Response(401, json={"detail": "private"})
+
+    with client(denied) as sdk:
+        with pytest.raises(ValueError):
+            sdk.credential_status(admin_token=" ")
+        with pytest.raises(VerityGridError, match="^Gateway rejected the HTTP request$") as error:
+            sdk.credential_status(admin_token="denied")
+        assert error.value.status_code == 401
+        assert calls == ["Bearer denied"]
 
 
 def test_audit_pagination_uses_operator_credential():
