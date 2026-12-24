@@ -212,6 +212,8 @@ Use **Duplicate** to copy a scenario and change the action, order or amount. Tes
 
 Each action checks current tool registration independently against the same draft. An unavailable registration returns `UNREGISTERED_TOOL`. Scenarios do not accumulate spending across the run. Preview does not publish rules, retrieve order data, request approval or execute a tool. Execution rechecks access and spending. If a preview request fails, the dashboard identifies the scenario and withholds partial totals.
 
+The **Credential status** panel shows the selected agent's stored scopes, UTC expiration and the time the gateway checked them. Use **Refresh status** after an external change or when the expiration time passes. **Legacy** means the agent has no stored grant or expiration. **Agent disabled** takes precedence over expiration. An active credential still requires policy authorization for each action.
+
 The selected agent's **Refund budgets** panel shows successful refund spending, the active daily and monthly policy limits, and how much remains until each UTC reset. It includes successful refunds recorded earlier in the same period, including before a policy change. Use **Refresh budget** to read the latest figures. Organization admins can also read the same summary through `GET /api/v1/agents/{agent_id}/budget?organization_id=demo-org`.
 
 Open [Tools](http://localhost:3000/tools) with an organization admin token to inspect registered tools, versions, permission keys and side effects. Select **Disable tool** or **Enable tool**, enter a reason and confirm. Enabling a registration still requires an agent policy grant before use. The gateway blocks unsupported versions and prevents administrators from enabling them.
@@ -235,6 +237,7 @@ The [interactive API docs](http://localhost:8000/docs) expose these endpoints un
 | Role | Endpoint | Operation |
 | --- | --- | --- |
 | Admin | `GET /api/v1/agents` | List agents and their active status |
+| Admin | `GET /api/v1/agents/{agent_id}/credential-status` | Check credential status, assigned scopes and expiration without exposing the key or hash |
 | Admin | `GET /api/v1/organizations/{organization_id}/tools` | Read the settings version, pause status and registered tool contracts |
 | Admin | `PUT /api/v1/organizations/{organization_id}/tools` | Submit `registration_id`, `tool_version`, `expected_version` (the settings version), `active` and `reason` |
 | Admin | `GET /api/v1/agents/{agent_id}/activity` | Page through an agent's verification, approval, execution, and credential activity |

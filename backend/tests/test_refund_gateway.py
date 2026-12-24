@@ -2044,6 +2044,37 @@ def test_admin_audit_pagination_returns_redacted_events():
         assert api.get(f"{url}&event=tool_executed&after_sequence={second[0]['sequence']}", headers=ADMIN).json() == []
 
 
+def test_credential_status_is_private_tenant_scoped_and_tracks_grant_lifecycle(monkeypatch):
+    from datetime import datetime, timezone
+    from app import management
+
+    path = "/api/v1/agents/agent-permitted/credential-status?organization_id=demo-org"
+    with client() as api:
+        assert api.get(path).status_code == 401
+        assert api.get(path, headers=REVIEWER).status_code == 401
+        assert api.get(path.replace("demo-org", "other-org"), headers=ADMIN).status_code == 401
+        assert api.get(path.replace("agent-permitted", "missing"), headers=ADMIN).status_code == 404
+        legacy = api.get(path, headers=ADMIN)
+        assert legacy.headers["cache-control"] == "no-store"
+        assert legacy.json() == {
+            "status": "LEGACY", "scopes": None, "expires_at": None, "checked_at": legacy.json()["checked_at"],
+        }
+        rotated = api.post(path.replace("credential-status", "rotate"), headers=ADMIN,
+                           json={"scopes": ["simulate"], "expires_in_hours": 1}).json()
+        active = api.get(path, headers=ADMIN)
+        assert set(active.json()) == {"status", "scopes", "expires_at", "checked_at"}
+        assert rotated["credential"] not in active.text
+        assert active.json()["status"] == "ACTIVE"
+        assert active.json()["scopes"] == ["simulate"]
+        expiry = datetime.fromisoformat(active.json()["expires_at"])
+        assert expiry.tzinfo == timezone.utc and expiry == datetime.fromisoformat(rotated["expires_at"])
+        assert datetime.fromisoformat(active.json()["checked_at"]) < expiry
+        monkeypatch.setattr(management, "utcnow", lambda: expiry)
+        assert api.get(path, headers=ADMIN).json()["status"] == "EXPIRED"
+        assert api.post(path.replace("credential-status", "disable"), headers=ADMIN).status_code == 200
+        assert api.get(path, headers=ADMIN).json()["status"] == "DISABLED"
+
+
 def test_simulation_only_rotation_blocks_verification_execution_and_cached_retries():
     from app.models import CredentialGrant, VerificationDecision, utcnow
 
