@@ -185,6 +185,10 @@ for item in history:
 
 Each page contains up to 100 `AgentActivity` records, newest first. The default limit is 50. Times are UTC. Credential changes have no tool name. Approval rows show the stored status when you read the page, alongside the original request creation time. New records can shift offsets between requests.
 
+To inspect refund approvals, call `client.agent_activity(admin_token=admin_token, kind="approval", tool_name="issue_refund")`. The gateway applies both filters before pagination. You can also pass either filter alone. Supported kinds are `verification`, `approval`, `execution` and `credential`. Tool names match exactly, so combining a tool with `kind="credential"` returns an empty page.
+
+Use a gateway that supports activity filters. If a returned record falls outside the requested filters, the SDK raises `VerityGridError` and discards the page. It cannot detect an older gateway ignoring a filter when every returned record happens to match.
+
 After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
 
 ```python
