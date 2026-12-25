@@ -535,7 +535,7 @@ Run `python -m pytest -q sdk/python/tests/test_client.py sdk/python/tests/test_l
 
 ### Phase 13.6 follow-up — SDK open refund holds
 
-The Python SDK reads open reservations through the existing administrator endpoint. It validates each page, rejects duplicate operation IDs and returns decimal amounts and UTC timestamps. The [disposable example](examples/read_refund_holds.py) checks that repeated reads leave a synthetic reservation pending without contacting the adapter.
+The Python SDK reads open reservations across the organization by default. Operators can pass an explicit `agent_id` to filter before pagination. The SDK rejects duplicate operation IDs and rows outside the requested agent, and returns decimal amounts and UTC timestamps. The [disposable example](examples/read_refund_holds.py) compares organization and agent results and checks that both synthetic reservations remain pending without further adapter calls.
 
 Run `python -m pytest -q sdk/python/tests/test_refund_holds.py sdk/python/tests/test_local_examples.py` to check authorization, pagination, invalid responses and read-only behavior.
 

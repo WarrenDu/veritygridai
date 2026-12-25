@@ -40,6 +40,32 @@ def test_open_holds_use_organization_and_admin_only():
     ]
 
 
+def test_agent_filter_applies_to_each_page():
+    def respond(request):
+        assert request.headers["Authorization"] == "Bearer admin"
+        params = dict(request.url.params)
+        offset = params.pop("offset")
+        assert params == {"organization_id": "org", "agent_id": "other-agent", "limit": "1"}
+        return httpx.Response(200, json=[HOLD] if offset == "0" else [])
+
+    with client(respond) as sdk:
+        options = dict(admin_token="admin", agent_id="other-agent", limit=1)
+        assert sdk.list_refund_holds(**options)[0].agent_id == "other-agent"
+        assert sdk.list_refund_holds(**options, offset=1) == []
+
+
+def test_mixed_agent_page_is_rejected_without_retry():
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.params.get("agent_id"))
+        return httpx.Response(200, json=[HOLD, {**HOLD, "operation_id": "two", "agent_id": "agent"}])
+
+    with client(respond) as sdk, pytest.raises(VerityGridError, match="^Invalid refund hold page$"):
+        sdk.list_refund_holds(admin_token="admin", agent_id="other-agent")
+    assert calls == ["other-agent"]
+
+
 @pytest.mark.parametrize("change", [
     {"amount": 1.5}, {"amount": "0.00"}, {"amount": "NaN"}, {"amount": "1.001"},
     {"agent_id": " "}, {"adapter_id": None}, {"decision_id": []}, {"order_id": "other"},
@@ -59,7 +85,10 @@ def test_invalid_hold_pages(rows, limit):
             sdk.list_refund_holds(admin_token="admin", limit=limit)
 
 
-@pytest.mark.parametrize("options", [{"admin_token": ""}, {"limit": False}, {"limit": 101}, {"offset": -1}])
+@pytest.mark.parametrize("options", [
+    {"admin_token": ""}, {"limit": False}, {"limit": 101}, {"offset": -1},
+    {"agent_id": ""}, {"agent_id": " "}, {"agent_id": False}, {"agent_id": "x" * 37},
+])
 def test_invalid_request_is_not_dispatched(options):
     with client(lambda _: pytest.fail("Unexpected request")) as sdk, pytest.raises(ValueError):
         sdk.list_refund_holds(**{"admin_token": "admin", **options})
