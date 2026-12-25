@@ -61,8 +61,8 @@ def main():
                     raise RuntimeError("Refund evidence did not match")
                 print("Refund evidence: VERIFIED")
 
-            activity = agent.agent_activity(admin_token=admin)
-            approval = next(item for item in activity if item.kind == "approval" and item.id == pending.approval_id)
+            approvals = agent.agent_activity(admin_token=admin, kind="approval", tool_name="issue_refund")
+            approval = next(item for item in approvals if item.id == pending.approval_id)
             print(f"Approval activity: {approval.outcome}")
             events = agent.audit_records(admin_token=admin)
             count = sum(row["payload"]["event"] == "tool_executed" for row in events)

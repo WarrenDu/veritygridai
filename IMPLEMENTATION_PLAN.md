@@ -527,6 +527,12 @@ After PR #104, Python operators can read the same activity as the agent dashboar
 
 Run `python -m pytest -q sdk/python/tests/test_agent_activity.py sdk/python/tests/test_local_examples.py` to check pagination, administrator authorization, response validation and both review outcomes against a disposable gateway.
 
+### Phase 13.6 follow-up — SDK agent activity filters
+
+The Python SDK forwards optional `kind` and `tool_name` filters to the activity route from PR #106. Unfiltered requests keep their previous query parameters. The SDK rejects invalid filter values before dispatch and discards a page if any record falls outside the requested filters.
+
+Run `python -m pytest -q sdk/python/tests/test_agent_activity.py sdk/python/tests/test_local_examples.py` for filtered pagination, mismatched responses and both outcomes of the refund approval example.
+
 ### Phase 13.6 follow-up — Model policy simulation
 
 Hosts can opt into `simulate_order_status` and `simulate_refund` independently by passing `allowed_tools` to `ModelAdapter`. Both use the existing v1 SDK simulation checks. The model receives the simulation mode, decision and reason codes. A simulation-only selection excludes advisory verification and execution.

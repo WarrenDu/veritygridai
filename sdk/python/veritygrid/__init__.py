@@ -110,6 +110,7 @@ def _agent_timestamp(value: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+ActivityKind = Literal["verification", "approval", "execution", "credential"]
 _ACTIVITY_OUTCOMES = {
     "verification": ("ALLOW", "BLOCK", "REQUIRE_APPROVAL"),
     "approval": ("PENDING", "APPROVED", "REJECTED"),
@@ -123,7 +124,7 @@ class AgentActivity:
     """One source record, with its stored outcome at the time of the request."""
 
     id: str
-    kind: Literal["verification", "approval", "execution", "credential"]
+    kind: ActivityKind
     created_at: datetime
     outcome: str
     tool_name: str | None
@@ -355,17 +356,32 @@ class VerityGrid:
 
     def agent_activity(
         self, *, admin_token: str, agent_id: str | None = None, limit: int = 50, offset: int = 0,
+        kind: ActivityKind | None = None, tool_name: str | None = None,
     ) -> list[AgentActivity]:
-        """Read one newest-first activity page for an agent in the configured organization."""
+        """Read a newest-first page filtered by record kind and exact tool name before pagination."""
         self._validate_agent_page(admin_token, limit, offset)
+        params = {"organization_id": self._identity["organization_id"], "limit": limit, "offset": offset}
+        if kind is not None:
+            if not isinstance(kind, str) or kind not in _ACTIVITY_OUTCOMES:
+                raise ValueError("Invalid activity kind")
+            params["kind"] = kind
+        if tool_name is not None:
+            if not isinstance(tool_name, str) or not 1 <= len(tool_name) <= 200:
+                raise ValueError("Expected a tool name of 1 to 200 characters")
+            params["tool_name"] = tool_name
         data = self._request(
             "GET", f"{self._agent_path(agent_id)}/activity",
             headers={"Authorization": f"Bearer {admin_token}"},
-            params={"organization_id": self._identity["organization_id"], "limit": limit, "offset": offset},
+            params=params,
         )
         if not isinstance(data, list) or len(data) > limit:
             raise VerityGridError("Invalid agent activity page")
         items = [AgentActivity.from_response(row) for row in data]
+        if any(
+            (kind is not None and item.kind != kind) or (tool_name is not None and item.tool_name != tool_name)
+            for item in items
+        ):
+            raise VerityGridError("Activity page does not match the requested filters")
         if len({(item.kind, item.id) for item in items}) != len(items):
             raise VerityGridError("Invalid agent activity page")
         return items

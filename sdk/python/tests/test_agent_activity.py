@@ -52,7 +52,46 @@ def test_activity_pages_use_admin_only_and_preserve_default_agent():
     assert second[0] == AgentActivity("approval-1", "approval", first[1].created_at, "APPROVED", "issue_refund")
 
 
+@pytest.mark.parametrize("filters", [
+    {"kind": "verification"}, {"tool_name": "issue_refund"},
+    {"kind": "verification", "tool_name": "issue_refund"},
+])
+def test_activity_filters_are_sent_with_each_page(filters):
+    calls = []
+
+    def respond(request):
+        assert request.headers["Authorization"] == "Bearer operator"
+        assert request.url.path == "/api/v1/agents/selected/activity"
+        calls.append(dict(request.url.params))
+        return httpx.Response(200, json=[ROW] if len(calls) == 1 else [])
+
+    with client(respond) as sdk:
+        options = dict(admin_token="operator", agent_id="selected", limit=1, **filters)
+        assert sdk.agent_activity(**options)[0].id == ROW["id"]
+        assert sdk.agent_activity(**options, offset=1) == []
+    assert calls == [
+        {"organization_id": "org", "limit": "1", "offset": str(offset), **filters} for offset in (0, 1)
+    ]
+
+
+@pytest.mark.parametrize("mismatch", [
+    {"kind": "execution", "outcome": "SUCCEEDED"}, {"tool_name": "get_order_status"},
+])
+def test_mismatched_record_rejects_entire_filtered_page_without_retry(mismatch):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url)
+        return httpx.Response(200, json=[ROW, {**ROW, "id": "other", **mismatch}])
+
+    with client(respond) as sdk, pytest.raises(VerityGridError, match="does not match"):
+        sdk.agent_activity(admin_token="operator", kind="verification", tool_name="issue_refund")
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("options", [
+    {"kind": "other"}, {"kind": []}, {"kind": ""}, {"tool_name": ""}, {"tool_name": 42},
+    {"tool_name": "x" * 201},
     {"admin_token": ""}, {"agent_id": "../other"}, {"offset": -1}, {"offset": True}, {"limit": 0}, {"limit": 101},
 ])
 def test_invalid_activity_request_stops_before_dispatch(options):
