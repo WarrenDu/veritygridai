@@ -5,6 +5,7 @@ import { gatewayRequest } from "../gateway.mjs";
 import { ConnectionForm, OperatorHeader } from "../operator";
 import BudgetSummary from "./budget-summary";
 import CredentialStatus from "./credential-status";
+import AgentActivity from "./agent-activity";
 import PolicyEditor from "./policy-editor";
 
 const pageSize = 20;
@@ -203,6 +204,7 @@ export default function AgentsPage() {
                 <button onClick={() => setCredential("")}>Hide credential</button>
               </div>}
               <CredentialStatus session={session} agent={selected} />
+              <AgentActivity key={selected.id} session={session} agent={selected} />
               <BudgetSummary key={`budget-${selected.id}`} session={session} agentId={selected.id} policyRevision={budgetRevision} />
               <PolicyEditor key={`policy-${selected.id}`} session={session} agent={selected} agentBusy={busy}
                 onPublished={() => setBudgetRevision((revision) => revision + 1)} />

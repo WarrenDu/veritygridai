@@ -95,6 +95,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .operator-nav a:hover, .operator-nav a[aria-current="page"] { background: #283f60; color: white; }
 .agent-workspace { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
 .agent-filter { display: block; margin: 1rem 1rem 0; }
+.agent-activity { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; overflow-wrap: anywhere; }
+.agent-activity summary { cursor: pointer; color: var(--brand); font-weight: 600; }
+.agent-activity ol { margin: 1rem 0; padding: 0; list-style: none; }
+.agent-activity li { padding: .8rem 0; border-top: 1px solid var(--line); }
+.agent-activity time, .agent-activity small { display: block; color: var(--muted); font-size: .875rem; }
+.agent-activity .pagination { flex-wrap: wrap; padding-inline: 0; }
 .agent-filter + .muted { margin: 0 1rem 1rem; font-size: .9rem; }
 .agent-id, .muted, .credential p { color: var(--muted); overflow-wrap: anywhere; }
 .agent-actions { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 1rem; }

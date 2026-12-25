@@ -246,6 +246,40 @@ def exercise(browser, width):
                 expect(status).not_to_contain_text("Granted scopes")
                 refresh.click()
                 expect(status).to_contain_text("No scope or expiration record")
+                activity = page.locator(".agent-activity")
+                activity.locator("summary").click()
+                expect(activity).to_contain_text("No activity on this page")
+                history = "**/agents/agent-permitted/activity?*"
+                rows = [
+                    {"id": f"activity-{index}", "kind": kind, "outcome": outcome,
+                     "tool_name": None if kind == "credential" else "issue_refund",
+                     "created_at": "2026-12-01T12:30:00"}
+                    for index, (kind, outcome) in enumerate([
+                        ("credential", "agent_credential_rotated"), ("execution", "SUCCEEDED"),
+                        ("approval", "APPROVED"), ("verification", "ALLOW"),
+                        ("verification", "BLOCK"), ("credential", "agent_registered"),
+                    ])
+                ]
+                page.route(history, lambda route: route.fulfill(json=rows), times=1)
+                activity.get_by_text("Refresh activity").click()
+                expect(activity).to_contain_text("Credential rotated")
+                expect(activity).to_contain_text("SUCCEEDED")
+                expect(activity).not_to_contain_text("Agent registered")
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.route(history, lambda route: route.fulfill(json=rows[5:]), times=1)
+                activity.get_by_text("Older").click()
+                expect(activity).to_contain_text("Agent registered")
+                expect(activity.get_by_text("Older")).to_be_disabled()
+                page.route(history, lambda route: route.fulfill(status=503, json={}), times=1)
+                activity.get_by_text("Newer").click()
+                expect(activity.get_by_role("alert")).to_be_visible()
+                expect(activity).not_to_contain_text("Agent registered")
+                activity.get_by_text("Refresh activity").click()
+                expect(activity).to_contain_text("No activity on this page")
+                page.get_by_role("button", name="Approval Refund Agent").click()
+                expect(activity.locator("summary")).to_be_visible()
+                expect(activity.get_by_text("Refresh activity")).to_have_count(0)
+                page.get_by_role("button", name="Permitted Refund Agent").click()
                 editor = page.locator(".policy-editor")
                 mode = editor.get_by_role("combobox", name="Action", exact=True)
                 expect(mode).to_have_value("issue_refund")
