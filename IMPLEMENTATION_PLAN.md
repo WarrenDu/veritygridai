@@ -515,6 +515,12 @@ The Python SDK reads the configured agent's credential status with a per-call ad
 
 Run `python -m pytest -q sdk/python/tests/test_client.py sdk/python/tests/test_local_examples.py` to check response handling and the [read-only gateway example](examples/read_policy.py).
 
+### Phase 13.6 follow-up — SDK refund budgets
+
+Administrators can read agent and organization refund budgets through the existing gateway endpoints. The Python SDK checks monetary values, remaining balances, UTC reset boundaries and policy availability. Each snapshot is independent. The refund example reads both budgets after the approval decision and any retry.
+
+Run `python -m pytest -q sdk/python/tests/test_refund_budgets.py sdk/python/tests/test_local_examples.py` to check budget parsing, operator access and the effect of approved and rejected refunds.
+
 ### Phase 13.6 follow-up — SDK agent filters
 
 After PR #102, operators can use `list_agents` to retrieve one page from the configured organization. The SDK checks organization IDs, duplicate IDs, page size and the active state of filtered results. An optional `agent_id` on `credential_status` selects a grant for that request alone. Both methods require an administrator token.

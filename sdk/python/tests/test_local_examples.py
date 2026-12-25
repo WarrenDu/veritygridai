@@ -73,7 +73,11 @@ def test_review_refund_example(tmp_path, choice):
         assert "Exact retry: SUCCEEDED" in result.stdout
         assert "Refund evidence: VERIFIED" in result.stdout
         assert "Recorded executions: 1" in result.stdout
+        assert "Agent daily spending: $150.00" in result.stdout
+        assert "Organization daily spending: $150.00" in result.stdout
     else:
         assert "Approval activity: REJECTED" in result.stdout
         assert "Rejected retry: BLOCKED (INVALID_APPROVAL)" in result.stdout
         assert "Recorded executions: 0" in result.stdout
+        assert "Agent daily spending: $0.00" in result.stdout
+        assert "Organization daily spending: $0.00" in result.stdout
