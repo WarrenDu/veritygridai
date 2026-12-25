@@ -35,6 +35,8 @@ def main():
             pending = agent.execute(**action)
             if pending.decision != "REQUIRE_APPROVAL" or not pending.approval_id:
                 raise RuntimeError("Expected a pending approval")
+            before = agent.organization_overview(admin_token=admin)
+            print(f"Pending approvals before review: {before.pending_approvals}")
             choice = review(api, reviewer, pending.approval_id)
 
             # Preserve the session, parameters and key through review and every retry.
@@ -70,9 +72,10 @@ def main():
                 raise RuntimeError("Unexpected execution count")
             print(f"Recorded executions: {count}")
             personal = agent.agent_refund_budget(admin_token=admin)
-            shared = agent.organization_refund_budget(admin_token=admin)
+            after = agent.organization_overview(admin_token=admin)
+            print(f"Pending approvals after review: {after.pending_approvals}")
             print(f"Agent daily spending: ${personal.daily.spent:.2f}")
-            print(f"Organization daily spending: ${shared.daily.spent:.2f}")
+            print(f"Organization daily spending: ${after.budget.daily.spent:.2f}")
 
 
 if __name__ == "__main__":

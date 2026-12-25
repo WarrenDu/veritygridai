@@ -177,6 +177,18 @@ for agent in agents:
 
 The other filters are `expired` and `legacy`. Omit the filter to include disabled agents. Each request reads current data. Use a limit of 1–100 and increase the offset by the page size for the next page. A status lookup with `agent_id` leaves the client's default agent unchanged.
 
+Use an administrator token to read the organization's decision history and current totals in one request. The default window covers seven UTC days, including today. Pass `days=30` for a longer window.
+
+```python
+overview = client.organization_overview(admin_token=admin_token, days=30)
+print(overview.active_agents, overview.pending_approvals, overview.execution_paused)
+print(overview.budget.as_of, overview.budget.daily.spent)
+for day in overview.activity:
+    print(day.date, day.allowed, day.blocked, day.review)
+```
+
+Each day's `review` counts decisions that required approval. The current `pending_approvals` count includes only unexpired requests still awaiting review. The [refund example](examples/review_refund.py) shows how this count changes when a reviewer approves or rejects a request.
+
 Read agent and shared refund budgets in operator code. Pass an optional `agent_id` to `agent_refund_budget` to inspect another agent in the configured organization.
 
 ```python
