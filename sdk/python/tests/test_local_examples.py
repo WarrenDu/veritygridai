@@ -27,6 +27,14 @@ def run_example(script, tmp_path, choice=""):
     return result
 
 
+def test_read_tool_registry_example(tmp_path):
+    result = run_example("read_tool_registry.py", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "Settings version 1, execution paused = False" in result.stdout
+    assert "get_order_status v1 (read_only), active = True" in result.stdout
+    assert "issue_refund v1 (financial), active = True" in result.stdout
+
+
 def test_read_refund_holds_example(tmp_path):
     result = run_example("read_refund_holds.py", tmp_path)
     assert result.returncode == 0, result.stderr
