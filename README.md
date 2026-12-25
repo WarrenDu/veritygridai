@@ -175,6 +175,19 @@ for agent in agents:
 
 The other filters are `expired` and `legacy`. Omit the filter to include disabled agents. Each request reads current data. Use a limit of 1–100 and increase the offset by the page size for the next page. A status lookup with `agent_id` leaves the client's default agent unchanged.
 
+Read agent and shared refund budgets in operator code. Pass an optional `agent_id` to `agent_refund_budget` to inspect another agent in the configured organization.
+
+```python
+agent_budget = client.agent_refund_budget(admin_token=admin_token)
+shared_budget = client.organization_refund_budget(admin_token=admin_token)
+print(agent_budget.policy_status, agent_budget.policy_version)
+for budget in (agent_budget, shared_budget):
+    for period in (budget.daily, budget.monthly):
+        print(period.spent, period.reserved, period.limit, period.remaining, period.resets_at)
+```
+
+Amounts are USD `Decimal` values. Each period accounts for pending reservations and floors remaining funds at zero. A missing limit and remaining amount appear as `None`. Check the agent's `policy_status` first because a missing, ambiguous or invalid policy also leaves limits unavailable. Each call has its own UTC `as_of` time. Reading a budget neither reserves funds nor authorizes a refund.
+
 Use `agent_activity` to read recent activity for the configured agent. Pass `agent_id` to inspect another agent in the same organization for one call.
 
 ```python

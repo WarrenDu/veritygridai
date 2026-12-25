@@ -7,6 +7,8 @@ from uuid import UUID
 
 import httpx
 
+from .budgets import AgentRefundBudget, OrganizationRefundBudget, RefundBudgetPeriod
+
 
 SimulationTool = Literal["issue_refund", "get_order_status"]
 _SIMULATION_EFFECTS = {"issue_refund": "financial", "get_order_status": "read_only"}
@@ -392,6 +394,32 @@ class VerityGrid:
             raise ValueError("An administrator token is required")
         data = self._operator_request("GET", f"{self._agent_path(agent_id)}/credential-status", admin_token)
         return CredentialStatus.from_response(data)
+
+    def agent_refund_budget(self, *, admin_token: str, agent_id: str | None = None) -> AgentRefundBudget:
+        """Read the selected agent's spending, reservations and policy limits."""
+        if not isinstance(admin_token, str) or not admin_token.strip():
+            raise ValueError("An administrator token is required")
+        data = self._operator_request("GET", f"{self._agent_path(agent_id)}/budget", admin_token)
+        try:
+            return AgentRefundBudget._parse(data)
+        except (ValueError, OverflowError):
+            raise VerityGridError("Invalid agent refund budget") from None
+
+    def organization_refund_budget(self, *, admin_token: str) -> OrganizationRefundBudget:
+        """Read the configured organization's shared refund budget."""
+        if not isinstance(admin_token, str) or not admin_token.strip():
+            raise ValueError("An administrator token is required")
+        organization = self._identity["organization_id"]
+        if not organization.strip() or organization in (".", "..") or "/" in organization:
+            raise ValueError("Invalid organization ID")
+        data = self._request(
+            "GET", f"/api/v1/organizations/{quote(organization, safe='')}/budget",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        try:
+            return OrganizationRefundBudget._parse(data)
+        except (ValueError, OverflowError):
+            raise VerityGridError("Invalid organization refund budget") from None
 
     def audit_records(
         self, *, admin_token: str, after_sequence: int = 0, limit: int = 50,

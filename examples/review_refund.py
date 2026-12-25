@@ -69,6 +69,10 @@ def main():
             if count != (1 if choice == "approve" else 0):
                 raise RuntimeError("Unexpected execution count")
             print(f"Recorded executions: {count}")
+            personal = agent.agent_refund_budget(admin_token=admin)
+            shared = agent.organization_refund_budget(admin_token=admin)
+            print(f"Agent daily spending: ${personal.daily.spent:.2f}")
+            print(f"Organization daily spending: ${shared.daily.spent:.2f}")
 
 
 if __name__ == "__main__":
