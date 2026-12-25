@@ -69,9 +69,11 @@ def test_review_refund_example(tmp_path, choice):
         return
     assert result.returncode == 0, result.stderr
     if choice == "approve":
+        assert "Approval activity: APPROVED" in result.stdout
         assert "Exact retry: SUCCEEDED" in result.stdout
         assert "Refund evidence: VERIFIED" in result.stdout
         assert "Recorded executions: 1" in result.stdout
     else:
+        assert "Approval activity: REJECTED" in result.stdout
         assert "Rejected retry: BLOCKED (INVALID_APPROVAL)" in result.stdout
         assert "Recorded executions: 0" in result.stdout

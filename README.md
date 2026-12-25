@@ -175,6 +175,16 @@ for agent in agents:
 
 The other filters are `expired` and `legacy`. Omit the filter to include disabled agents. Each request reads current data. Use a limit of 1–100 and increase the offset by the page size for the next page. A status lookup with `agent_id` leaves the client's default agent unchanged.
 
+Use `agent_activity` to read recent activity for the configured agent. Pass `agent_id` to inspect another agent in the same organization for one call.
+
+```python
+history = client.agent_activity(admin_token=admin_token, limit=10, offset=0)
+for item in history:
+    print(item.created_at, item.kind, item.outcome, item.tool_name, item.id)
+```
+
+Each page contains up to 100 `AgentActivity` records, newest first. The default limit is 50. Times are UTC. Credential changes have no tool name. Approval rows show the stored status when you read the page, alongside the original request creation time. New records can shift offsets between requests.
+
 After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
 
 ```python

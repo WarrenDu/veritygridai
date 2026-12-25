@@ -515,6 +515,12 @@ After PR #102, operators can use `list_agents` to retrieve one page from the con
 
 Run `python -m pytest -q sdk/python/tests/test_client.py sdk/python/tests/test_local_examples.py` for pagination, malformed responses and the disposable gateway example.
 
+### Phase 13.6 follow-up — SDK agent activity
+
+After PR #104, Python operators can read the same activity as the agent dashboard. The SDK checks the record fields and outcomes for each activity type, normalizes timestamps to UTC and rejects malformed pages. The [refund example](examples/review_refund.py) finds the approval by its original request ID after the reviewer decides.
+
+Run `python -m pytest -q sdk/python/tests/test_agent_activity.py sdk/python/tests/test_local_examples.py` to check pagination, administrator authorization, response validation and both review outcomes against a disposable gateway.
+
 ### Phase 13.6 follow-up — Model policy simulation
 
 Hosts can opt into `simulate_order_status` and `simulate_refund` independently by passing `allowed_tools` to `ModelAdapter`. Both use the existing v1 SDK simulation checks. The model receives the simulation mode, decision and reason codes. A simulation-only selection excludes advisory verification and execution.
