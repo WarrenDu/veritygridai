@@ -27,6 +27,14 @@ def run_example(script, tmp_path, choice=""):
     return result
 
 
+def test_read_refund_holds_example(tmp_path):
+    result = run_example("read_refund_holds.py", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "Open reservation: $50.25 for agent-permitted" in result.stdout
+    assert "Refund outcome remains unknown." in result.stdout
+    assert "local-hold" not in result.stdout
+
+
 def test_read_policy_example(tmp_path):
     result = run_example("read_policy.py", tmp_path)
     assert result.returncode == 0, result.stderr

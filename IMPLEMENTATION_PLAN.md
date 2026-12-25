@@ -527,6 +527,12 @@ After PR #102, operators can use `list_agents` to retrieve one page from the con
 
 Run `python -m pytest -q sdk/python/tests/test_client.py sdk/python/tests/test_local_examples.py` for pagination, malformed responses and the disposable gateway example.
 
+### Phase 13.6 follow-up — SDK open refund holds
+
+The Python SDK reads open reservations through the existing administrator endpoint. It validates each page, rejects duplicate operation IDs and returns decimal amounts and UTC timestamps. The [disposable example](examples/read_refund_holds.py) checks that repeated reads leave a synthetic reservation pending without contacting the adapter.
+
+Run `python -m pytest -q sdk/python/tests/test_refund_holds.py sdk/python/tests/test_local_examples.py` to check authorization, pagination, invalid responses and read-only behavior.
+
 ### Phase 13.6 follow-up — SDK agent activity
 
 After PR #104, Python operators can read the same activity as the agent dashboard. The SDK checks the record fields and outcomes for each activity type, normalizes timestamps to UTC and rejects malformed pages. The [refund example](examples/review_refund.py) finds the approval by its original request ID after the reviewer decides.
