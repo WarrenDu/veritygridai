@@ -199,6 +199,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 - [ ] 13.6 SDK and MCP expansion
   - [x] Read typed credential status for the configured agent with an organization administrator token in the Python SDK.
   - [x] Page through organization agents by credential expiration or missing grant and inspect a selected agent from the Python SDK.
+  - [x] Read paginated activity for a selected agent through the Python SDK with administrator authorization and typed records.
   - [x] Expose refund v1 simulation in Python and MCP with contract validation, separate simulation results and server-configured MCP credentials.
   - [x] Add order status simulation to Python and MCP and check the side effect against the requested tool.
   - [x] Expose typed synthetic order reads in Python and MCP, validate v1 responses and send retries through current gateway authorization.

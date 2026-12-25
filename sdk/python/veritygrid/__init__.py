@@ -100,6 +100,53 @@ class SimulationResult:
         return cls(**data)
 
 
+def _agent_timestamp(value: Any) -> datetime:
+    if not isinstance(value, str) or "T" not in value:
+        raise ValueError
+    parsed = datetime.fromisoformat(value)
+    # SQLite can return these gateway UTC timestamps without an offset.
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+_ACTIVITY_OUTCOMES = {
+    "verification": ("ALLOW", "BLOCK", "REQUIRE_APPROVAL"),
+    "approval": ("PENDING", "APPROVED", "REJECTED"),
+    "execution": ("SUCCEEDED", "FAILED"),
+    "credential": ("agent_registered", "agent_credential_rotated", "agent_disabled"),
+}
+
+
+@dataclass(frozen=True)
+class AgentActivity:
+    """One source record, with its stored outcome at the time of the request."""
+
+    id: str
+    kind: Literal["verification", "approval", "execution", "credential"]
+    created_at: datetime
+    outcome: str
+    tool_name: str | None
+
+    @classmethod
+    def from_response(cls, data: Any) -> "AgentActivity":
+        if not isinstance(data, dict) or data.keys() != {field.name for field in fields(cls)}:
+            raise VerityGridError("Invalid agent activity")
+        kind, tool = data["kind"], data["tool_name"]
+        if (
+            not isinstance(data["id"], str) or not data["id"].strip()
+            or not isinstance(kind, str) or data["outcome"] not in _ACTIVITY_OUTCOMES.get(kind, ())
+            or (kind == "credential" and tool is not None)
+            or (kind != "credential" and not isinstance(tool, str))
+        ):
+            raise VerityGridError("Invalid agent activity")
+        try:
+            created = _agent_timestamp(data["created_at"])
+        except (ValueError, OverflowError):
+            raise VerityGridError("Invalid agent activity") from None
+        return cls(data["id"], kind, created, data["outcome"], tool)
+
+
 @dataclass(frozen=True)
 class AgentSummary:
     """One organization agent. Active describes the agent, not the credential."""
@@ -121,14 +168,10 @@ class AgentSummary:
             raise VerityGridError("Invalid agent summary")
         disabled = data["disabled_at"]
         if disabled is not None:
-            if data["active"] or not isinstance(disabled, str) or "T" not in disabled:
+            if data["active"]:
                 raise VerityGridError("Invalid agent summary")
             try:
-                disabled = datetime.fromisoformat(disabled)
-                # SQLite returns the gateway's UTC disablement time without an offset.
-                if disabled.tzinfo is None:
-                    disabled = disabled.replace(tzinfo=timezone.utc)
-                disabled = disabled.astimezone(timezone.utc)
+                disabled = _agent_timestamp(disabled)
             except (ValueError, OverflowError):
                 raise VerityGridError("Invalid agent summary") from None
         return cls(data["id"], organization_id, data["name"], data["active"], disabled)
@@ -273,15 +316,19 @@ class VerityGrid:
             raise VerityGridError("Invalid gateway response")
         return data
 
+    @staticmethod
+    def _validate_agent_page(admin_token: str, limit: int, offset: int) -> None:
+        if not isinstance(admin_token, str) or not admin_token.strip():
+            raise ValueError("An administrator token is required")
+        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+            raise ValueError("Expected a limit of 1 to 100 and a nonnegative offset")
+
     def list_agents(
         self, *, admin_token: str, credential_status: Literal["expired", "expiring", "legacy"] | None = None,
         limit: int = 50, offset: int = 0,
     ) -> list[AgentSummary]:
         """Read one organization page. Credential filters include active agents only."""
-        if not isinstance(admin_token, str) or not admin_token.strip():
-            raise ValueError("An administrator token is required")
-        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
-            raise ValueError("Expected a limit of 1 to 100 and a nonnegative offset")
+        self._validate_agent_page(admin_token, limit, offset)
         if credential_status not in (None, "expired", "expiring", "legacy"):
             raise ValueError("Invalid credential status filter")
         organization = self._identity["organization_id"]
@@ -300,15 +347,34 @@ class VerityGrid:
             raise VerityGridError("Invalid agent page")
         return agents
 
+    def _agent_path(self, agent_id: str | None) -> str:
+        target = self._identity["agent_id"] if agent_id is None else agent_id
+        if not isinstance(target, str) or not target.strip() or target in (".", "..") or "/" in target:
+            raise ValueError("Invalid agent ID")
+        return f"/api/v1/agents/{quote(target, safe='')}"
+
+    def agent_activity(
+        self, *, admin_token: str, agent_id: str | None = None, limit: int = 50, offset: int = 0,
+    ) -> list[AgentActivity]:
+        """Read one newest-first activity page for an agent in the configured organization."""
+        self._validate_agent_page(admin_token, limit, offset)
+        data = self._request(
+            "GET", f"{self._agent_path(agent_id)}/activity",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            params={"organization_id": self._identity["organization_id"], "limit": limit, "offset": offset},
+        )
+        if not isinstance(data, list) or len(data) > limit:
+            raise VerityGridError("Invalid agent activity page")
+        items = [AgentActivity.from_response(row) for row in data]
+        if len({(item.kind, item.id) for item in items}) != len(items):
+            raise VerityGridError("Invalid agent activity page")
+        return items
+
     def credential_status(self, *, admin_token: str, agent_id: str | None = None) -> CredentialStatus:
         """Read a grant in this organization, defaulting to the configured agent."""
         if not isinstance(admin_token, str) or not admin_token.strip():
             raise ValueError("An administrator token is required")
-        target = self._identity["agent_id"] if agent_id is None else agent_id
-        if not isinstance(target, str) or not target.strip() or target in (".", "..") or "/" in target:
-            raise ValueError("Invalid agent ID")
-        agent = quote(target, safe="")
-        data = self._operator_request("GET", f"/api/v1/agents/{agent}/credential-status", admin_token)
+        data = self._operator_request("GET", f"{self._agent_path(agent_id)}/credential-status", admin_token)
         return CredentialStatus.from_response(data)
 
     def audit_records(
