@@ -234,6 +234,10 @@ legend { font-weight: 600; }
 .limit-editor .review-actions, .holds .pagination { flex-wrap: wrap; }
 .limit-editor .budget-warning { background: #fff3d9; color: #744600; border-radius: 8px; padding: .85rem; }
 .holds { padding: 1.35rem; }
+.agent-holds { border-top: 1px solid var(--line); padding: 1rem 0 0; }
+.agent-holds .toolbar { flex-wrap: wrap; }
+.agent-holds h3 { margin: 0; }
+.agent-holds .pagination { padding-inline: 0; }
 .holds .toolbar { margin: 0; }
 .holds .table-scroll, .holds > p { margin-top: 1rem; }
 .holds p, .holds small { font-size: .875rem; color: var(--muted); }

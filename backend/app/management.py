@@ -120,11 +120,14 @@ class OrganizationControlResponse(BaseModel):
 @router.get("/refund-holds")
 def list_refund_holds(
     organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0,
+    agent_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
 ) -> list[dict]:
     require_operator(organization_id, "ADMIN", auth)
+    query = select(DownstreamRefund).where(DownstreamRefund.organization_id == organization_id)
+    if agent_id is not None:
+        query = query.where(DownstreamRefund.agent_id == agent_id)
     holds = db.scalars(
-        select(DownstreamRefund).filter_by(organization_id=organization_id)
-        .order_by(DownstreamRefund.reserved_at, DownstreamRefund.id).offset(offset).limit(limit)
+        query.order_by(DownstreamRefund.reserved_at, DownstreamRefund.id).offset(offset).limit(limit)
     )
     return [{
         "operation_id": hold.id,

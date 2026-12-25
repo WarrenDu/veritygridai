@@ -6,6 +6,7 @@ import { ConnectionForm, OperatorHeader } from "../operator";
 import BudgetSummary from "./budget-summary";
 import CredentialStatus from "./credential-status";
 import AgentActivity from "./agent-activity";
+import { RefundHolds } from "../overview/refunds";
 import PolicyEditor from "./policy-editor";
 
 const pageSize = 20;
@@ -206,6 +207,7 @@ export default function AgentsPage() {
               <CredentialStatus session={session} agent={selected} />
               <AgentActivity key={selected.id} session={session} agent={selected} />
               <BudgetSummary key={`budget-${selected.id}`} session={session} agentId={selected.id} policyRevision={budgetRevision} />
+              <RefundHolds key={`holds-${selected.id}`} session={session} agentId={selected.id} />
               <PolicyEditor key={`policy-${selected.id}`} session={session} agent={selected} agentBusy={busy}
                 onPublished={() => setBudgetRevision((revision) => revision + 1)} />
             </> : <div className="detail-empty"><h2>Agent details</h2><p>Select an agent to manage credentials and policy versions.</p></div>}

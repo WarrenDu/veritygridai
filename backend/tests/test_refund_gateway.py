@@ -3045,6 +3045,30 @@ def test_operator_overview_is_admin_only_and_tenant_scoped():
         assert sum(day["blocked"] for day in longer["activity"]) == 2
 
 
+def test_refund_holds_filter_by_agent_before_pagination_without_dispatch(monkeypatch, tmp_path):
+    adapter = SimulatedDownstreamRefunds(tmp_path / "holds.db", defer=True)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    url = "/api/v1/refund-holds"
+    tenant = {"organization_id": "demo-org"}
+    selected = {**tenant, "agent_id": "agent-permitted"}
+    with client() as api:
+        for agent, amount in (("approval", "5.00"), ("permitted", "10.00"), ("permitted", "15.00")):
+            body = refund_payload(agent=agent, amount=amount, idempotency_key=f"hold-{amount}")
+            assert api.post("/api/v1/execute", json=body).json()["execution_status"] == "PENDING"
+        all_rows = api.get(url, headers=ADMIN, params=tenant).json()
+        assert len(all_rows) == 3
+        expected = [row for row in all_rows if row["agent_id"] == selected["agent_id"]]
+        assert len(expected) == 2
+        for offset in range(3):
+            page = api.get(url, headers=ADMIN, params={**selected, "offset": offset, "limit": 1})
+            assert page.json() == expected[offset:offset + 1]
+        assert api.get(url, headers=ADMIN, params={**tenant, "agent_id": "missing"}).json() == []
+        assert api.get(url, headers=ADMIN, params={**tenant, "agent_id": ""}).status_code == 422
+        assert api.get(url, headers=REVIEWER, params=selected).status_code == 401
+        assert api.get(url, headers=ADMIN, params={**selected, "organization_id": "other"}).status_code == 401
+        assert len(adapter.submissions) == 3 and adapter.lookups == []
+
+
 def test_shared_budget_counts_another_agents_hold(monkeypatch, tmp_path):
     from decimal import Decimal
 

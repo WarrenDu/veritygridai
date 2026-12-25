@@ -91,7 +91,7 @@ export function BudgetEditor({ session, budget, disabled, onSaved }) {
   </>;
 }
 
-export function RefundHolds({ session }) {
+export function RefundHolds({ session, agentId }) {
   const [page, setPage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -99,23 +99,23 @@ export function RefundHolds({ session }) {
     setBusy(true);
     setError("");
     try {
-      const rows = await readHolds(session, offset);
+      const rows = await readHolds(session, offset, agentId);
       setPage({ rows, offset, at: new Date() });
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
-  return <section className="panel holds">
+  return <section className={agentId ? "holds agent-holds" : "panel holds"} aria-label="Refund holds">
     <div className="toolbar">
-      <div><h2>Refunds awaiting reconciliation</h2>
-        <p>Reserved funds · Oldest first · Read only</p></div>
+      <div>{agentId ? <h3>Open refund holds</h3> : <h2>Refunds awaiting reconciliation</h2>}
+        <p>{agentId ? "This agent · All dates" : "Reserved funds"} · Oldest first · Read only</p></div>
       <button disabled={busy} onClick={() => load(0)}>{busy ? "Loading…" : page ? "Refresh holds" : "View holds"}</button>
     </div>
     {error && <p role="alert">{error} {page && "Showing the last successful update."}</p>}
     {page && <>
       {page.rows.length ? <div className="table-scroll"><table aria-label="Open refund holds">
-        <thead><tr><th>Order</th><th>Agent</th><th>Reserved</th><th>Opened (UTC)</th><th>Operation ID</th></tr></thead>
+        <thead><tr><th>Order</th>{!agentId && <th>Agent</th>}<th>Reserved</th><th>Opened (UTC)</th><th>Operation ID</th></tr></thead>
         <tbody>{page.rows.slice(0, pageSize).map(row => <tr key={row.operation_id}>
-          <td>{row.order_id}</td><td>{row.agent_id}</td><td>${row.amount}</td>
+          <td>{row.order_id}</td>{!agentId && <td>{row.agent_id}</td>}<td>${row.amount}</td>
           <td>{new Date(row.reserved_at).toISOString().slice(0, 19).replace("T", " ")}</td>
           <td><code>{row.operation_id}</code></td>
         </tr>)}</tbody>

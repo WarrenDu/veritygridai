@@ -272,6 +272,10 @@ The **Credential status** panel shows the selected agent's stored scopes, UTC ex
 
 The selected agent's **Refund budgets** panel shows successful refund spending, the active daily and monthly policy limits, and how much remains until each UTC reset. It includes successful refunds recorded earlier in the same period, including before a policy change. Use **Refresh budget** to read the latest figures. Organization admins can also read the same summary through `GET /api/v1/agents/{agent_id}/budget?organization_id=demo-org`.
 
+Under **Open refund holds**, choose **View holds** to inspect the selected agent's pending reservations, oldest first. This list includes all dates, so older holds can fall outside the daily or monthly budget period. Switching agents clears the list. Viewing holds does not contact the payment provider or retry a refund.
+
+For the same filtered list, call `GET /api/v1/refund-holds?organization_id=demo-org&agent_id=agent-permitted` with an administrator token. The gateway applies the optional exact agent ID before pagination. Omit it to see all open holds in the organization.
+
 Open [Tools](http://localhost:3000/tools) with an organization admin token to inspect registered tools, versions, permission keys and side effects. Select **Disable tool** or **Enable tool**, enter a reason and confirm. Enabling a registration still requires an agent policy grant before use. The gateway blocks unsupported versions and prevents administrators from enabling them.
 
 **Changing a registration invalidates all unused approvals in the organization.** Existing reservations remain in place. If another administrator changes a registration, shared budget or pause state, refresh and review the latest settings before submitting again. In **Audit history**, filter by **Tool registration changed** to see the operator, reason and state transition.
