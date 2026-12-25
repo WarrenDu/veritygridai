@@ -28,6 +28,20 @@ test("activity uses the selected agent and pages without dropping the extra reco
   assert.equal(next.more, false);
 });
 
+test("activity filters persist across offsets and reject mismatched results", async context => {
+  const filters = { kind: "verification", tool: "issue_refund" };
+  const decision = { ...record, kind: filters.kind, tool_name: filters.tool, outcome: "ALLOW" };
+  const fetch = context.mock.method(globalThis, "fetch", async () => Response.json([decision]));
+  const result = await readActivity(session, "agent", 1, filters);
+  assert.equal(fetch.mock.calls[0].arguments[0],
+    "/api/agents/agent/activity?organization_id=demo-org&limit=6&offset=5&kind=verification&tool_name=issue_refund");
+  assert.equal(result.items[0].kind, "Policy decision");
+  for (const other of [{ kind: "execution" }, { tool_name: "get_order_status" }]) {
+    fetch.mock.mockImplementation(async () => Response.json([decision, { ...decision, ...other }]));
+    await assert.rejects(readActivity(session, "agent", 0, filters), /Invalid activity page/);
+  }
+});
+
 test("rejects malformed activity without showing a partial page", async context => {
   const fetch = context.mock.method(globalThis, "fetch");
   for (const invalid of [null, { outcome: {} }, { kind: "unknown" }, { created_at: "bad" }, { tool_name: 1 }]) {

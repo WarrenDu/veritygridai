@@ -184,6 +184,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Review the [synthetic order read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) and add an opt-in tenant-scoped status adapter with reauthorization on every retry.
 - [ ] 13.4 Approval and audit integration
   - [x] Let administrators page through the selected agent's policy decisions, approvals, executions and credential changes in the dashboard.
+  - [x] Filter the selected agent's full history by activity type and tool before pagination.
   - [x] Report active agent credential expiration on a trusted host and optionally publish per-organization totals to the node exporter textfile collector.
   - [x] Test credential expiration and stale report alerts with Prometheus rules and a loopback Alertmanager recovery rehearsal.
   - [x] Show administrators a tenant-scoped credential status snapshot with grant scopes, expiration and disabled or legacy state.

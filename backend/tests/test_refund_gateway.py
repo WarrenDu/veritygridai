@@ -2271,6 +2271,22 @@ def test_admin_can_page_agent_activity_without_exposing_credentials_or_other_age
         assert rotated["credential"] not in first.text + second.text
         assert "parameters" not in first.text + second.text
 
+        def filtered(**filters):
+            response = api.get(url, params={**tenant, **filters}, headers=ADMIN)
+            assert response.status_code == 200
+            return response.json()
+
+        assert filtered(kind="credential") == history[:1]
+        assert filtered(kind="approval", tool_name="issue_refund") == [history[3]]
+        assert filtered(kind="execution") == [history[1]]
+        assert filtered(tool_name="issue_refund") == history[1:]
+        assert filtered(kind="verification", tool_name="issue_refund", offset=1, limit=1) == [history[4]]
+        assert filtered(kind="credential", tool_name="issue_refund") == []
+        assert filtered(tool_name="get_order_status") == []
+        for invalid in ({"kind": "other"}, {"tool_name": ""}, {"tool_name": "x" * 201}):
+            assert api.get(url, params={**tenant, **invalid}, headers=ADMIN).status_code == 422
+        assert api.get(url, params={**tenant, "kind": "execution"}, headers=REVIEWER).status_code == 401
+
 
 DEMO_CONTROLS = "/api/v1/organizations/demo-org"
 TOOLS = f"{DEMO_CONTROLS}/tools"

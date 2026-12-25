@@ -6,13 +6,13 @@ const timestamp = new Intl.DateTimeFormat(undefined, {
 });
 
 function ActivityPage({ session, agent }) {
-  const [request, setRequest] = useState({ agent, page: 0 });
+  const [request, setRequest] = useState({ agent, page: 0, kind: "", tool: "" });
   const [result, setResult] = useState(null);
   const page = request.agent === agent ? request.page : 0;
 
   useEffect(() => {
     let current = true;
-    readActivity(session, agent.id, page).then(data => {
+    readActivity(session, agent.id, page, request).then(data => {
       if (current) setResult({ agent, request, data });
     }).catch(() => {
       if (current) setResult({ agent, request, error: true });
@@ -21,8 +21,30 @@ function ActivityPage({ session, agent }) {
   }, [session, agent, request, page]);
 
   const loading = result?.agent !== agent || result.request !== request;
-  const go = next => setRequest({ agent, page: next });
+  const go = (next, filters = {}) => setRequest({ ...request, agent, page: next, ...filters });
   return <>
+    <div className="activity-filters">
+      <label>Activity type
+        <select value={request.kind} onChange={event => {
+          const kind = event.target.value;
+          go(0, { kind, tool: kind === "credential" ? "" : request.tool });
+        }}>
+          <option value="">All activity</option>
+          <option value="verification">Policy decisions</option>
+          <option value="approval">Approvals</option>
+          <option value="execution">Executions</option>
+          <option value="credential">Credential changes</option>
+        </select>
+      </label>
+      <label>Activity tool
+        <select value={request.tool} disabled={request.kind === "credential"}
+          onChange={event => go(0, { tool: event.target.value })}>
+          <option value="">All tools</option>
+          <option value="get_order_status">Order lookup</option>
+          <option value="issue_refund">Refund</option>
+        </select>
+      </label>
+    </div>
     <div className="detail-heading">
       <p className="muted">Newest first. Approvals show their current status.</p>
       <button disabled={loading} onClick={() => go(0)}>Refresh activity</button>
@@ -38,7 +60,7 @@ function ActivityPage({ session, agent }) {
             <time dateTime={item.timestamp}>{timestamp.format(new Date(item.timestamp))} UTC</time>
             <small>Record ID {item.id}</small>
           </li>)}
-        </ol> : <p>No activity on this page.</p>}
+        </ol> : <p>{request.kind || request.tool ? "No matching activity." : "No activity on this page."}</p>}
         {(page > 0 || result.data.more) && <div className="pagination">
           <button disabled={!page} onClick={() => go(page - 1)}>Newer</button>
           <span>Page {page + 1}</span>
