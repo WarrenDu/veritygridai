@@ -163,6 +163,18 @@ if snapshot.expires_at is not None:
 
 Each call returns a fresh `CredentialStatus` with UTC timestamps. Status is `ACTIVE`, `EXPIRED`, `DISABLED` or `LEGACY`. An agent without a stored grant has `None` for both scopes and expiration. The method uses only the administrator token, so it cannot confirm that a locally held agent key still works. Keep the token in operator code.
 
+To find active agents whose credentials expire within 24 hours, request one page of `AgentSummary` objects and check a selected agent in the same organization.
+
+```python
+admin_token = os.environ["VERITYGRID_DEMO_ADMIN_TOKEN"]
+agents = client.list_agents(admin_token=admin_token, credential_status="expiring", limit=25, offset=0)
+for agent in agents:
+    current = client.credential_status(admin_token=admin_token, agent_id=agent.id)
+    print(agent.name, current.status, current.expires_at)
+```
+
+The other filters are `expired` and `legacy`. Omit the filter to include disabled agents. Each request reads current data. Use a limit of 1–100 and increase the offset by the page size for the next page. A status lookup with `agent_id` leaves the client's default agent unchanged.
+
 After a successful `execute()` call, pass the execution ID from its result and the intended outcome. The client uses its configured agent ID to scope the evidence lookup.
 
 ```python

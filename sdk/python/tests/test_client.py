@@ -5,7 +5,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from veritygrid import CredentialStatus, SimulationResult, VerityGrid, VerityGridError
+from veritygrid import AgentSummary, CredentialStatus, SimulationResult, VerityGrid, VerityGridError
 
 
 def client(handler):
@@ -208,6 +208,76 @@ def test_http_error_preserves_status_without_echoing_response():
 CHECKED = "2026-12-02T12:00:00Z"
 ACTIVE = {"status": "ACTIVE", "scopes": ["simulate"], "checked_at": CHECKED,
           "expires_at": "2026-12-02T08:00:00-05:00"}
+
+
+AGENT = {"id": "other-agent", "organization_id": "demo-org", "name": "Reader",
+         "active": True, "disabled_at": None}
+
+
+@pytest.mark.parametrize("status", ["expired", "expiring", "legacy"])
+def test_list_agents_sends_filter_and_page_with_admin_token_only(status):
+    def respond(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/agents"
+        assert request.headers["Authorization"] == "Bearer operator-test" and not request.content
+        assert dict(request.url.params) == {
+            "organization_id": "demo-org", "limit": "1", "offset": "10", "credential_status": status,
+        }
+        return httpx.Response(200, json=[AGENT])
+
+    with client(respond) as sdk:
+        assert sdk.list_agents(admin_token="operator-test", credential_status=status, limit=1, offset=10) == [
+            AgentSummary("other-agent", "demo-org", "Reader", True, None),
+        ]
+
+
+def test_unfiltered_agent_pages_include_disabled_agents():
+    def respond(request):
+        assert "credential_status" not in request.url.params
+        rows = [{**AGENT, "active": False, "disabled_at": "2026-12-02T12:00:00"}]
+        return httpx.Response(200, json=rows if request.url.params["offset"] == "0" else [])
+
+    with client(respond) as sdk:
+        agent, = sdk.list_agents(admin_token="operator-test")
+        assert not agent.active and agent.disabled_at == datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+        assert sdk.list_agents(admin_token="operator-test", offset=1) == []
+
+
+@pytest.mark.parametrize("options", [
+    {"admin_token": " "}, {"credential_status": "all"}, {"limit": 0}, {"limit": 101},
+    {"limit": True}, {"offset": -1}, {"offset": 0.5},
+])
+def test_invalid_agent_filters_fail_before_dispatch(options):
+    with client(lambda request: pytest.fail("Unexpected request")) as sdk, pytest.raises(ValueError):
+        sdk.list_agents(**{"admin_token": "operator-test", **options})
+
+
+@pytest.mark.parametrize("rows", [
+    {}, [None], [AGENT, AGENT], [AGENT, {**AGENT, "organization_id": "other-org", "id": "another"}],
+    [{**AGENT, "credential": "private"}], [{**AGENT, "active": False}], [{**AGENT, "active": 1}],
+    [{**AGENT, "disabled_at": CHECKED}], [{**AGENT, "id": ""}],
+])
+def test_invalid_filtered_page_is_rejected_as_a_whole(rows):
+    with client(lambda request: httpx.Response(200, json=rows)) as sdk, pytest.raises(VerityGridError):
+        sdk.list_agents(admin_token="operator-test", credential_status="expired")
+
+
+def test_selected_agent_status_keeps_original_agent_binding():
+    paths = []
+
+    def respond(request):
+        assert dict(request.url.params) == {"organization_id": "demo-org"}
+        assert request.headers["Authorization"] == "Bearer operator-test"
+        paths.append(request.url.path)
+        return httpx.Response(200, json=ACTIVE)
+
+    with client(respond) as sdk:
+        for invalid in ("", " ", "..", "a/b"):
+            with pytest.raises(ValueError):
+                sdk.credential_status(admin_token="operator-test", agent_id=invalid)
+        sdk.credential_status(admin_token="operator-test", agent_id=AGENT["id"])
+        sdk.credential_status(admin_token="operator-test")
+    assert paths == ["/api/v1/agents/other-agent/credential-status",
+                     "/api/v1/agents/agent-approval/credential-status"]
 
 
 def test_credential_status_uses_admin_only_and_rechecks_each_time():
