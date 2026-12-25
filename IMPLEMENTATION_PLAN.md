@@ -539,6 +539,12 @@ The Python SDK reads open reservations across the organization by default. Opera
 
 Run `python -m pytest -q sdk/python/tests/test_refund_holds.py sdk/python/tests/test_local_examples.py` to check authorization, pagination, invalid responses and read-only behavior.
 
+### Phase 13.6 follow-up — SDK tool registry
+
+`organization_tools` reads the administrator snapshot for the configured organization. It preserves disabled and unsupported registrations, rejects duplicate IDs or names and checks permission and side-effect metadata. The [local example](examples/read_tool_registry.py) inspects both demo contracts without executing them.
+
+Run `python -m pytest -q sdk/python/tests/test_tool_registry.py sdk/python/tests/test_local_examples.py` to check the response contract, administrator requests and disposable gateway.
+
 ### Phase 13.6 follow-up — SDK agent activity
 
 After PR #104, Python operators can read the same activity as the agent dashboard. The SDK checks the record fields and outcomes for each activity type, normalizes timestamps to UTC and rejects malformed pages. The [refund example](examples/review_refund.py) finds the approval by its original request ID after the reviewer decides.

@@ -278,6 +278,17 @@ For the same filtered list, call `GET /api/v1/refund-holds?organization_id=demo-
 
 Open [Tools](http://localhost:3000/tools) with an organization admin token to inspect registered tools, versions, permission keys and side effects. Select **Disable tool** or **Enable tool**, enter a reason and confirm. Enabling a registration still requires an agent policy grant before use. The gateway blocks unsupported versions and prevents administrators from enabling them.
 
+In a trusted Python operator process, read the same settings without changing any registration. Try the [local registry example](examples/read_tool_registry.py) with `python examples/read_tool_registry.py`.
+
+```python
+registry = client.organization_tools(admin_token=admin_token)
+print(registry.version, registry.execution_paused)
+for tool in registry.tools:
+    print(tool.name, tool.tool_version, tool.active, tool.supported, tool.permission, tool.side_effect)
+```
+
+`registry.version` tracks organization settings. Each `tool_version` identifies a contract. Unsupported registrations remain visible with `None` for permission and side effect. The snapshot does not establish whether a specific agent can execute a tool.
+
 **Changing a registration invalidates all unused approvals in the organization.** Existing reservations remain in place. If another administrator changes a registration, shared budget or pause state, refresh and review the latest settings before submitting again. In **Audit history**, filter by **Tool registration changed** to see the operator, reason and state transition.
 
 Open **Emergency controls** with an organization admin token to see whether protected execution is paused. Enter a reason and confirm to pause or resume execution. The dashboard shows the latest control version, update time, operator, and reason returned by the gateway.

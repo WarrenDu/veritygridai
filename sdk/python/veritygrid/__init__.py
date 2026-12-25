@@ -9,6 +9,7 @@ from uuid import UUID
 import httpx
 
 from .budgets import AgentRefundBudget, OrganizationRefundBudget, RefundBudgetPeriod
+from .registry import RegisteredTool, ToolRegistry
 
 
 SimulationTool = Literal["issue_refund", "get_order_status"]
@@ -462,17 +463,28 @@ class VerityGrid:
         except (ValueError, OverflowError):
             raise VerityGridError("Invalid agent refund budget") from None
 
-    def organization_refund_budget(self, *, admin_token: str) -> OrganizationRefundBudget:
-        """Read the configured organization's shared refund budget."""
+    def _organization_get(self, resource: str, admin_token: str) -> Any:
         if not isinstance(admin_token, str) or not admin_token.strip():
             raise ValueError("An administrator token is required")
         organization = self._identity["organization_id"]
-        if not organization.strip() or organization in (".", "..") or "/" in organization:
+        if not isinstance(organization, str) or not organization.strip() or organization in (".", "..") or "/" in organization:
             raise ValueError("Invalid organization ID")
-        data = self._request(
-            "GET", f"/api/v1/organizations/{quote(organization, safe='')}/budget",
+        return self._request(
+            "GET", f"/api/v1/organizations/{quote(organization, safe='')}/{resource}",
             headers={"Authorization": f"Bearer {admin_token}"},
         )
+
+    def organization_tools(self, *, admin_token: str) -> ToolRegistry:
+        """Read the organization's registrations and pause state without changing them."""
+        data = self._organization_get("tools", admin_token)
+        try:
+            return ToolRegistry._parse(data, self._identity["organization_id"])
+        except ValueError:
+            raise VerityGridError("Invalid tool registry") from None
+
+    def organization_refund_budget(self, *, admin_token: str) -> OrganizationRefundBudget:
+        """Read the configured organization's shared refund budget."""
+        data = self._organization_get("budget", admin_token)
         try:
             return OrganizationRefundBudget._parse(data)
         except (ValueError, OverflowError):
