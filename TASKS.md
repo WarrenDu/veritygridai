@@ -201,6 +201,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
 - [ ] 13.6 SDK and MCP expansion
   - [x] Read typed agent and organization refund budgets in Python, including spending, reservations, remaining amounts and UTC resets.
   - [x] List open refund holds by organization in the Python SDK without submitting, reconciling or replaying a refund.
+  - [x] Support an explicit agent filter on SDK refund hold pages and reject pages containing another agent’s holds.
   - [x] Read typed credential status for the configured agent with an organization administrator token in the Python SDK.
   - [x] Page through organization agents by credential expiration or missing grant and inspect a selected agent from the Python SDK.
   - [x] Read paginated activity for a selected agent through the Python SDK with administrator authorization and typed records.

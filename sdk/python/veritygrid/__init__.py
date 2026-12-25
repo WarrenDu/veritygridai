@@ -360,19 +360,26 @@ class VerityGrid:
             raise ValueError("Expected a limit of 1 to 100 and a nonnegative offset")
 
     def list_refund_holds(
-        self, *, admin_token: str, limit: int = 50, offset: int = 0,
+        self, *, admin_token: str, agent_id: str | None = None, limit: int = 50, offset: int = 0,
     ) -> list[RefundHold]:
-        """Read one oldest-first page of open holds across the configured organization."""
+        """Read open holds oldest first for the organization or one explicitly selected agent."""
         self._validate_operator_page(admin_token, limit, offset)
+        params = {"organization_id": self._identity["organization_id"], "limit": limit, "offset": offset}
+        if agent_id is not None:
+            if not isinstance(agent_id, str) or not agent_id.strip() or len(agent_id) > 36:
+                raise ValueError("Invalid agent ID")
+            params["agent_id"] = agent_id
         data = self._request(
             "GET", "/api/v1/refund-holds",
             headers={"Authorization": f"Bearer {admin_token}"},
-            params={"organization_id": self._identity["organization_id"], "limit": limit, "offset": offset},
+            params=params,
         )
         if not isinstance(data, list) or len(data) > limit:
             raise VerityGridError("Invalid refund hold page")
         holds = [RefundHold.from_response(row) for row in data]
-        if len({hold.operation_id for hold in holds}) != len(holds):
+        if len({hold.operation_id for hold in holds}) != len(holds) or (
+            agent_id is not None and any(hold.agent_id != agent_id for hold in holds)
+        ):
             raise VerityGridError("Invalid refund hold page")
         return holds
 

@@ -20,7 +20,7 @@ Each script starts the gateway in process with a fresh temporary SQLite database
 1. [Read the evidence contract and simulate order and refund policies](examples/read_policy.py). The refund policy allows $50 and requires approval for $150. A separate reader can request access to `ORDER-1024` while `ORDER-2000` is outside its scope. These simulations create no approvals or audit events.
 2. [Review a synthetic refund](examples/review_refund.py). A restricted agent receives `EXPLICIT_TOOL_DENY`. A second agent requests $150 for `ORDER-1024`. Check the displayed request and type `approve`. The script submits the approved action twice with the same key, verifies the recorded outcome and prints one execution.
 3. Run `python examples/review_refund.py` again and type `reject`. The retry returns `INVALID_APPROVAL` and the execution count stays at zero.
-4. [Inspect an unresolved refund](examples/read_refund_holds.py). The local adapter leaves a synthetic refund pending. Reading the reservation twice does not trigger another submission or a provider lookup.
+4. [Inspect unresolved refunds](examples/read_refund_holds.py). Compare two agents’ pending reservations with one agent’s hold. Reading the holds does not trigger another submission or a provider lookup.
 
 The examples combine agent, reviewer and administrator steps for local use. Keep operator credentials in separate trusted processes when integrating your own agents. Only a successful execution confirms a refund.
 
@@ -752,7 +752,7 @@ This exercises the path from snapshot publication through Alertmanager. Test the
 
 ### Recover an unresolved refund hold
 
-Use an organization admin bearer token and pass `?organization_id=<organization>` on each request. List open holds with `GET /api/v1/refund-holds`. The list supports `limit` and `offset`.
+Use an organization admin bearer token and pass `?organization_id=<organization>` on each request. List open holds with `GET /api/v1/refund-holds`. The gateway applies the optional `agent_id` filter before `limit` and `offset`.
 
 In a trusted operator process, use the Python SDK to read one page across the configured organization. The agent configured on the client does not narrow this list.
 
@@ -760,7 +760,11 @@ In a trusted operator process, use the Python SDK to read one page across the co
 holds = client.list_refund_holds(admin_token=admin_token, limit=25, offset=0)
 for hold in holds:
     print(hold.agent_id, hold.amount, hold.reserved_at)
+
+agent_holds = client.list_refund_holds(admin_token=admin_token, agent_id="agent-permitted")
 ```
+
+Use a gateway that supports agent filtering for the second call. Older gateways may ignore the filter. The SDK raises `VerityGridError` if any hold on a filtered page belongs to another agent.
 
 The gateway returns the oldest reservations first. The default page size is 50 and the maximum is 100. Each `RefundHold` includes the operation, agent, adapter, order and decision IDs, a USD `Decimal` amount and a UTC reservation time. Holds may disappear between requests as operations settle. A reservation alone cannot confirm the refund outcome. Listing holds never triggers reconciliation or replay.
 
