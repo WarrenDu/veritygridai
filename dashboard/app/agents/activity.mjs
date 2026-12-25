@@ -22,10 +22,16 @@ function activityItem(row) {
   return { id: row.id, kind: kinds[row.kind], outcome, tool: row.tool_name, timestamp };
 }
 
-export async function readActivity(session, agentId, page) {
+export async function readActivity(session, agentId, page, { kind, tool } = {}) {
+  const query = { limit: pageSize + 1, offset: page * pageSize };
+  if (kind) query.kind = kind;
+  if (tool) query.tool_name = tool;
   const rows = await gatewayRequest(session, `agents/${encodeURIComponent(agentId)}/activity`, {
-    query: { limit: pageSize + 1, offset: page * pageSize },
+    query,
   });
-  if (!Array.isArray(rows) || rows.length > pageSize + 1) throw new Error("Invalid activity page");
+  if (!Array.isArray(rows) || rows.length > pageSize + 1 ||
+      rows.some(row => (kind && row?.kind !== kind) || (tool && row?.tool_name !== tool))) {
+    throw new Error("Invalid activity page");
+  }
   return { items: rows.slice(0, pageSize).map(activityItem), more: rows.length > pageSize };
 }

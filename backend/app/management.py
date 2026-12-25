@@ -527,6 +527,8 @@ def agent_budget_snapshot(
 @router.get("/agents/{agent_id}/activity")
 def agent_activity(
     agent_id: str, organization_id: str, auth: Auth, db: ReadDB, limit: Limit = 50, offset: Offset = 0,
+    kind: Literal["verification", "approval", "execution", "credential"] | None = None,
+    tool_name: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
 ) -> list[dict]:
     require_operator(organization_id, "ADMIN", auth)
     find_agent(db, organization_id, agent_id)
@@ -551,7 +553,12 @@ def agent_activity(
         event.in_(("agent_registered", "agent_credential_rotated", "agent_disabled")),
     )
     activity = union_all(decisions, approvals, executions, credentials).subquery()
-    rows = db.execute(select(activity).order_by(
+    query = select(activity)
+    if kind is not None:
+        query = query.where(activity.c.kind == kind)
+    if tool_name is not None:
+        query = query.where(activity.c.tool_name == tool_name)
+    rows = db.execute(query.order_by(
         activity.c.created_at.desc(), activity.c.kind, activity.c.id,
     ).limit(limit).offset(offset)).mappings()
     return [dict(row) for row in rows]

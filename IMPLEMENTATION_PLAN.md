@@ -463,6 +463,12 @@ The administrator dashboard loads the selected agent's activity when the panel o
 
 Run `npm test` in `dashboard` for request scope, pagination and response handling. The operator browser checks cover mixed activity, navigation, failed refresh recovery and switching agents. Run `python -m pytest -q tests/test_refund_gateway.py -k agent_activity` in `backend` for authorization and redaction.
 
+### Phase 13.4 follow-up — Agent activity filters
+
+The administrator activity route applies optional `kind` and `tool_name` filters to the selected agent's records before ordering and pagination. The dashboard resets the page on filter changes and rejects responses that contain mismatched records.
+
+Run `python -m pytest -q tests/test_refund_gateway.py -k agent_activity` from `backend` for filter combinations and authorization. Run `npm test` from `dashboard` for filtered requests and validation. The operator browser checks cover tool selection, empty results and credential changes at four widths.
+
 ### Phase 13.4 follow-up — Credential expiration monitoring
 
 The [trusted-host credential report](README.md#check-credential-expiration-from-a-trusted-host) counts active agents and credential expiration categories in one read-only query. It distinguishes an empty organization from an unknown one. Optional metrics contain aggregate counts and a check timestamp. Operators choose the schedule and monitoring target.

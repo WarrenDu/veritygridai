@@ -97,6 +97,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .agent-filter { display: block; margin: 1rem 1rem 0; }
 .agent-activity { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; overflow-wrap: anywhere; }
 .agent-activity summary { cursor: pointer; color: var(--brand); font-weight: 600; }
+.activity-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; margin-top: 1rem; }
+.activity-filters label { min-width: 0; }
 .agent-activity ol { margin: 1rem 0; padding: 0; list-style: none; }
 .agent-activity li { padding: .8rem 0; border-top: 1px solid var(--line); }
 .agent-activity time, .agent-activity small { display: block; color: var(--muted); font-size: .875rem; }
@@ -122,7 +124,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .policy-builder p { font-size: .9rem; margin-block: .4rem; }
 .credential-options { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 7px; padding: .8rem; }
 .credential-options p { font-size: .9rem; }
-.agent-filter select, .credential-options select, .policy-editor select { display: block; margin: .45rem 0 .8rem; width: 100%; padding: .6rem; font: inherit; color: var(--ink); background: white; border: 1px solid #bfcbd8; border-radius: 7px; }
+.activity-filters select, .agent-filter select, .credential-options select, .policy-editor select { display: block; margin: .45rem 0 .8rem; width: 100%; padding: .6rem; font: inherit; color: var(--ink); background: white; border: 1px solid #bfcbd8; border-radius: 7px; }
 .policy-editor .form-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
 .policy-builder .form-columns { align-items: end; }
 .policy-builder select { margin-bottom: 0; }
