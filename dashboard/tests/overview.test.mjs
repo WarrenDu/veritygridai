@@ -34,6 +34,21 @@ test("refund holds are read-only and paginated within the organization", async t
   assert.deepEqual(await readHolds({ organization: "demo-org", token: "test" }, 10), []);
 });
 
+test("agent holds use the selected ID and reject mixed pages including the extra row", async t => {
+  const session = { organization: "demo-org", token: "test" };
+  const row = { operation_id: "op", agent_id: "agent #1", order_id: "ORDER-1", amount: "5.00",
+    reserved_at: "2026-12-01T12:00:00Z" };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json([row]));
+  assert.deepEqual(await readHolds(session, 10, row.agent_id), [row]);
+  assert.equal(fetch.mock.calls[0].arguments[0],
+    "/api/refund-holds?organization_id=demo-org&limit=11&offset=10&agent_id=agent+%231");
+  const mixed = [...Array(10).fill(row), { ...row, agent_id: "other" }];
+  fetch.mock.mockImplementation(async () => Response.json(mixed));
+  await assert.rejects(readHolds(session, 0, row.agent_id), /Unexpected refund holds/);
+  fetch.mock.mockImplementation(async () => Response.json([{ ...row, reserved_at: "invalid" }]));
+  await assert.rejects(readHolds(session, 0), /Unexpected refund holds/);
+});
+
 test("counts decisions independently of pending approvals and handles empty days", () => {
   assert.deepEqual(summarize([]), { total: 0, allowed: 0, blocked: 0, review: 0, peak: 0 });
   assert.deepEqual(summarize([{ allowed: 2, blocked: 3, review: 0 }, { allowed: 1, blocked: 0, review: 1 }]),

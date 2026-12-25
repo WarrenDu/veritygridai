@@ -457,6 +457,12 @@ After PR #85, the local stdio gateway can enable two tools with `VERITYGRID_MCP_
 
 Run `python -m pytest -q sdk/python/tests/test_mcp_gateway.py` with the MCP extra installed to check discovery, private replies, mismatched calls, expiry, eviction and transport errors.
 
+### Phase 13.4 follow-up — Agent refund holds
+
+The agent detail panel uses the organization hold list with an optional `agent_id` filter. The dashboard checks every returned agent ID, including the extra row used to detect another page. Switching agents clears the displayed holds. The organization overview keeps its unfiltered request.
+
+Run `python -m pytest -q tests/test_refund_gateway.py -k refund_holds_filter` from `backend` for mixed-agent pagination, authorization and adapter call counts. Dashboard unit and browser tests cover mismatched responses, agent changes and the organization list.
+
 ### Phase 13.4 follow-up — Agent activity in the dashboard
 
 The administrator dashboard loads the selected agent's activity when the panel opens. It requests six records to display five and determine whether older records exist. Switching agents closes the panel. Refreshing, rotating or disabling the agent returns an open panel to the newest activity.

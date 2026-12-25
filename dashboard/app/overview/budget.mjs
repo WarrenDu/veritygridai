@@ -22,6 +22,14 @@ export function saveBudget(session, change) {
 
 export const pageSize = 10;
 
-export function readHolds(session, offset) {
-  return gatewayRequest(session, "refund-holds", { query: { limit: pageSize + 1, offset } });
+export async function readHolds(session, offset, agentId) {
+  const query = { limit: pageSize + 1, offset };
+  if (agentId !== undefined) query.agent_id = agentId;
+  const rows = await gatewayRequest(session, "refund-holds", { query });
+  if (!Array.isArray(rows) || rows.length > pageSize + 1 || rows.some(row =>
+    (agentId !== undefined && row?.agent_id !== agentId) ||
+    !Number.isFinite(Date.parse(row?.reserved_at)) ||
+    !["operation_id", "agent_id", "order_id", "amount"].every(key => typeof row[key] === "string")
+  )) throw new Error("Unexpected refund holds response. Check the gateway version and refresh.");
+  return rows;
 }

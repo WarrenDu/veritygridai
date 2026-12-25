@@ -289,7 +289,25 @@ def exercise(browser, width):
                 expect(tool).to_have_value("")
                 expect(activity).to_contain_text("Credential rotated")
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                holds = page.get_by_role("region", name="Refund holds")
+                holds.get_by_text("View holds").click()
+                expect(holds).to_contain_text("No open refund holds.")
+                pending = [{"operation_id": f"reservation-{i}", "order_id": f"ORDER-{i}",
+                            "agent_id": "agent-permitted", "amount": "5.25",
+                            "reserved_at": "2026-12-01T12:00:00Z"} for i in range(11)]
+                page.route("**/refund-holds?*offset=0&agent_id=agent-permitted",
+                           lambda route: route.fulfill(json=pending), times=1)
+                holds.get_by_text("Refresh holds").click()
+                expect(holds.locator("tbody tr")).to_have_count(10)
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                page.route("**/refund-holds?*offset=10&agent_id=agent-permitted",
+                           lambda route: route.fulfill(json=pending[10:]), times=1)
+                holds.get_by_text("Next").click()
+                expect(holds).to_contain_text("reservation-10")
+                expect(holds.get_by_text("Next")).to_be_disabled()
                 page.get_by_role("button", name="Approval Refund Agent").click()
+                expect(holds.get_by_text("View holds")).to_be_visible()
+                expect(holds).not_to_contain_text("reservation-10")
                 expect(activity.locator("summary")).to_be_visible()
                 expect(activity.get_by_text("Refresh activity")).to_have_count(0)
                 page.get_by_role("button", name="Permitted Refund Agent").click()
