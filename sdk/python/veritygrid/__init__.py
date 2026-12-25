@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -180,6 +181,47 @@ class AgentSummary:
         return cls(data["id"], organization_id, data["name"], data["active"], disabled)
 
 
+def _utc_timestamp(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError
+    return parsed.astimezone(timezone.utc)
+
+
+@dataclass(frozen=True)
+class RefundHold:
+    """An unresolved refund reservation, not evidence of a successful refund."""
+
+    operation_id: str
+    agent_id: str
+    adapter_id: str
+    order_id: str
+    amount: Decimal
+    decision_id: str
+    reserved_at: datetime
+
+    @classmethod
+    def from_response(cls, data: Any) -> "RefundHold":
+        if (
+            not isinstance(data, dict) or data.keys() != {field.name for field in fields(cls)}
+            or any(not isinstance(value, str) or not value.strip() for value in data.values())
+            or not re.fullmatch(r"ORDER-[0-9]{1,12}", data["order_id"])
+            or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", data["amount"])
+        ):
+            raise VerityGridError("Invalid refund hold")
+        try:
+            reserved_at = _utc_timestamp(data["reserved_at"])
+        except (ValueError, OverflowError):
+            raise VerityGridError("Invalid refund hold") from None
+        amount = Decimal(data["amount"])
+        if amount <= 0:
+            raise VerityGridError("Invalid refund hold")
+        return cls(data["operation_id"], data["agent_id"], data["adapter_id"], data["order_id"],
+                   amount, data["decision_id"], reserved_at)
+
+
 @dataclass(frozen=True)
 class CredentialStatus:
     """An administrator's snapshot of the configured agent's current grant."""
@@ -189,23 +231,14 @@ class CredentialStatus:
     expires_at: datetime | None
     checked_at: datetime
 
-    @staticmethod
-    def _timestamp(value: Any) -> datetime:
-        if not isinstance(value, str):
-            raise ValueError
-        parsed = datetime.fromisoformat(value)
-        if parsed.tzinfo is None:
-            raise ValueError
-        return parsed.astimezone(timezone.utc)
-
     @classmethod
     def from_response(cls, data: dict[str, Any]) -> "CredentialStatus":
         if data.keys() != {field.name for field in fields(cls)}:
             raise VerityGridError("Invalid credential status response")
         status, scopes = data["status"], data["scopes"]
         try:
-            checked = cls._timestamp(data["checked_at"])
-            expiry = cls._timestamp(data["expires_at"]) if data["expires_at"] is not None else None
+            checked = _utc_timestamp(data["checked_at"])
+            expiry = _utc_timestamp(data["expires_at"]) if data["expires_at"] is not None else None
         except (ValueError, OverflowError):
             raise VerityGridError("Invalid credential status response") from None
         if scopes is None and expiry is None and status in ("LEGACY", "DISABLED"):
@@ -320,18 +353,35 @@ class VerityGrid:
         return data
 
     @staticmethod
-    def _validate_agent_page(admin_token: str, limit: int, offset: int) -> None:
+    def _validate_operator_page(admin_token: str, limit: int, offset: int) -> None:
         if not isinstance(admin_token, str) or not admin_token.strip():
             raise ValueError("An administrator token is required")
         if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
             raise ValueError("Expected a limit of 1 to 100 and a nonnegative offset")
+
+    def list_refund_holds(
+        self, *, admin_token: str, limit: int = 50, offset: int = 0,
+    ) -> list[RefundHold]:
+        """Read one oldest-first page of open holds across the configured organization."""
+        self._validate_operator_page(admin_token, limit, offset)
+        data = self._request(
+            "GET", "/api/v1/refund-holds",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            params={"organization_id": self._identity["organization_id"], "limit": limit, "offset": offset},
+        )
+        if not isinstance(data, list) or len(data) > limit:
+            raise VerityGridError("Invalid refund hold page")
+        holds = [RefundHold.from_response(row) for row in data]
+        if len({hold.operation_id for hold in holds}) != len(holds):
+            raise VerityGridError("Invalid refund hold page")
+        return holds
 
     def list_agents(
         self, *, admin_token: str, credential_status: Literal["expired", "expiring", "legacy"] | None = None,
         limit: int = 50, offset: int = 0,
     ) -> list[AgentSummary]:
         """Read one organization page. Credential filters include active agents only."""
-        self._validate_agent_page(admin_token, limit, offset)
+        self._validate_operator_page(admin_token, limit, offset)
         if credential_status not in (None, "expired", "expiring", "legacy"):
             raise ValueError("Invalid credential status filter")
         organization = self._identity["organization_id"]
@@ -361,7 +411,7 @@ class VerityGrid:
         kind: ActivityKind | None = None, tool_name: str | None = None,
     ) -> list[AgentActivity]:
         """Read a newest-first page filtered by record kind and exact tool name before pagination."""
-        self._validate_agent_page(admin_token, limit, offset)
+        self._validate_operator_page(admin_token, limit, offset)
         params = {"organization_id": self._identity["organization_id"], "limit": limit, "offset": offset}
         if kind is not None:
             if not isinstance(kind, str) or kind not in _ACTIVITY_OUTCOMES:
