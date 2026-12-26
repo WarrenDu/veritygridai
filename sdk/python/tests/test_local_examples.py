@@ -73,6 +73,8 @@ def test_review_order_status_example(tmp_path, choice):
     assert "ORDER-1024 | EFFECT_APPROVAL_REQUIRED" in result.stdout
     assert ("shipped" in result.stdout) == (choice == "approve")
     assert "Further access: BLOCKED" in result.stdout
+    expected = "APPROVED, consumed = True" if choice == "approve" else "REJECTED, consumed = False"
+    assert f"Review history: {expected}" in result.stdout
 
 
 @pytest.mark.parametrize("choice", ["approve", "reject", "invalid"])

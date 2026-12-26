@@ -22,9 +22,10 @@ def main():
 
         path = f"/api/v1/approvals/{pending.approval_id}"
         auth = {"Authorization": f"Bearer {reviewer}"}
-        details = api.get(path, params=tenant, headers=auth).raise_for_status().json()
-        print(f"Review {details['tool_name']} v{details['tool_version']} for {details['agent_id']}")
-        print(f"{details['parameters']['order_id']} | {details['approval_reason']}")
+        queue = reader.list_approvals(reviewer_token=reviewer, pending_only=True)
+        details = next(item for item in queue if item.id == pending.approval_id)
+        print(f"Review {details.tool_name} v{details.tool_version} for {details.agent_id}")
+        print(f"{details.order_id} | {details.approval_reason}")
         choice = input("Type approve or reject: ").strip().lower()
         if choice not in ("approve", "reject"):
             raise SystemExit("No review submitted.")
@@ -39,6 +40,9 @@ def main():
         if result.decision != "BLOCK" or result.reason_codes != ["INVALID_APPROVAL"]:
             raise RuntimeError("A rejected or consumed approval must block the lookup")
         print("Further access: BLOCKED")
+        history = reader.list_approvals(reviewer_token=reviewer)
+        reviewed = next(item for item in history if item.id == pending.approval_id)
+        print(f"Review history: {reviewed.status}, consumed = {reviewed.consumed_at is not None}")
 
 
 if __name__ == "__main__":

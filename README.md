@@ -106,6 +106,16 @@ else:
 
 Run `python examples/review_order_status.py` and type `approve` or `reject`. The example sets `"effect_rules": {"read_only": "REQUIRE_APPROVAL"}` for the demo reader. The reviewer sees the order ID before the gateway checks whether the order exists.
 
+In a trusted reviewer process, read pending refund and order lookup requests for the client's organization. Keep the reviewer token out of agent and model configuration.
+
+```python
+queue = client.list_approvals(reviewer_token=reviewer_token, pending_only=True, limit=25, offset=0)
+for request in queue:
+    print(request.tool_name, request.agent_id, request.order_id, request.amount, request.expires_at)
+```
+
+Omit `pending_only` for the full history, newest first. Pages default to 50 requests and accept up to 100. Each request includes UTC timestamps and a decimal refund amount or `None` for order lookups. Older refunds can have missing contract metadata. An approved request with `consumed_at=None` is still unused. Listing requests never approves, rejects or executes an action.
+
 Upgrade the gateway first. Older versions can ignore the new request flag and perform an ordinary lookup if policy allows it.
 
 1. Call `client.request_order_status_approval(order_id="ORDER-1024", idempotency_key="review-1")`. This sends `request_read_approval: true` to `POST /api/v1/execute`. If policy allows an ordinary read, the request returns `READ_APPROVAL_NOT_REQUIRED` without looking up the order.
