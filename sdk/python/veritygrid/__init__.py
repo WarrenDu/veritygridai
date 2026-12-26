@@ -675,8 +675,26 @@ class VerityGrid:
                 **(fields or {}),
             },
         )
-        if not isinstance(data, dict) or data.get("decision") not in ("ALLOW", "BLOCK", "REQUIRE_APPROVAL"):
+        if (not isinstance(data, dict) or "mode" in data
+                or data.get("decision") not in ("ALLOW", "BLOCK", "REQUIRE_APPROVAL")):
             raise VerityGridError("Invalid gateway response")
+        if endpoint == "verify" and any(data.get(key) is not None for key in (
+            "execution_status", "execution_id", "execution", "approval_id",
+        )):
+            raise VerityGridError("Invalid verification response")
+        if endpoint == "execute" and tool == "issue_refund":
+            expected = ("SUCCEEDED", "FAILED", "PENDING") if data["decision"] == "ALLOW" else ("BLOCKED",)
+            if data.get("execution_status") not in expected:
+                raise VerityGridError("Invalid execution response")
+            if data["decision"] == "REQUIRE_APPROVAL":
+                if not isinstance(data.get("approval_id"), str) or not data["approval_id"].strip():
+                    raise VerityGridError("Invalid execution response")
+            elif data.get("approval_id") is not None:
+                raise VerityGridError("Invalid execution response")
+            if data["execution_status"] in ("BLOCKED", "PENDING") and (
+                data.get("execution_id") is not None or data.get("execution") is not None
+            ):
+                raise VerityGridError("Invalid execution response")
         return Result(data["decision"], data.get("execution_status"), data.get("approval_id"), data)
 
     def _request(self, method: str, path: str, **options: Any) -> Any:

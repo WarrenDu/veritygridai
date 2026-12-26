@@ -1091,6 +1091,48 @@ def test_changed_adapter_reservation_cannot_settle_stale_result(monkeypatch, tmp
             assert session.query(ExecutionRecord).count() == 0
 
 
+@pytest.mark.parametrize("field", ["decision_id", "reserved_at"])
+def test_refund_settlement_preserves_approval_and_spending_period(monkeypatch, tmp_path, field):
+    from datetime import timedelta
+    from app.models import ApprovalRequest, AuditRecord, DownstreamRefund, ExecutionRecord
+
+    adapter = SimulatedDownstreamRefunds(tmp_path / "downstream.db")
+    submit = adapter.submit
+    original = {}
+
+    def change_reservation(*args):
+        outcome = submit(*args)
+        with db.SessionLocal.begin() as session:
+            hold = session.query(DownstreamRefund).one()
+            original.update(decision_id=hold.decision_id, reserved_at=hold.reserved_at)
+            if field == "decision_id":
+                hold.decision_id = str(uuid4())
+            else:
+                hold.reserved_at -= timedelta(days=1)
+        return outcome
+
+    monkeypatch.setattr(adapter, "submit", change_reservation)
+    monkeypatch.setattr(main_module.app.state, "downstream_refunds", adapter, raising=False)
+    with client() as api:
+        action = refund_payload(agent="approval", amount="120.00")
+        key = api.post("/api/v1/execute", json=action).json()["approval_id"]
+        assert api.post(f"/api/v1/approvals/{key}/approve?organization_id=demo-org", headers=REVIEWER).is_success
+        action["approval_id"] = key
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "PENDING"
+        with db.SessionLocal.begin() as session:
+            assert session.get(ApprovalRequest, key).consumed_at is not None
+            assert session.query(ExecutionRecord).count() == 0
+            assert not any(row.payload["event"] == "tool_executed" for row in session.query(AuditRecord))
+            setattr(session.query(DownstreamRefund).one(), field, original[field])
+        assert api.post("/api/v1/execute", json=action).json()["execution_status"] == "SUCCEEDED"
+        assert len(adapter.submissions) == 1
+        with db.SessionLocal() as session:
+            assert session.query(ExecutionRecord).one().created_at == original["reserved_at"]
+            events = [row.payload for row in session.query(AuditRecord)]
+            for event in ("approval_consumed", "downstream_refund_reserved", "tool_executed"):
+                assert [e["decision_id"] for e in events if e["event"] == event] == [original["decision_id"]]
+
+
 def test_refund_monitor_reconciles_holds_while_paused_without_replay(monkeypatch, tmp_path):
     from datetime import timedelta
     from decimal import Decimal

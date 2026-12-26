@@ -44,6 +44,32 @@ def test_effect_rules_only_tighten_authorization(overrides, amount, reason):
     assert result["reason_codes"] == [reason]
 
 
+@pytest.mark.parametrize("tool, effect", [("issue_refund", "financial"), ("get_order_status", "read_only")])
+@pytest.mark.parametrize("restriction, reason", [
+    ("tool", "EXPLICIT_TOOL_DENY"), ("shared_order", "EXPLICIT_RESOURCE_DENY"),
+    ("tool_order", "EXPLICIT_RESOURCE_DENY"), ("scope", "UNAUTHORIZED_RESOURCE"),
+])
+def test_agent_grant_and_effect_review_cannot_override_denials(tool, effect, restriction, reason):
+    rules = {
+        "allow_tools": [], "deny_tools": [], "agent_allows": {"agent": [tool]},
+        "daily_limit": "100", "approval_threshold": "50", "effect_rules": {effect: "REQUIRE_APPROVAL"},
+        "allow_orders": ["ORDER-1"], "tool_order_scopes": {tool: {"allow_orders": ["ORDER-1"]}},
+    }
+    if restriction == "tool":
+        rules["deny_tools"] = [tool]
+    elif restriction == "shared_order":
+        rules["deny_orders"] = ["ORDER-1"]
+    elif restriction == "tool_order":
+        rules["tool_order_scopes"][tool]["deny_orders"] = ["ORDER-1"]
+    else:
+        rules["allow_orders"] = []
+    params = {"order_id": "ORDER-1"}
+    if tool == "issue_refund":
+        params["amount"] = "10.00"
+    result = PolicyEngine().evaluate(Policy(rules=rules), "agent", tool, params)
+    assert result["decision"] == "BLOCK" and result["reason_codes"] == [reason]
+
+
 @given(st.integers(min_value=1, max_value=100_000))
 def test_explicit_deny_overrides_allow(cents):
     tool = "issue_refund"

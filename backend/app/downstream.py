@@ -1,6 +1,7 @@
 """Contract for idempotent refund adapters and authoritative outcome lookup."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 import re
@@ -72,6 +73,8 @@ Operation = Literal["submit", "replay", "lookup"]
 @dataclass(frozen=True)
 class DownstreamAttempt:
     operation_id: str
+    decision_id: str
+    reserved_at: datetime
     organization_id: str
     idempotency_key: str
     action_hash: str

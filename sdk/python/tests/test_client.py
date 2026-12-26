@@ -139,6 +139,26 @@ def test_approval_retry_preserves_action_and_idempotency_key():
     assert requests[0]["agent_id"] == "agent-approval"
 
 
+@pytest.mark.parametrize("response", [
+    SIMULATION, {"decision": "ALLOW"}, {"decision": "BLOCK", "execution_status": "SUCCEEDED"},
+    {"decision": "ALLOW", "execution_status": "PENDING", "execution_id": "private"},
+    {"decision": "ALLOW", "execution_status": "SUCCEEDED", "approval_id": "private"},
+    {"decision": "REQUIRE_APPROVAL", "execution_status": "BLOCKED", "approval_id": " "},
+    {"decision": "BLOCK", "execution_status": "BLOCKED", "execution": {"status": "SUCCEEDED"}},
+])
+def test_refund_execution_rejects_mixed_evidence(response):
+    with client(lambda _: httpx.Response(200, json=response)) as sdk, pytest.raises(VerityGridError) as error:
+        sdk.execute(tool="issue_refund", parameters={"order_id": "ORDER-1", "amount": "5"}, idempotency_key="key")
+    assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize("response", [SIMULATION, {"decision": "ALLOW", "execution_status": "SUCCEEDED"},
+                                     {"decision": "REQUIRE_APPROVAL", "approval_id": "private"}])
+def test_verification_rejects_simulation_or_execution_evidence(response):
+    with client(lambda _: httpx.Response(200, json=response)) as sdk, pytest.raises(VerityGridError):
+        sdk.verify(tool="issue_refund", parameters={"order_id": "ORDER-1", "amount": "5"})
+
+
 @pytest.mark.parametrize("method", ["verify", "shadow"])
 def test_verify_calls_advisory_route_with_bearer_credential(method):
     def gateway(request):

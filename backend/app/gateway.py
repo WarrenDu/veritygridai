@@ -636,7 +636,12 @@ class Gateway:
     def _downstream_attempt(
         intent: ExecutionIntent, reservation: DownstreamRefund, *, operation: Operation,
     ) -> DownstreamAttempt:
+        # SQLite drops the UTC offset when the hold is read back after adapter I/O.
+        reserved_at = reservation.reserved_at
+        if reserved_at.tzinfo is None:
+            reserved_at = reserved_at.replace(tzinfo=timezone.utc)
         return DownstreamAttempt(
+            decision_id=reservation.decision_id, reserved_at=reserved_at,
             operation_id=reservation.id, organization_id=intent.organization_id, idempotency_key=intent.idempotency_key,
             agent_id=intent.agent_id, action_hash=intent.action_hash, adapter_id=reservation.adapter_id,
             order_id=reservation.order_id, amount=Decimal(reservation.amount), operation=operation,

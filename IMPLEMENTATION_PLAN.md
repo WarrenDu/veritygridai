@@ -355,6 +355,24 @@ Phase 13.1 starts from `c5344d1` after the Phase 12.4 merge. The initial deliver
 
 The current table has one row per organization and tool name. Treat the version column as the selected contract, without creating a second grant store. Keep the task evidence schema in `task_contracts.py` independent of tool input validation. Preserve `issue_refund` semantics in `gateway.py`, `policies.py`, `downstream.py`, the SDK and MCP. A known contract alone never authorizes execution.
 
+### Phase 13 acceptance checks
+
+These checks cover `issue_refund` v1 and `get_order_status` v1. A new contract still needs an explicit evaluator and adapter review.
+
+| Milestone | Behavior to preserve | Regression coverage |
+| --- | --- | --- |
+| 13.2 | Agent grants and effect-level review cannot override tool denials, shared order restrictions or tool-specific denials. Spending caps apply before review. | [Policy tests](backend/tests/test_policy.py) and [gateway tests](backend/tests/test_refund_gateway.py) cover both contracts, live controls, budgets and retries. |
+| 13.3 | Submit, lookup and replay use the original account and operation. If the reservation changes during provider I/O, leave the outcome pending. | [Recovery tests](backend/tests/test_refund_recovery.py) check adapter capabilities. The gateway tests change the account, decision ID and reservation time while the call is in progress. |
+| 13.4 | A reviewed refund retains its decision link and spending period. After restoring the original hold, an exact retry can settle it by lookup without another submission or approval. | [Gateway tests](backend/tests/test_refund_gateway.py) check one consumption, reservation and execution for the same decision, along with rollback, concurrency and read approval redaction. |
+| 13.6 | Simulation, verification and execution have distinct response shapes. An unexpected simulation response must fail without a retry. | [SDK tests](sdk/python/tests/test_client.py), [MCP tests](sdk/python/tests/test_mcp_gateway.py) and [model adapter tests](sdk/python/tests/test_model_adapters.py) exercise version checks, credential boundaries and error handling. |
+
+From the repository root with backend and SDK test dependencies installed, run the following suites. The [backend workflow](.github/workflows/backend.yml) also runs the gateway and registry tests against PostgreSQL with Redis.
+
+```shell
+python -m pytest -q backend/tests/test_policy.py backend/tests/test_tool_registry.py backend/tests/test_refund_gateway.py backend/tests/test_refund_recovery.py backend/tests/test_refund_monitor.py backend/tests/test_sandbox_adapter.py backend/tests/test_stripe_test_refunds.py backend/tests/test_stripe_events.py
+python -m pytest -q sdk/python/tests
+```
+
 ### 13.3 Trusted adapter boundary
 
 The first implementation uses the existing synthetic refund path. The verified contract selects the refund handler. External test adapters must declare that exact contract, their account ID, deduplication lifetime and replay support. Initial submission, lookup and operator replay are distinct operations. Validate the write binding before consuming approval and again after the reservation commits. On return, compare the pending reservation and intent with the original attempt under the write lock before posting a result.
