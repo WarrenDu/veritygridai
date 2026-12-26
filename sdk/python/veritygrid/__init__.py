@@ -193,6 +193,68 @@ def _utc_timestamp(value: Any) -> datetime:
 
 
 @dataclass(frozen=True)
+class ApprovalRequest:
+    """A reviewer queue entry. An approved request can still be unused."""
+
+    id: str
+    agent_id: str
+    session_id: str
+    tool_name: SimulationTool
+    tool_version: str | None
+    side_effect: Literal["financial", "read_only"] | None
+    approval_reason: str | None
+    order_id: str
+    amount: Decimal | None
+    policy_version: str
+    status: Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED"]
+    comment: str | None
+    expires_at: datetime
+    consumed_at: datetime | None
+    created_at: datetime
+
+    @classmethod
+    def _parse(cls, row: Any) -> "ApprovalRequest":
+        keys = {field.name for field in fields(cls)} - {"order_id", "amount"} | {"parameters"}
+        if not isinstance(row, dict) or row.keys() != keys:
+            raise ValueError
+        for key in ("id", "agent_id", "session_id", "policy_version"):
+            if not isinstance(row[key], str) or not row[key].strip():
+                raise ValueError
+        tool, params = row["tool_name"], row["parameters"]
+        if not isinstance(tool, str) or tool not in _SIMULATION_EFFECTS or not isinstance(params, dict):
+            raise ValueError
+        version, effect, reason = row["tool_version"], row["side_effect"], row["approval_reason"]
+        # Refunds recorded before contract metadata was introduced have three nulls.
+        if tool != "issue_refund" or (version, effect, reason) != (None, None, None):
+            if version != "1" or effect != _SIMULATION_EFFECTS[tool] or not isinstance(reason, str) or not reason.strip():
+                raise ValueError
+        expected = {"order_id", "amount"} if tool == "issue_refund" else {"order_id"}
+        if params.keys() != expected or not isinstance(params["order_id"], str) or not re.fullmatch(
+            r"ORDER-[0-9]{1,12}", params["order_id"]
+        ):
+            raise ValueError
+        amount = None
+        if tool == "issue_refund":
+            raw = params["amount"]
+            if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", raw):
+                raise ValueError
+            amount = Decimal(raw)
+            if amount <= 0:
+                raise ValueError
+        if row["status"] not in ("PENDING", "APPROVED", "REJECTED", "EXPIRED"):
+            raise ValueError
+        if row["comment"] is not None and not isinstance(row["comment"], str):
+            raise ValueError
+        created, expires = _utc_timestamp(row["created_at"]), _utc_timestamp(row["expires_at"])
+        consumed = None if row["consumed_at"] is None else _agent_timestamp(row["consumed_at"])
+        if created >= expires or (consumed is not None and (row["status"] != "APPROVED" or consumed < created)):
+            raise ValueError
+        return cls(row["id"], row["agent_id"], row["session_id"], tool, version, effect, reason,
+                   params["order_id"], amount, row["policy_version"], row["status"], row["comment"],
+                   expires, consumed, created)
+
+
+@dataclass(frozen=True)
 class RefundHold:
     """An unresolved refund reservation, not evidence of a successful refund."""
 
@@ -355,11 +417,35 @@ class VerityGrid:
         return data
 
     @staticmethod
-    def _validate_operator_page(admin_token: str, limit: int, offset: int) -> None:
-        if not isinstance(admin_token, str) or not admin_token.strip():
-            raise ValueError("An administrator token is required")
+    def _validate_operator_page(token: str, limit: int, offset: int, *, reviewer: bool = False) -> None:
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("A reviewer token is required" if reviewer else "An administrator token is required")
         if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
             raise ValueError("Expected a limit of 1 to 100 and a nonnegative offset")
+
+    def list_approvals(
+        self, *, reviewer_token: str, pending_only: bool = False, limit: int = 50, offset: int = 0,
+    ) -> list[ApprovalRequest]:
+        """Read one newest-first page of requests without making a review decision."""
+        self._validate_operator_page(reviewer_token, limit, offset, reviewer=True)
+        if type(pending_only) is not bool:
+            raise ValueError("Expected a boolean pending_only filter")
+        data = self._request(
+            "GET", "/api/v1/approvals", headers={"Authorization": f"Bearer {reviewer_token}"},
+            params={"organization_id": self._identity["organization_id"], "pending_only": pending_only,
+                    "limit": limit, "offset": offset},
+        )
+        if not isinstance(data, list) or len(data) > limit:
+            raise VerityGridError("Invalid approval page")
+        try:
+            requests = [ApprovalRequest._parse(row) for row in data]
+        except (ValueError, OverflowError):
+            raise VerityGridError("Invalid approval page") from None
+        if len({item.id for item in requests}) != len(requests) or (
+            pending_only and any(item.status != "PENDING" for item in requests)
+        ):
+            raise VerityGridError("Invalid approval page")
+        return requests
 
     def list_refund_holds(
         self, *, admin_token: str, agent_id: str | None = None, limit: int = 50, offset: int = 0,

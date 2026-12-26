@@ -515,6 +515,12 @@ The administrator agent list accepts an optional credential status filter. The g
 
 Run `python -m pytest -q tests/test_refund_gateway.py -k credential_filters` from `backend` for time boundaries, isolation, disabled agents and pagination. The operator browser checks exercise filtering and selection at four widths.
 
+### Phase 13.6 follow-up — SDK approval queue
+
+Reviewers can use `list_approvals` to read one organization page of requests or select only pending items. The SDK validates order lookup and refund parameters, preserves legacy refund metadata gaps and rejects duplicate IDs and unexpected statuses in pending pages. The [order review example](examples/review_order_status.py) reads the queue before review and checks consumption in the history after the lookup attempt.
+
+Run `python -m pytest -q sdk/python/tests/test_approval_queue.py sdk/python/tests/test_local_examples.py` for pagination, reviewer authorization, invalid responses and the disposable review flow.
+
 ### Phase 13.6 follow-up — SDK credential status
 
 The Python SDK reads the configured agent's credential status with a per-call administrator token. It validates scope names, grant presence and expiration against the gateway check time. Disabled agents can retain a grant or have no stored grant. The SDK never retries with the agent key.

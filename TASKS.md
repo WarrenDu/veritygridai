@@ -199,6 +199,7 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Let dashboard administrators select credential access and lifetime at registration and require an explicit access choice on rotation.
   - [x] Filter active agents by expired, expiring within 24 hours or legacy credentials before pagination.
 - [ ] 13.6 SDK and MCP expansion
+  - [x] Page through pending approvals and review history in Python with a reviewer token and distinguish approval from consumption.
   - [x] Read typed agent and organization refund budgets in Python, including spending, reservations, remaining amounts and UTC resets.
   - [x] List open refund holds by organization in the Python SDK without submitting, reconciling or replaying a refund.
   - [x] Support an explicit agent filter on SDK refund hold pages and reject pages containing another agent’s holds.
