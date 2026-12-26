@@ -78,6 +78,9 @@ def test_review_order_status_example(tmp_path, choice):
 @pytest.mark.parametrize("choice", ["approve", "reject", "invalid"])
 def test_review_refund_example(tmp_path, choice):
     result = run_example("review_refund.py", tmp_path, choice)
+    assert "Pending approvals before review: 1" in result.stdout, result.stderr
+    if choice != "invalid":
+        assert "Pending approvals after review: 0" in result.stdout, result.stderr
     assert "Restricted agent: BLOCK (EXPLICIT_TOOL_DENY)" in result.stdout, result.stderr
     assert "ORDER-1024 | $150.00 | HUMAN_APPROVAL_REQUIRED" in result.stdout
     if choice == "invalid":

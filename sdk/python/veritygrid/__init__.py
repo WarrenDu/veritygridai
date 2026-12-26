@@ -9,6 +9,7 @@ from uuid import UUID
 import httpx
 
 from .budgets import AgentRefundBudget, OrganizationRefundBudget, RefundBudgetPeriod
+from .overview import ActivityDay, OrganizationOverview
 from .registry import RegisteredTool, ToolRegistry
 
 
@@ -463,7 +464,7 @@ class VerityGrid:
         except (ValueError, OverflowError):
             raise VerityGridError("Invalid agent refund budget") from None
 
-    def _organization_get(self, resource: str, admin_token: str) -> Any:
+    def _organization_get(self, resource: str, admin_token: str, *, params: dict[str, int] | None = None) -> Any:
         if not isinstance(admin_token, str) or not admin_token.strip():
             raise ValueError("An administrator token is required")
         organization = self._identity["organization_id"]
@@ -472,7 +473,18 @@ class VerityGrid:
         return self._request(
             "GET", f"/api/v1/organizations/{quote(organization, safe='')}/{resource}",
             headers={"Authorization": f"Bearer {admin_token}"},
+            params=params,
         )
+
+    def organization_overview(self, *, admin_token: str, days: Literal[7, 30] = 7) -> OrganizationOverview:
+        """Read decision counts through the current UTC day and current organization totals."""
+        if type(days) is not int or days not in (7, 30):
+            raise ValueError("Choose 7 or 30 UTC days")
+        data = self._organization_get("overview", admin_token, params={"days": days})
+        try:
+            return OrganizationOverview._parse(data, days)
+        except (ValueError, OverflowError):
+            raise VerityGridError("Invalid organization overview") from None
 
     def organization_tools(self, *, admin_token: str) -> ToolRegistry:
         """Read the organization's registrations and pause state without changing them."""
