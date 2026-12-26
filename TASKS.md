@@ -169,8 +169,11 @@
 
 Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTATION_PLAN.md#phase-13-general-purpose-ai-agent-enforcement).
 
+The [Phase 13 acceptance checks](IMPLEMENTATION_PLAN.md#phase-13-acceptance-checks) cover refund v1 and order status v1. Local checks use SQLite. PostgreSQL and Redis verification runs separately in CI.
+
 - [x] 13.1 Resolve tenant registrations against server-owned versioned contracts, validate strict refund inputs and block unsupported tools across preview, verification and execution.
-- [ ] 13.2 Generalized deterministic policy enforcement
+- [x] 13.2 Generalized deterministic policy enforcement
+  - [x] Check that agent grants and effect-level review preserve explicit tool and order denials for both contracts.
   - [x] Apply registry side-effect restrictions across policy preview, verification and execution. Preserve explicit denials, tool-specific checks and completed retries.
   - [x] Evaluate order status v1 as a second, read-only contract with separate grants and shared order scope.
   - [x] Restrict order access separately for reads and refunds while preserving shared denials and spending controls.
@@ -179,10 +182,12 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Edit shared and per-tool order allow and deny lists visually, distinguishing an empty allow list from an unrestricted one.
   - [x] Preview multiple independent order and refund scenarios against a draft policy and summarize outcomes by action.
   - [x] Edit the selected agent's lookup and refund permissions visually and show how they combine with general grants and denials.
-- [ ] 13.3 Trusted execution adapters
+- [x] 13.3 Trusted execution adapters
+  - [x] Keep a refund pending if its decision ID or reservation time changes during adapter I/O.
   - [x] Bind refund writes to a server-owned contract, require explicit idempotency and replay capabilities, and recheck the reservation after downstream calls.
   - [x] Review the [synthetic order read boundary](THREAT_MODEL.md#synthetic-order-read-boundary) and add an opt-in tenant-scoped status adapter with reauthorization on every retry.
-- [ ] 13.4 Approval and audit integration
+- [x] 13.4 Approval and audit integration
+  - [x] Verify that recovery after restoring the original hold preserves the approval decision and spending period without a second submission.
   - [x] Inspect a selected agent's open refund holds beside its budget, with server-side filtering before pagination.
   - [x] Let administrators page through the selected agent's policy decisions, approvals, executions and credential changes in the dashboard.
   - [x] Filter the selected agent's full history by activity type and tool before pagination.
@@ -198,7 +203,8 @@ Phase 12.4 merged in PR #69. See the [design and acceptance criteria](IMPLEMENTA
   - [x] Issue simulation-only credentials at registration and rotation while preserving verification access and the shared rate limit.
   - [x] Let dashboard administrators select credential access and lifetime at registration and require an explicit access choice on rotation.
   - [x] Filter active agents by expired, expiring within 24 hours or legacy credentials before pagination.
-- [ ] 13.6 SDK and MCP expansion
+- [x] 13.6 SDK and MCP expansion
+  - [x] Reject simulation responses on verification and execution routes and check inconsistent refund evidence in Python and MCP.
   - [x] Page through pending approvals and review history in Python with a reviewer token and distinguish approval from consumption.
   - [x] Read typed agent and organization refund budgets in Python, including spending, reservations, remaining amounts and UTC resets.
   - [x] List open refund holds by organization in the Python SDK without submitting, reconciling or replaying a refund.

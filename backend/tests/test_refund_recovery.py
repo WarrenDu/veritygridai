@@ -8,7 +8,7 @@ from app import gateway as gateway_module
 from app.downstream import DownstreamOutcome, DownstreamUnavailable, Idempotency, can_submit
 from app.tool_registry import REFUND_V1
 from app.gateway import Gateway
-from app.models import DownstreamRefund, ExecutionIntent, OrganizationControl
+from app.models import DownstreamRefund, ExecutionIntent, OrganizationControl, utcnow
 
 
 @pytest.fixture
@@ -16,6 +16,7 @@ def recovery(monkeypatch):
     session = Mock()
     session.scalar.return_value = DownstreamRefund(
         id="refund-operation", organization_id="org", idempotency_key="request",
+        decision_id="refund-decision", reserved_at=utcnow(),
         agent_id="agent", adapter_id="refund-adapter", order_id="ORDER-1024", amount="50.00",
     )
     session.get.return_value = ExecutionIntent(

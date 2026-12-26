@@ -219,6 +219,30 @@ def test_mcp_simulation_validates_inputs_and_sanitizes_gateway_errors():
         asyncio.run(exercise(create_server(client)))
 
 
+def test_refund_tools_reject_simulation_responses_without_retry():
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={
+            "mode": "SIMULATION", "decision": "ALLOW", "reason_codes": ["POLICY_ALLOW"],
+            "explanation": "private response", "policy_version": "v1", "tool_version": "1",
+            "side_effect": "financial",
+        })
+
+    async def exercise(server):
+        args = {"order_id": "ORDER-1024", "amount": "5.00"}
+        for name, extra in (("verify_refund", {}), ("execute_refund", {"idempotency_key": "once"})):
+            with pytest.raises(ToolError) as error:
+                await server.call_tool(name, {**args, **extra})
+            assert "private response" not in str(error.value)
+
+    with VerityGrid("fixture-credential", organization_id="org", agent_id="agent", session_id="session",
+                    transport=httpx.MockTransport(respond)) as client:
+        asyncio.run(exercise(create_server(client)))
+    assert paths == ["/api/v1/verify", "/api/v1/execute"]
+
+
 def test_mcp_order_retry_rechecks_access_with_bound_identity():
     calls = []
 
