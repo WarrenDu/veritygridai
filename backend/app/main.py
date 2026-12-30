@@ -20,6 +20,7 @@ from .config import settings
 from .credentials import grant_snapshot, issue_grant
 from .db import Base, SessionLocal, engine, get_db, get_write_db, lock_writes
 from .environment import SyntheticRefundEnvironment
+from .readiness import Readiness
 from .gateway import Gateway
 from .models import (
     Agent,
@@ -56,7 +57,7 @@ async def lifespan(application: FastAPI):
     startup()
     application.state.rate_limiter = None
     if not settings.redis_url:
-        yield
+        yield {"readiness": Readiness(engine, None)}
         return
     with Redis.from_url(
         settings.redis_url, socket_connect_timeout=1, socket_timeout=1, retry=Retry(NoBackoff(), 0)
@@ -64,7 +65,7 @@ async def lifespan(application: FastAPI):
         application.state.rate_limiter = RateLimiter(
             redis, settings.rate_limit_requests, settings.rate_limit_window_seconds
         )
-        yield
+        yield {"readiness": Readiness(engine, redis)}
 
 
 def agent_gateway(request: Request, db: Session) -> Gateway:
@@ -251,8 +252,18 @@ def verification_playground() -> FileResponse:
 
 
 @app.get("/health")
-def health() -> dict:
+async def health() -> dict:
     return {"status": "ok", "service": "veritygrid-backend"}
+
+
+@app.get("/ready", responses={503: {"description": "Required dependency unavailable"}})
+async def ready(request: Request, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    probe = getattr(request.state, "readiness", None)
+    if probe is None or not await probe.ready():
+        response.status_code = 503
+        return {"status": "unavailable"}
+    return {"status": "ready"}
 
 
 @app.post("/api/v1/refund-holds/{operation_id}/{action}")

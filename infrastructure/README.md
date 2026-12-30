@@ -52,6 +52,12 @@ docker compose -f docker-compose.yml -f compose.production.yml down
 
 The override disables demo operator tokens and requires deployment identities. Startup skips fixture seeding and rejects active public demo agents. It does not register tools or publish policies for new tenants. A healthy process alone does not authorize refunds. The deployment configuration uses local container networking, not public TLS. Protect the Docker daemon, which can read process environments. Keep the Stripe sandbox checks and demo monitor separate. Live payments stay disabled.
 
+### Gateway traffic checks
+
+Keep the backend image health check on `/health`. After migrations and startup, check `curl --fail --max-time 3 http://127.0.0.1:8000/ready` on the host before sending traffic. Route away on timeout or any non-200 result. Retry at a controlled interval and restore traffic after fresh successes. A transient dependency outage should not trigger a process restart. Compose startup ordering alone does not drain traffic.
+
+For a disposable local rehearsal, interrupt Redis and PostgreSQL one at a time after startup. Check for 503 on `/ready`, continued 200 on `/health` and recovery to 200 on `/ready` after each service returns. Never interrupt shared services for this test. Record the target environment separately before release.
+
 ## Safe local validation
 
 Run from this directory with Terraform 1.14.6. The lockfile pins the AWS provider. Initialization downloads the provider from the public registry without configuring a backend. No AWS credentials are required. Stop after validation.
