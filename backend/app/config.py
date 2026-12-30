@@ -1,7 +1,38 @@
 from os import environ
 from pathlib import Path
 import re
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, parse_qsl, urlsplit
+
+
+def _production_url(value: str, schemes: tuple[str, ...]) -> SplitResult:
+    # Drivers can use query options in preference to the validated authority.
+    if not value.isprintable() or any(c.isspace() for c in value) or "#" in value or "\\" in value:
+        raise ValueError
+    url = urlsplit(value)
+    if (url.scheme not in schemes or not url.hostname or url.port == 0 or url.netloc.endswith(":")
+            or url.netloc.count("@") != 1 or not re.fullmatch(r"[0-9a-fA-F]{32,128}", url.password or "")):
+        raise ValueError
+    pairs = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+    options = dict(pairs)
+    if len(options) != len(pairs) or any(not v.strip() or not v.isprintable() for v in options.values()):
+        raise ValueError
+    if url.scheme == "postgresql+psycopg":
+        if not url.username or not url.path.strip("/") or options.keys() - {
+            "sslmode", "sslrootcert", "sslcert", "sslkey", "application_name", "connect_timeout",
+        }:
+            raise ValueError
+        if "sslmode" in options and options["sslmode"] not in ("require", "verify-ca", "verify-full"):
+            raise ValueError
+        if "connect_timeout" in options and not re.fullmatch(r"[1-9][0-9]*", options["connect_timeout"]):
+            raise ValueError
+    else:
+        if not re.fullmatch(r"/?[0-9]*", url.path) or (options and url.scheme != "rediss"):
+            raise ValueError
+        if options.keys() - {"ssl_ca_certs", "ssl_certfile", "ssl_keyfile", "ssl_cert_reqs"}:
+            raise ValueError
+        if options.get("ssl_cert_reqs", "required") != "required":
+            raise ValueError
+    return url
 
 
 def validate_runtime(database_url: str, redis_url: str | None) -> None:
@@ -16,11 +47,14 @@ def validate_runtime(database_url: str, redis_url: str | None) -> None:
         "VERITYGRID_STRIPE_TEST_KEY", "VERITYGRID_STRIPE_TEST_WEBHOOK_SECRET",
     )):
         raise ValueError("Demo credentials are forbidden in production")
-    db, cache = urlsplit(database_url), urlsplit(redis_url or "")
-    if (db.scheme != "postgresql+psycopg" or cache.scheme not in ("redis", "rediss")
-            or not db.hostname or not cache.hostname or db.password == cache.password
-            or not all(re.fullmatch(r"[0-9a-fA-F]{32,128}", u.password or "") for u in (db, cache))):
-        raise ValueError("Production requires PostgreSQL and Redis with distinct random hex passwords")
+    try:
+        db = _production_url(database_url, ("postgresql+psycopg",))
+        cache = _production_url(redis_url or "", ("redis", "rediss"))
+        if db.password == cache.password:
+            raise ValueError
+    except ValueError:
+        raise ValueError("Invalid production PostgreSQL or Redis configuration. "
+                         "Use distinct random hex passwords and supported connection options.") from None
 
 
 class Settings:
@@ -36,7 +70,10 @@ class Settings:
 
 
 def positive_int(name: str, default: int) -> int:
-    value = int(environ.get(name, str(default)))
+    try:
+        value = int(environ.get(name, str(default)))
+    except ValueError:
+        raise ValueError(f"{name} must be a positive 32-bit integer") from None
     if not 1 <= value <= 2_147_483_647:
         raise ValueError(f"{name} must be a positive 32-bit integer")
     return value
