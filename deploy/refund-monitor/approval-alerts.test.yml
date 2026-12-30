@@ -1,0 +1,80 @@
+rule_files: [approval-alerts.yml]
+evaluation_interval: 30s
+tests:
+  - name: Pending approvals and missed checks recover on a fresh empty snapshot
+    interval: 30s
+    input_series:
+      - series: 'up{job="veritygrid-approvals",instance="demo"}'
+        values: '1x10'
+      - series: 'veritygrid_approvals_last_check_timestamp_seconds{job="veritygrid-approvals",instance="demo"}'
+        values: '0x8 270'
+      - series: 'veritygrid_approvals_expiring_5m{job="veritygrid-approvals",instance="demo"}'
+        values: '1x8 0'
+      - series: 'veritygrid_approvals_expiring_5m{job="unrelated",instance="demo"}'
+        values: '2x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ApprovalsExpiringSoon
+        exp_alerts:
+          - exp_labels: {job: veritygrid-approvals, instance: demo, severity: warning}
+            exp_annotations:
+              summary: The last approval check found requests with five minutes or less remaining.
+      - eval_time: 3m
+        alertname: ApprovalCheckStale
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ApprovalCheckStale
+        exp_alerts:
+          - exp_labels: {job: veritygrid-approvals, instance: demo, severity: critical}
+            exp_annotations:
+              summary: Check the approval report schedule, clock and scrape.
+      - eval_time: 4m30s
+        alertname: ApprovalCheckStale
+        exp_alerts: []
+      - eval_time: 4m30s
+        alertname: ApprovalsExpiringSoon
+        exp_alerts: []
+  - name: Missing inventory entry, failed scrape, missing snapshot and clock skew
+    interval: 30s
+    input_series:
+      - series: 'veritygrid_expected_approval_target{instance="removed"}'
+        values: '1x3'
+      - series: 'veritygrid_expected_approval_target{instance="healthy"}'
+        values: '1x3'
+      - series: 'up{job="veritygrid-approvals",instance="healthy"}'
+        values: '1x3'
+      - series: 'veritygrid_approvals_last_check_timestamp_seconds{job="veritygrid-approvals",instance="healthy"}'
+        values: '0x3'
+      - series: 'up{job="veritygrid-approvals",instance="down"}'
+        values: '0x3'
+      - series: 'up{job="veritygrid-approvals",instance="missing"}'
+        values: '1x3'
+      - series: 'up{job="veritygrid-approvals",instance="future"}'
+        values: '1x3'
+      - series: 'veritygrid_approvals_last_check_timestamp_seconds{job="veritygrid-approvals",instance="future"}'
+        values: '600x3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ApprovalTargetMissing
+        exp_alerts:
+          - exp_labels: {instance: removed, severity: critical}
+            exp_annotations:
+              summary: An expected approval target is missing from discovery.
+      - eval_time: 1m
+        alertname: ApprovalCheckStale
+        exp_alerts:
+          - exp_labels: {job: veritygrid-approvals, instance: down, severity: critical}
+            exp_annotations: &stale
+              summary: Check the approval report schedule, clock and scrape.
+          - exp_labels: {job: veritygrid-approvals, instance: missing, severity: critical}
+            exp_annotations: *stale
+          - exp_labels: {job: veritygrid-approvals, instance: future, severity: critical}
+            exp_annotations: *stale
+  - name: Entire scrape job absent
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ApprovalCheckStale
+        exp_alerts:
+          - exp_labels: {job: veritygrid-approvals, severity: critical}
+            exp_annotations:
+              summary: Check the approval report schedule, clock and scrape.

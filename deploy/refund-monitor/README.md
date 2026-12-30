@@ -4,6 +4,38 @@ The Ubuntu guest runs the refund worker on a systemd timer against its own synth
 
 The guest does not use Stripe keys, the Windows gateway database or live payments. Its inbox and monitoring stack share a failure domain. If the PC sleeps or the guest stops, the inbox cannot report that outage. Use an independent monitoring host and external receiver before relying on this for real payments.
 
+## Pending approval monitoring
+
+On a trusted host, set `VERITYGRID_DATABASE_URL` explicitly for the migrated database. Use read-only access. From `backend`, substitute the organization ID twice and supply an existing private node exporter textfile directory.
+
+```sh
+python -m app.approval_report --organization example-org --confirm-organization example-org --metrics-dir /var/lib/veritygrid-approvals
+```
+
+Omit `--metrics-dir` for JSON only. Each successful run reports the check timestamp, unexpired pending count, count due within five minutes and oldest pending age in seconds. An empty queue has age zero. A failed check exits nonzero and leaves the previous snapshot in place.
+
+Schedule the command every minute. Give each organization its own directory and exporter target because every run replaces `veritygrid_approvals.prom`. Scrape under `veritygrid-approvals` and load `approval-alerts.yml` in Prometheus. Keep the mapping of instances to organizations private. In a separate inventory rule group, add one rule per expected target using its exact scrape instance label. Maintain this list independently of service discovery.
+
+```yaml
+- record: veritygrid_expected_approval_target
+  expr: vector(1)
+  labels: {instance: "monitor-01:9100"}
+```
+
+* **ApprovalCheckStale** fires after 30 seconds of missing data, failed scrapes, an absent job or a timestamp over three minutes old or over one minute ahead. Check the scheduler, permissions, clocks and scrape before trusting counts.
+* **ApprovalTargetMissing** fires when an inventoried instance disappears for a minute. Check discovery and exporter configuration.
+* **ApprovalsExpiringSoon** flags a nonzero count in the last snapshot. Check the live reviewer queue and follow normal review procedures. A cleared alert can mean the request expired.
+
+With backend dependencies installed and Prometheus tools and Alertmanager on PATH, run from the repository root
+
+```sh
+promtool check rules deploy/refund-monitor/approval-alerts.yml
+promtool test rules deploy/refund-monitor/approval-alerts.test.yml
+python deploy/refund-monitor/check_delivery.py --approvals
+```
+
+The rule tests cover missing inventory targets. The in-memory SQLite drill verifies firing and resolved notifications for stale reports and expiring requests on loopback. It installs no schedule. Independent monitoring and external delivery still require a separate rehearsal.
+
 ## Credential expiration alerts
 
 The optional [credential report](../../README.md#check-credential-expiration-from-a-trusted-host) writes one aggregate snapshot per organization. For this example, run the report once a minute with a dedicated textfile collector target per organization. Treat exit code 3 as a completed check with credentials needing attention. Scrape under the job name `veritygrid-credentials` and include `credential-alerts.yml` in Prometheus `rule_files`. Keep a mapping from each instance to its organization.
