@@ -236,6 +236,9 @@ See the [acceptance criteria](IMPLEMENTATION_PLAN.md#phase-14-production-readine
   - [x] Separate process liveness from bounded database and Redis readiness. Test failure, recovery and redaction.
   - [ ] Obtain owner review of the intended provider, ingress, logging, quotas and recovery evidence before exposing browser authentication.
 - [ ] 14.2 Session security and administrator access. Rehearse revocation and reviewer cleanup across gateways. Resolve the open Phase 12 decisions.
+  - [x] Require fresh login after initial administrator provisioning or account activation, as for reviewer approval.
+  - [x] Exercise callback replay, logout and emergency revocation across two isolated gateway applications with shared state.
+  - [ ] Obtain owner sign-off for session transport, identity verification, cleanup operations and recovery on the intended deployment.
 - [ ] 14.3 Production configuration and secrets. Review exposure, rotate secrets, test startup failures and verify reproducible scanned builds.
 - [ ] 14.4 Performance and load testing. Measure end-to-end behavior and tenant contention before changing locking.
 - [ ] 14.5 Observability and recovery. Prove detection, isolated restore, rollback and independent notification delivery.

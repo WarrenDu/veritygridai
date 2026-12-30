@@ -176,6 +176,10 @@ The opt-in Keycloak rehearsal uses a disposable provider, temporary TLS trust, s
 
 The read-only preflight trusts local configuration and the selected CA bundle. Never accept these files from an untrusted request. Offline review makes no provider calls. The optional network check requests only the configured issuer's discovery document and exact key endpoint, with redirects and environment proxy settings disabled. It sends no client credentials and clears cookies between requests. Unapproved signing keys fail the check. Locally pinned but unadvertised keys remain usable during overlap and must be retired explicitly. Demo-generated pins are restricted to the disposable rehearsal.
 
+### Pending sign-ins across grants
+
+A sign-in can start before a user has access. Initial administrator provisioning, activation of an existing identity and reviewer approval advance the affected organizations' login generations in the same transaction as the grant and audit event. An older callback cannot acquire the new access. Since the subject is unknown at login start, other pending sign-ins in the same organization must also restart. Existing sessions still undergo membership checks. A repeated activation of an already active account leaves the counter unchanged.
+
 ## Reviewer onboarding under review
 
 Trusted operators must independently verify the exact provider issuer and subject. The staging command cannot establish ownership of a provider identity. Protect the pending table and backups as identity data. New staging and cleanup audit events record the request ID and effective Unix UID or Windows login name. Shared accounts, elevated processes and containers can obscure the individual operator. Retain independent host logs and restrict access to the audit trail. Decisions record the verified administrator actor. The private admin preview returns only request IDs and deadlines. The request ID is neither authorization nor proof of the candidate's identity.

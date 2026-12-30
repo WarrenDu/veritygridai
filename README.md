@@ -1025,6 +1025,8 @@ After signing key rotation, run `python -m app.oidc_preflight review.json --chec
 
 ## Emergency browser session recovery (12.2)
 
+Administrator bootstrap, initial account activation and reviewer approval invalidate pending sign-ins for each affected organization. Restart sign-in after a grant. These changes leave already issued sessions intact. Verify any emergency recovery receipt before changing access, since a new grant changes the login generation and makes an earlier receipt stale.
+
 The public gateway keeps browser sign-in disabled. To preview human session recovery on a trusted host, set `VERITYGRID_DATABASE_URL` securely and run `python -m app.session_recovery --organization example-org` from backend. Review the [incident procedure](IMPLEMENTATION_PLAN.md#phase-122---emergency-browser-session-recovery) before applying. Recovery invalidates pending logins and revokes existing browser sessions. It leaves operator tokens and agent credentials unchanged.
 
 The gateway container uses `python -m app.server` to omit query strings from access logs. Use the same launcher locally for these protections. Forwarded headers are ignored by default. Review the [gateway settings](IMPLEMENTATION_PLAN.md#gateway-launch-settings) before enabling proxy trust.
@@ -1102,6 +1104,8 @@ python -m app.reviewers --organization example-org --confirm-organization exampl
 ```
 
 Both clear and backlog results atomically replace `veritygrid_reviewer_cleanup.prom`. A failed read or publication leaves the previous snapshot in place. The timestamp records a successful **check**. It says nothing about when someone last removed expired requests. No cleanup or scheduling is enabled by this option.
+
+Before rollout, name a primary operator and backup for each organization. Record the expected targets, approved schedule, escalation contact and last successful cleanup separately from the status snapshot. Rehearse a missed check, a missed cleanup and a backlog larger than 100 requests. Confirm alert delivery, verify audited removals against the host log and check that the backlog returns to zero. Keep a separate operator responsible for confirming the candidate's issuer and subject against the organization's identity records.
 
 For a target scraped as `job="reviewer-cleanup", instance="example"`, these example PromQL conditions assume checks every minute and a 15-minute cleanup interval. Adjust both thresholds to the approved schedule and monitor scrape failures separately.
 

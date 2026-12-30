@@ -684,3 +684,15 @@ Windows, Python 3.12, based on `49a8c84`. These suites overlap.
 | Local production settings, disposable credentials and migrated database | Stopped Redis, restarted Redis, stopped PostgreSQL and restarted PostgreSQL. Readiness returned 200, 503, 200, 503, 200 in order. Liveness returned 200 throughout. The gateway stayed running. |
 
 No deployment provider configuration was supplied. These tests used a simulated identity provider and native local services. They do not verify the container network, an approved ingress, production key custody or external log handling.
+
+### Phase 14.2 session and administrator access review
+
+The initial review reproduced two cases where a sign-in begun before access was granted could finish after the grant. Administrator bootstrap and account activation now use the same pending-login invalidation as reviewer approval. The existing transaction lock orders each grant against session issuance. A failed grant rolls back the counter. No new session store, migration or browser route is required.
+
+The local OIDC tests exercise callback replay across two preview applications, remote logout, emergency recovery, expired-cookie clearing and fresh login after a grant. Session tests cover hashed credentials, rotation, origin and CSRF validation, exact idle and absolute deadlines and current tenant membership. The simulated provider and shared test store cannot establish production proxy or replica behavior.
+
+Before exposing any routes, record evidence for each open Phase 12 decision.
+
+1. Confirm the exact issuer, callback and proxy addresses, test query suppression at each hop, size quotas and verify rotation and retirement across replicas.
+2. Rehearse cookie transport, session rotation, cross-tab logout, idle and absolute expiry and emergency revocation through the deployed HTTPS ingress. Verify recovery receipts before granting new access. Preserve the token-only fallback.
+3. Assign a staging operator and a separate administrator to verify the exact issuer and subject using independent records. Confirm host attribution, the 24-hour review window and per-organization cleanup. Proposed targets are a one-minute status check, a five-minute stale alert and cleanup every 15 minutes. Verify missed-run and backlog alerts before approval. No schedule is installed by this change.

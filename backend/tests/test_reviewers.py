@@ -16,7 +16,7 @@ ORIGIN = "https://console.example"
 SUBJECT = "verified-subject"
 
 
-def login(store, org, subject, role, generation=0):
+def login(store, org, subject, role, generation=1):
     with store() as db:
         secret = sessions.issue_after_verification(db, generation=generation, issuer=ISSUER, subject=subject,
                                                    organization_id=org, role=role)
@@ -52,7 +52,7 @@ def test_staging_and_approval_require_fresh_login(identity_store, admins, staged
         uid = reviewers.decide(db, **admin, request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
         assert db.get(PendingReviewer, staged) is None
         assert db.get(OrganizationMembership, ("a", uid)).role == "REVIEWER"
-        assert sessions.login_generation(db, "b") == 0
+        assert sessions.login_generation(db, "b") == 1
         events = db.scalars(select(AuditRecord.payload).where(
             AuditRecord.organization_id == "a").order_by(AuditRecord.sequence)).all()
         actor_id = db.scalar(select(UserIdentity.id).where(UserIdentity.subject == "a"))
@@ -62,10 +62,10 @@ def test_staging_and_approval_require_fresh_login(identity_store, admins, staged
         assert verify_audit_chain(db, "a")
     with identity_store() as db, pytest.raises(HTTPException):
         reviewers.decide(db, **admin, request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
-    for org, role, generation in [("a", "REVIEWER", 0), ("a", "ADMIN", 1), ("b", "REVIEWER", 0)]:
+    for org, role, generation in [("a", "REVIEWER", 1), ("a", "ADMIN", 2), ("b", "REVIEWER", 1)]:
         with pytest.raises(HTTPException):
             login(identity_store, org, SUBJECT, role, generation)
-    reviewer = login(identity_store, "a", SUBJECT, "REVIEWER", 1)
+    reviewer = login(identity_store, "a", SUBJECT, "REVIEWER", 2)
     with identity_store() as db:
         second = reviewers.stage(db, organization_id="a", issuer=ISSUER, subject="another")
         with pytest.raises(HTTPException):
@@ -81,7 +81,7 @@ def test_disable_revokes_only_target_membership(identity_store, admins, staged):
     with identity_store.begin() as db:
         db.add(OrganizationMembership(organization_id="b", user_id=uid, role="REVIEWER"))
         owner = db.scalar(select(UserIdentity.id).where(UserIdentity.subject == "a"))
-    first = login(identity_store, "a", SUBJECT, "REVIEWER", 1)
+    first = login(identity_store, "a", SUBJECT, "REVIEWER", 2)
     second = login(identity_store, "b", SUBJECT, "REVIEWER")
     for actor, target in [(admin, owner), (first, uid), ({**other, "organization_id": "a"}, uid)]:
         with identity_store() as db, pytest.raises(HTTPException):
@@ -95,7 +95,7 @@ def test_disable_revokes_only_target_membership(identity_store, admins, staged):
             assert scope[:2] == ("b", "REVIEWER")
         assert verify_audit_chain(db, "a")
     with pytest.raises(HTTPException):
-        login(identity_store, "a", SUBJECT, "REVIEWER", 1)
+        login(identity_store, "a", SUBJECT, "REVIEWER", 2)
 
 
 def test_audit_failure_preserves_pending_request(identity_store, admins, staged, monkeypatch):
@@ -108,7 +108,7 @@ def test_audit_failure_preserves_pending_request(identity_store, admins, staged,
     with identity_store() as db:
         assert db.get(PendingReviewer, staged) is not None
         assert db.scalar(select(UserIdentity.id).where(UserIdentity.subject == SUBJECT)) is None
-        assert sessions.login_generation(db, "a") == 0
+        assert sessions.login_generation(db, "a") == 1
 
 
 def test_concurrent_decisions_have_one_winner(identity_store, admins, staged):
@@ -128,7 +128,7 @@ def test_concurrent_decisions_have_one_winner(identity_store, admins, staged):
     assert sum(bool(result) for result in results) == 1
     with identity_store() as db:
         assert verify_audit_chain(db, "a")
-        assert sessions.login_generation(db, "a") == 1
+        assert sessions.login_generation(db, "a") == 2
 
 
 def test_host_confirmation_and_no_implicit_admin(identity_store, monkeypatch, capsys):
@@ -180,7 +180,7 @@ def test_disabled_admin_cannot_approve_or_receive_new_requests(identity_store, a
 def test_disable_audit_failure_keeps_reviewer_session_valid(identity_store, admins, staged, monkeypatch):
     with identity_store() as db:
         uid = reviewers.decide(db, **admins[0], request_id=staged, approve=True, verified_identity=(ISSUER, SUBJECT))
-    reviewer = login(identity_store, "a", SUBJECT, "REVIEWER", 1)
+    reviewer = login(identity_store, "a", SUBJECT, "REVIEWER", 2)
 
     def fail(*args, **kwargs):
         raise RuntimeError("audit unavailable")
@@ -213,7 +213,7 @@ def test_review_window_is_enforced_at_decision(identity_store, admins, staged, m
                     reviewers.decide(db, **admins[0], request_id=staged, approve=approve, verified_identity=(ISSUER, SUBJECT))
                 assert error.value.status_code == 404
             assert db.get(PendingReviewer, staged) is not None
-            assert sessions.login_generation(db, "a") == 0
+            assert sessions.login_generation(db, "a") == 1
             assert db.scalar(select(UserIdentity.id).where(UserIdentity.subject == SUBJECT)) is None
 
 

@@ -347,7 +347,7 @@ def test_private_reviewer_decisions(identity_store, flow):
         assert response.status_code == 204 and not response.content
         assert browser.post(path, headers=headers, json=approval).status_code == 404
         with identity_store() as db:
-            reviewer = sessions.issue_after_verification(db, generation=1, organization_id="a", role="REVIEWER",
+            reviewer = sessions.issue_after_verification(db, generation=2, organization_id="a", role="REVIEWER",
                                                          issuer=ISSUER, subject="private-candidate")
         browser.cookies.update({SESSION: reviewer.token, CSRF: reviewer.csrf})
         assert browser.post(path, headers={**headers, "x-csrf-token": reviewer.csrf}, json=rejection).status_code == 403
@@ -381,7 +381,7 @@ def test_private_disable_is_scoped_and_single_use(identity_store, flow):
         first, second, other = [
             sessions.issue_after_verification(db, generation=generation, organization_id=org, role="REVIEWER",
                                               issuer=ISSUER, subject="candidate")
-            for org, generation in [("a", 1), ("a", 1), ("b", 0)]
+            for org, generation in [("a", 2), ("a", 2), ("b", 0)]
         ]
     isolated = browser_preview(login, identity_store, limiter=LoginRateLimiter(login.store, 10, 60))
     path = "/auth/reviewers/disable"
@@ -787,6 +787,77 @@ def test_login_quotas_separate_callback_ignore_forwarded_headers_and_fail_closed
         assert browser.post(path, headers={"origin": ORIGIN}).status_code == 503
         assert browser.get("/auth/callback").status_code == 503
         assert browser.get("/auth/session").status_code == 200
+
+
+@pytest.mark.parametrize("grant", ["bootstrap", "activate"])
+def test_new_access_requires_login_started_after_grant(identity_store, flow, grant):
+    from app.models import OrganizationMembership, UserIdentity
+
+    login, _, claims, _ = flow
+    claims["sub"] = "new-admin"
+    if grant == "activate":
+        with identity_store.begin() as db:
+            user = UserIdentity(issuer=ISSUER, subject=claims["sub"])
+            db.add(user)
+            db.flush()
+            uid = user.id
+            db.add(OrganizationMembership(organization_id="b", user_id=uid, role="ADMIN"))
+
+    def start():
+        with identity_store() as db:
+            url, browser = login.start(db, "b", "ADMIN")
+        return dict(browser=browser, state=parse_qs(urlsplit(url).query)["state"][0], code="fixture-code")
+
+    pending = start()
+    with identity_store() as db:
+        if grant == "bootstrap":
+            identities.bootstrap_admin(db, organization_id="b", issuer=ISSUER, subject=claims["sub"])
+        else:
+            identities.set_account_active(db, user_id=uid, active=True)
+    with identity_store() as db, pytest.raises(HTTPException) as denied:
+        login.finish(db, **pending)
+    assert denied.value.status_code == 401
+    with identity_store() as db:
+        assert db.scalar(select(OperatorSession.token_digest)) is None
+    fresh = start()
+    with identity_store() as db:
+        assert login.finish(db, **fresh).token
+
+
+@pytest.mark.parametrize("action", ["logout", "recovery"])
+def test_two_gateways_reject_revoked_session_and_replayed_callback(identity_store, flow, action):
+    from fastapi.testclient import TestClient
+    from app.oidc_browser import CSRF, FLOW, SESSION, browser_preview
+    from app.session_recovery import recover
+
+    login, _, _, calls = flow
+    replica = LoginFlow(login.provider, login.store, transport=login.transport)
+
+    def gateway(worker):
+        preview = browser_preview(worker, identity_store, limiter=LoginRateLimiter(worker.store, 10, 60))
+        return TestClient(preview, base_url=ORIGIN, follow_redirects=False)
+
+    with gateway(login) as first, gateway(replica) as second:
+        start = first.post("/auth/login?organization=a&role=ADMIN", headers={"origin": ORIGIN})
+        state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+        params = {"code": "fixture-code", "state": state}
+        second.cookies.update({FLOW: first.cookies[FLOW]})
+        assert second.get("/auth/callback", params=params).status_code == 303
+        assert first.get("/auth/callback", params=params).status_code == 400
+        assert len(calls) == 1
+        token, csrf = second.cookies[SESSION], second.cookies[CSRF]
+        assert token != first.cookies[FLOW] and token != csrf
+        first.cookies.update({SESSION: token, CSRF: csrf})
+        assert first.get("/auth/session").json()["authenticated"]
+        headers = {"origin": ORIGIN, "x-csrf-token": csrf}
+        if action == "logout":
+            assert first.post("/auth/logout", headers=headers).status_code == 204
+        else:
+            with identity_store() as db:
+                assert recover(db, organization_id="a", apply=True)[:2] == (1, 1)
+        assert second.post("/auth/logout", headers=headers).status_code == 401
+        assert second.get("/auth/session").json() == {"authenticated": False, "expired": True}
+        assert SESSION not in second.cookies and CSRF not in second.cookies
 
 
 def test_browser_recovery_clears_revoked_cookies_and_allows_fresh_login(identity_store, flow):
