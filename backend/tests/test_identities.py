@@ -8,7 +8,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import identities
+from app import identities, sessions
 from app.audit import verify_audit_chain
 from app.db import write_transaction
 from app.main import app, initialize_sqlite_schema
@@ -138,6 +138,8 @@ def test_exact_roles_tenant_isolation_activation_and_revocation(identity_store):
     denied("a", "ADMIN")
     with identity_store() as db:
         identities.set_account_active(db, user_id=user.id, active=True)
+        identities.set_account_active(db, user_id=user.id, active=True)
+        assert [sessions.login_generation(db, org) for org in ("a", "b")] == [1, 1]
     assert access("a", "ADMIN") == access("b", "REVIEWER") == "user:" + user.id
     denied("a", "REVIEWER")
     denied("b", "ADMIN")
@@ -190,6 +192,7 @@ def test_bootstrap_rolls_back_on_audit_failure(identity_store, monkeypatch):
     with identity_store() as db:
         assert db.scalar(select(UserIdentity.id)) is None
         assert db.scalar(select(OrganizationMembership.user_id)) is None
+        assert sessions.login_generation(db, "a") == 0
 
 
 def test_concurrent_bootstrap_has_one_winner(identity_store):

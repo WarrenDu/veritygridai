@@ -19,7 +19,7 @@ def login(identity_store, monkeypatch):
         uid = identities.bootstrap_admin(db, organization_id="a", issuer=ORIGIN, subject="human")
         with db.begin():
             db.add(OrganizationMembership(user_id=uid, organization_id="b", role="REVIEWER"))
-        secret = sessions.issue_after_verification(db, generation=0, issuer=ORIGIN, subject="human",
+        secret = sessions.issue_after_verification(db, generation=1, issuer=ORIGIN, subject="human",
                                                   organization_id="a", role="ADMIN")
     return uid, secret
 
@@ -35,7 +35,7 @@ def test_issue_only_known_subject_and_keep_credentials_out_of_storage(identity_s
     with identity_store() as db:
         for issuer, subject in [(ORIGIN, "unknown"), ("https://other.example", "human")]:
             with pytest.raises(HTTPException):
-                sessions.issue_after_verification(db, generation=0, issuer=issuer, subject=subject,
+                sessions.issue_after_verification(db, generation=1, issuer=issuer, subject=subject,
                                                   organization_id="a", role="ADMIN")
         row = db.scalars(select(OperatorSession)).one()
         audit = db.scalars(select(AuditRecord.payload)).all()
@@ -161,7 +161,8 @@ def test_recovery_preview_confirmation_and_scope(identity_store, login, monkeypa
             recovery.main(args)
     assert check(identity_store, first)
     with identity_store() as db:
-        assert db.scalar(select(SessionGeneration)) is None
+        assert db.get(SessionGeneration, "a").generation == 1
+        assert db.get(SessionGeneration, "b") is None
     recovery.main(["--organization", "a", "--confirm-revoke", "org/a"])
     with pytest.raises(HTTPException) as denied:
         check(identity_store, first)
@@ -171,7 +172,7 @@ def test_recovery_preview_confirmation_and_scope(identity_store, login, monkeypa
     with pytest.raises(HTTPException):
         check(identity_store, second, organization_id="b", role="REVIEWER")
     with identity_store() as db:
-        assert sessions.login_generation(db, "a") == 2
+        assert sessions.login_generation(db, "a") == 3
         assert sessions.login_generation(db, "b") == 1
         assert all(verify_audit_chain(db, org) for org in ("a", "b"))
         events = [p for p in db.scalars(select(AuditRecord.payload).order_by(AuditRecord.sequence))
@@ -199,7 +200,7 @@ def test_verify_recovery_matches_run_and_scope_without_writes(identity_store, lo
         with pytest.raises(SystemExit):
             recovery.main(args)
     with identity_store() as db:
-        assert sessions.login_generation(db, "a") == 1
+        assert sessions.login_generation(db, "a") == 2
         assert sessions.login_generation(db, "b") == 0
         assert len(db.scalars(select(AuditRecord).where(AuditRecord.organization_id == "a")).all()) == 3
     recovery.main(all_orgs + ["--confirm-revoke", "all-organizations"])
@@ -261,6 +262,6 @@ def test_recovery_rolls_back_every_tenant_on_audit_failure(identity_store, login
         recovery.recover(db, organization_id=None, apply=True)
     assert check(identity_store, login[1])
     with identity_store() as db:
-        assert sessions.login_generation(db, "a") == 0
+        assert sessions.login_generation(db, "a") == 1
         assert sessions.login_generation(db, "b") == 0
         assert verify_audit_chain(db, "a")

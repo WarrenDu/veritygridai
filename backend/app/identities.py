@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from .audit import append_audit
 from .db import SessionLocal, write_transaction
 from .models import OperatorSession, Organization, OrganizationMembership, PendingReviewer, UserIdentity, utcnow
+from .sessions import invalidate_pending_logins
 
 
 def validate_issuer(issuer: str) -> None:
@@ -50,6 +51,7 @@ def bootstrap_admin(db: Session, *, organization_id: str, issuer: str, subject: 
         db.add(user)
         db.flush()
         db.add(OrganizationMembership(organization_id=organization_id, user_id=user.id, role="ADMIN"))
+        invalidate_pending_logins(db, organization_id)
         append_audit(db, organization_id, {"event": "initial_admin_provisioned", "user_id": user.id},
                      operator_id="system:identity-bootstrap")
         return user.id
@@ -76,6 +78,8 @@ def set_account_active(db: Session, *, user_id: str, active: bool) -> None:
             OrganizationMembership.user_id == user_id,
         )).all()
         for organization_id in organizations:
+            if active:
+                invalidate_pending_logins(db, organization_id)
             append_audit(db, organization_id, {
                 "event": "user_activated" if active else "user_disabled", "user_id": user_id,
             }, operator_id="system:identity-maintenance")
