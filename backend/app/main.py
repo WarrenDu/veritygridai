@@ -234,21 +234,24 @@ def startup() -> None:
         db.close()
 
 
-app = FastAPI(title="VerityGrid AI", version="0.1.0", lifespan=lifespan)
+_production = os.getenv("VERITYGRID_MODE") == "production"
+app = FastAPI(title="VerityGrid AI", version="0.1.0", lifespan=lifespan,
+              openapi_url=None if _production else "/openapi.json")
 app.include_router(management_router)
 app.include_router(stripe_events_router)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["Retry-After"],
-)
+if not _production:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:3000"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Retry-After"],
+    )
 
-@app.get("/playground", include_in_schema=False)
-def verification_playground() -> FileResponse:
-    return FileResponse(Path(__file__).with_name("playground.html"), media_type="text/html")
+    @app.get("/playground", include_in_schema=False)
+    def verification_playground() -> FileResponse:
+        return FileResponse(Path(__file__).with_name("playground.html"), media_type="text/html")
 
 
 @app.get("/health")

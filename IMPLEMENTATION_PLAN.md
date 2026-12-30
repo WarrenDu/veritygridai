@@ -671,7 +671,13 @@ Run from the repository root with the backend test extras installed. Use disposa
 python -m pytest -q -rs backend/tests/test_readiness.py backend/tests/test_oidc.py backend/tests/test_oidc_preflight.py backend/tests/test_server.py backend/tests/test_deployment_config.py backend/tests/test_operators.py backend/tests/test_sessions.py backend/tests/test_identities.py backend/tests/test_reviewers.py backend/tests/test_rate_limit.py
 ```
 
-The release image still uses ranged Python dependencies. FastAPI documentation, the verification playground and localhost CORS remain configured. Keep the gateway private until 14.3 reviews these surfaces. The global PostgreSQL advisory write lock and the metrics handler's full tenant decision read are measurement targets for 14.4. Preserve locking until controlled measurements and correctness tests justify a change.
+The release image still uses ranged Python dependencies. The global PostgreSQL advisory write lock and the metrics handler's full tenant decision read are measurement targets for 14.4. Preserve locking until controlled measurements and correctness tests justify a change.
+
+#### Production configuration review (14.3)
+
+The [production gateway configuration](README.md#production-gateway-configuration) removes development-only routes and localhost CORS at application construction. Test it in a fresh interpreter to avoid sharing development settings. Reject query options that could replace validated hosts, credentials, cache database selection or Redis timeouts. Keep the documented TLS options available. SQLAlchemy hides bound values in its diagnostics. Driver messages, SQL literals and external logs still need independent review.
+
+Run `python -m pytest -q backend/tests/test_deployment_config.py backend/tests/test_playground.py backend/tests/test_readiness.py`. Repeat against disposable PostgreSQL and Redis, then check the migrated gateway in production mode. Verify authorized dashboard operations through the intended proxy before deployment. Keep image scanning, dependency locking, secret rotation and ingress approval open.
 
 #### Local evidence from the 14.1 working branch
 

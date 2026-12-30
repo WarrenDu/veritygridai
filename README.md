@@ -964,6 +964,20 @@ The MVP is fail-closed for unknown identities, tools, and policies. Model output
 
 ## Local Docker deployment
 
+### Production gateway configuration
+
+Set `VERITYGRID_MODE=production` before importing the application. The default mode is development. Production omits Swagger UI, ReDoc, the OpenAPI document, the verification playground and the localhost CORS exception. Serve the dashboard through its same-origin API proxy. Restrict direct gateway access at ingress. CORS does not authenticate requests.
+
+Production requires an explicit PostgreSQL user and database, a Redis service and distinct random 32–128 character hexadecimal passwords. Place credentials in the URL authority. Use the Redis path to select the database. Repeated or unknown query options, URL fragments and malformed ports fail startup. Review these options before upgrading.
+
+| Service | Accepted query options |
+| --- | --- |
+| `postgresql+psycopg` | `sslmode` (require, verify-ca or verify-full), `sslrootcert`, `sslcert`, `sslkey`, `application_name`, positive integer `connect_timeout` |
+| `redis` | None |
+| `rediss` | `ssl_ca_certs`, `ssl_certfile`, `ssl_keyfile`, `ssl_cert_reqs=required` |
+
+For the private Compose rehearsal, use the [production override and separate credentials](infrastructure/README.md). The override uses private container networking. For a network deployment, verify TLS and server identity separately. Never print resolved environment variables or connection URLs when diagnosing startup.
+
 ### Liveness and readiness
 
 Use `GET /health` for process liveness. Use `GET /ready` on the backend's private address for traffic routing after startup. The [Phase 14 baseline](IMPLEMENTATION_PLAN.md#authentication-and-readiness-baseline) tracks the separate requirements for browser authentication and release approval.

@@ -240,6 +240,9 @@ See the [acceptance criteria](IMPLEMENTATION_PLAN.md#phase-14-production-readine
   - [x] Exercise callback replay, logout and emergency revocation across two isolated gateway applications with shared state.
   - [ ] Obtain owner sign-off for session transport, identity verification, cleanup operations and recovery on the intended deployment.
 - [ ] 14.3 Production configuration and secrets. Review exposure, rotate secrets, test startup failures and verify reproducible scanned builds.
+  - [x] Disable developer documentation, the playground and localhost CORS in production. Test development compatibility.
+  - [x] Restrict production connection URL options, sanitize configuration errors and hide bound SQL parameters.
+  - [ ] Rehearse secret rotation and scan the repository, logs, build contexts and both release images. Record dependency locks and verified digests.
 - [ ] 14.4 Performance and load testing. Measure end-to-end behavior and tenant contention before changing locking.
 - [ ] 14.5 Observability and recovery. Prove detection, isolated restore, rollback and independent notification delivery.
 - [ ] 14.6 AWS staging infrastructure readiness. Review and rehearse offline with staging disabled.

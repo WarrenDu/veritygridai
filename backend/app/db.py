@@ -14,7 +14,7 @@ class Base(DeclarativeBase):
 def create_database_engine(database_url: str):
     url = make_url(database_url)
     if url.get_backend_name() == "sqlite":
-        engine = create_engine(url, connect_args={"check_same_thread": False})
+        engine = create_engine(url, hide_parameters=True, connect_args={"check_same_thread": False})
 
         @event.listens_for(engine, "connect")
         def enable_foreign_keys(connection, _):
@@ -22,7 +22,8 @@ def create_database_engine(database_url: str):
 
         return engine
     if url.get_backend_name() == "postgresql":
-        return create_engine(url, isolation_level="READ COMMITTED", connect_args={"options": "-c timezone=UTC"})
+        return create_engine(url, hide_parameters=True, isolation_level="READ COMMITTED",
+                             connect_args={"options": "-c timezone=UTC"})
     raise ValueError("VerityGrid supports SQLite and PostgreSQL database URLs")
 
 
