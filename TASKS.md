@@ -244,6 +244,9 @@ See the [acceptance criteria](IMPLEMENTATION_PLAN.md#phase-14-production-readine
   - [x] Restrict production connection URL options, sanitize configuration errors and hide bound SQL parameters.
   - [ ] Rehearse secret rotation and scan the repository, logs, build contexts and both release images. Record dependency locks and verified digests.
 - [ ] 14.4 Performance and load testing. Measure end-to-end behavior and tenant contention before changing locking.
+  - [x] Record local two-tenant simulation and verification bursts, check audit integrity and compare metrics aggregation against the original query.
+  - [x] Reproduce PostgreSQL contention between unrelated tenant writes without changing the advisory lock.
+  - [ ] Measure sustained PostgreSQL and Redis workloads with connection, lock, CPU and memory telemetry. Include execution, shared limits, approval races, SDK and MCP clients.
 - [ ] 14.5 Observability and recovery. Prove detection, isolated restore, rollback and independent notification delivery.
 - [ ] 14.6 AWS staging infrastructure readiness. Review and rehearse offline with staging disabled.
 - [ ] 14.7 AWS staging deployment. Blocked on explicit authorization and budget.

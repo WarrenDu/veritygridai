@@ -561,6 +561,20 @@ From the `backend` directory, run `python -m app.benchmark`. It runs 22 syntheti
 
 The JSON report counts an `ALLOW` on any other expected decision as a false allow, and a `BLOCK` on any other expected decision as a false block. Approval accuracy is the share of calls that correctly required approval or correctly did not require it. The report also counts missed and unnecessary approvals, shows expected versus observed decision counts, and gives median, p95, and maximum latency in milliseconds. The command exits with status 1 if any decision differs from the expected result.
 
+### Local gateway load baseline
+
+From `backend`, run one command at a time in a fresh Python process with the backend dependencies installed.
+
+```shell
+python -m benchmarks.local_load metrics --rows 10000 --rounds 20
+python -m benchmarks.local_load simulate --agents 10
+python -m benchmarks.local_load verify --agents 10
+```
+
+The harness clears inherited VerityGrid settings in its process and uses a temporary SQLite database. HTTPX calls the application in process. No remote target, external adapter or real payment is involved. Start at 10 agents and increase to 50 and 100 only if the previous run succeeds and local capacity permits. Use `--rounds` for repeated bursts. A nonzero exit means a request or evidence check failed.
+
+The [baseline results](IMPLEMENTATION_PLAN.md#phase-144-local-performance-baseline) include the workload limits, unexpected errors and latency distribution. Do not interpret these short bursts as sustained production throughput.
+
 ## Durable execution intents
 
 The gateway commits a tenant-scoped intent for an authenticated request before attempting a synthetic refund. The intent binds the idempotency key to the agent and a fingerprint of the action. After reacquiring the write lock, the gateway rechecks the credential, current policy, emergency controls, approval, and budget. It links the intent to the execution result in the same transaction that commits the refund ledger and audit record.

@@ -702,3 +702,31 @@ Before exposing any routes, record evidence for each open Phase 12 decision.
 1. Confirm the exact issuer, callback and proxy addresses, test query suppression at each hop, size quotas and verify rotation and retirement across replicas.
 2. Rehearse cookie transport, session rotation, cross-tab logout, idle and absolute expiry and emergency revocation through the deployed HTTPS ingress. Verify recovery receipts before granting new access. Preserve the token-only fallback.
 3. Assign a staging operator and a separate administrator to verify the exact issuer and subject using independent records. Confirm host attribution, the 24-hour review window and per-organization cleanup. Proposed targets are a one-minute status check, a five-minute stale alert and cleanup every 15 minutes. Verify missed-run and backlog alerts before approval. No schedule is installed by this change.
+
+### Phase 14.4 local performance baseline
+
+Measured on Windows 11, Intel Core i7-13700F, 24 logical processors, Python 3.12, starting from `e72ffcc`. See the [commands](README.md#local-gateway-load-baseline). HTTPX used the in-process ASGI transport with SQLite, no network, no Redis and no downstream adapter. Setup and database seeding were excluded. Short runs and process CPU time include the local client. Percentiles use nearest rank. These results cannot predict deployment capacity.
+
+**Metrics.** Seeded two tenants with 10,000 decisions each. One authorized tenant read warmed the gateway and captured the SQLite plan. Timed 20 sequential reads, then measured peak traced Python allocations during a separate request. Both plans searched the existing organization index. No cache or index change was needed.
+
+| Implementation | p50 ms | p95 ms | p99 ms | Peak traced bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Load all matching ORM objects | 93.48 | 117.70 | 119.23 | 21,384,950 |
+| Database counts and latency sum | 4.20 | 4.55 | 4.86 | 51,713 |
+
+**Gateway bursts.** Each agent sent one request. Two tenants split the agents evenly, one allowing the refund and one explicitly denying it. Synthetic agents shared one bcrypt credential per tenant. Checks cover each expected decision, decision IDs, per-tenant decision counts and verified audit chain lengths. Simulation must leave no records.
+
+The original 50-agent verification burst returned 21 HTTP 500 responses. A repeat identified 21 SQLite busy errors. The original 100-agent simulation burst returned 60 HTTP 500 responses. The precise exception for that simulation run was not captured. Verification at 100 was deferred until after the fixes. Both endpoints now acquire and release their sessions in the same worker. SQLite verification queues behind one per-process writer slot before taking a worker or connection. The transaction still covers authentication, policy and audit. This queue does not coordinate other processes or other write routes.
+
+| Endpoint | Agents | Requests/s | p50 ms | p95 ms | p99 ms | Process CPU seconds | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| simulate | 10 | 41.52 | 197.17 | 227.59 | 227.59 | 1.828 | 0 |
+| simulate | 50 | 61.79 | 422.10 | 748.16 | 751.08 | 9.078 | 0 |
+| simulate | 100 | 70.79 | 977.55 | 1314.99 | 1328.65 | 18.453 | 0 |
+| verify | 10 | 5.45 | 902.71 | 1795.65 | 1795.65 | 1.750 | 0 |
+| verify | 50 | 5.58 | 4435.68 | 8545.57 | 8899.81 | 8.703 | 0 |
+| verify | 100 | 5.57 | 8938.14 | 16939.07 | 17668.92 | 17.438 | 0 |
+
+**PostgreSQL contention.** In a disposable PostgreSQL 19 database, hold a gateway write transaction after updating organization A. In another connection, lock organization B's control row with `FOR UPDATE NOWAIT` and release it. That succeeded. A separate call to `lock_writes` with a 500 ms local lock timeout failed after 510.9 ms with SQLSTATE 55P03. Updating B succeeded after A committed. This demonstrates cross-tenant serialization under a deliberately held transaction. It does not measure its frequency during ordinary traffic.
+
+Keep the PostgreSQL lock intact. Measure queue times, pool utilization, memory, Redis quotas and sustained throughput on the intended PostgreSQL version. Exercise approval consumption, budget contention, execution, retries, SDK and MCP before choosing a concurrency strategy. The high SQLite verification latency remains an open limitation.

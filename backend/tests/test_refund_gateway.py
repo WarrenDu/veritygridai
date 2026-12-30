@@ -529,6 +529,45 @@ def test_changed_contract_version_cannot_consume_existing_approval(monkeypatch):
             assert session.query(DownstreamRefund).count() == session.query(ExecutionRecord).count() == 0
 
 
+def test_metrics_aggregate_only_authorized_tenant_decisions():
+    from sqlalchemy import event
+    from app.models import VerificationDecision
+
+    path = "/api/v1/metrics?organization_id=demo-org"
+    with client() as api:
+        assert api.get(path, headers=REVIEWER).status_code == 401
+        assert api.get(path.replace("demo-org", "other"), headers=ADMIN).status_code == 401
+        empty = api.get(path, headers=ADMIN).json()
+        assert empty["total_verification_requests"] == empty["average_verification_latency_ms"] == 0
+        assert empty["policy_compliance"] == 100
+        with db.SessionLocal.begin() as session:
+            for org, decision, latency in [
+                ("demo-org", "ALLOW", 1), ("demo-org", "BLOCK", 2),
+                ("demo-org", "REQUIRE_APPROVAL", 4), ("other", "ALLOW", 10000),
+            ]:
+                session.add(VerificationDecision(
+                    organization_id=org, agent_id="fixture", session_id="fixture", tool_name="issue_refund",
+                    action_parameters={}, decision=decision, reason_codes=[], explanation="fixture",
+                    policy_version="v1", latency_ms=latency,
+                ))
+
+        def unexpected_load(*args):
+            pytest.fail("Metrics should not materialize decision records")
+
+        event.listen(VerificationDecision, "load", unexpected_load)
+        try:
+            response = api.get(path, headers=ADMIN)
+        finally:
+            event.remove(VerificationDecision, "load", unexpected_load)
+        assert response.status_code == 200
+        assert response.json() == {
+            "total_verification_requests": 3, "allowed_actions": 1, "blocked_actions": 1,
+            "pending_approvals": 0, "active_agents": 3, "security_incidents": 1,
+            "policy_compliance": 33.33, "average_verification_latency_ms": 2.33,
+            "human_review_requests": 1, "synthetic_demo": True,
+        }
+
+
 def test_permitted_refund_executes_successfully():
     with client() as test_client:
         response = test_client.post("/api/v1/execute", json={
