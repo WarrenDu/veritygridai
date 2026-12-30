@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
+from anyio import CapacityLimiter, to_thread
 import bcrypt
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,14 +12,14 @@ from fastapi.security import HTTPAuthorizationCredentials
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
-from sqlalchemy import insert, inspect, literal, select, text
+from sqlalchemy import func, insert, inspect, literal, select, text
 from sqlalchemy.orm import Session
 
 from .audit import append_audit, verified_audit_head
 from .audit_checkpoints import checkpoint_summary
 from .config import settings
 from .credentials import grant_snapshot, issue_grant
-from .db import Base, SessionLocal, engine, get_db, get_write_db, lock_writes
+from .db import Base, SessionLocal, engine, get_db, get_write_db, lock_writes, write_transaction
 from .environment import SyntheticRefundEnvironment
 from .readiness import Readiness
 from .gateway import Gateway
@@ -55,6 +56,8 @@ async def lifespan(application: FastAPI):
     application.state.stripe_receiver = configured_receiver()
     application.state.sandbox_refunds = configured_sandbox()
     startup()
+    # SQLite admits one writer. Queue verification before borrowing threads or connections.
+    application.state.verify_limiter = CapacityLimiter(1) if engine.dialect.name == "sqlite" else None
     application.state.rate_limiter = None
     if not settings.redis_url:
         yield {"readiness": Readiness(engine, None)}
@@ -336,27 +339,26 @@ def verification_gateway(
 
 
 @app.post("/api/v1/simulate", response_model=SimulationResponse)
-def simulate(payload: VerificationRequest, request: Request, auth: Auth, db: ReadDB) -> dict:
+def simulate(payload: VerificationRequest, request: Request, auth: Auth) -> dict:
     """Evaluate the active policy without recording a decision or authorizing execution."""
-    gateway = verification_gateway(payload, request, auth, db, scope="simulate")
-    return gateway.simulate(
-        payload.organization_id, payload.agent_id, payload.session_id, payload.tool_name, payload.parameters,
-    )
+    # Release the connection in this worker even if all other workers are waiting for one.
+    with SessionLocal() as db:
+        gateway = verification_gateway(payload, request, auth, db, scope="simulate")
+        return gateway.simulate(
+            payload.organization_id, payload.agent_id, payload.session_id, payload.tool_name, payload.parameters,
+        )
 
 
 @app.post("/api/v1/verify")
-def verify(
-    payload: VerificationRequest, request: Request, auth: Auth,
-    db: Session = Depends(get_write_db, scope="function"),
-) -> dict:
-    gateway = verification_gateway(payload, request, auth, db, scope="verify")
-    return gateway.verify(
-        payload.organization_id,
-        payload.agent_id,
-        payload.session_id,
-        payload.tool_name,
-        payload.parameters,
-    )
+async def verify(payload: VerificationRequest, request: Request, auth: Auth) -> dict:
+    def record_decision():
+        with SessionLocal() as db, write_transaction(db):
+            gateway = verification_gateway(payload, request, auth, db, scope="verify")
+            return gateway.verify(
+                payload.organization_id, payload.agent_id, payload.session_id, payload.tool_name, payload.parameters,
+            )
+
+    return await to_thread.run_sync(record_decision, limiter=request.app.state.verify_limiter)
 
 
 @app.post("/api/v1/execute")
@@ -397,25 +399,30 @@ def metrics(
     db: Session = Depends(get_db),
 ) -> dict:
     require_operator(organization_id, "ADMIN", auth)
-    decisions = db.query(VerificationDecision).filter(VerificationDecision.organization_id == organization_id).all()
+    decision = VerificationDecision.decision
+    total, allowed, blocked, approvals, latency = db.execute(
+        select(
+            func.count(),
+            func.count().filter(decision == "ALLOW"),
+            func.count().filter(decision == "BLOCK"),
+            func.count().filter(decision == "REQUIRE_APPROVAL"),
+            func.sum(VerificationDecision.latency_ms),
+        ).where(VerificationDecision.organization_id == organization_id)
+    ).one()
     agents = db.query(Agent).filter(Agent.organization_id == organization_id, Agent.active.is_(True)).count()
     pending = db.query(ApprovalRequest).filter(
         ApprovalRequest.organization_id == organization_id,
         ApprovalRequest.status == "PENDING",
     ).count()
-    allowed = sum(d.decision == "ALLOW" for d in decisions)
-    blocked = sum(d.decision == "BLOCK" for d in decisions)
-    approvals = sum(d.decision == "REQUIRE_APPROVAL" for d in decisions)
-    average_latency = round(sum(d.latency_ms for d in decisions) / len(decisions), 2) if decisions else 0
     return {
-        "total_verification_requests": len(decisions),
+        "total_verification_requests": total,
         "allowed_actions": allowed,
         "blocked_actions": blocked,
         "pending_approvals": pending,
         "active_agents": agents,
         "security_incidents": blocked,
-        "policy_compliance": round((allowed / len(decisions) * 100), 2) if decisions else 100,
-        "average_verification_latency_ms": average_latency,
+        "policy_compliance": round((allowed / total * 100), 2) if total else 100,
+        "average_verification_latency_ms": round(latency / total, 2) if total else 0,
         "human_review_requests": approvals,
         "synthetic_demo": True,
     }
