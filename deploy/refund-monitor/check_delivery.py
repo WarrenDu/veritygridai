@@ -56,6 +56,7 @@ def stop(process):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--approvals", action="store_true", help="Exercise pending approval alerts with disposable SQLite")
     mode.add_argument("--reviewers", action="store_true", help="Exercise reviewer cleanup alerts with disposable SQLite")
     mode.add_argument("--credentials", action="store_true", help="Exercise credential expiration alerts with disposable SQLite")
     args = parser.parse_args()
@@ -91,8 +92,13 @@ def main():
         metrics = root / "metrics"
         metrics.mkdir()
         recover = None
-        if args.credentials or args.reviewers:
-            if args.credentials:
+        if args.approvals or args.credentials or args.reviewers:
+            if args.approvals:
+                from approval_drill import rehearsal
+                job = "veritygrid-approvals"
+                rules = HERE / "approval-alerts.yml"
+                names = ("ApprovalCheckStale", "ApprovalsExpiringSoon")
+            elif args.credentials:
                 from credential_drill import rehearsal
                 job = "veritygrid-credentials"
                 rules = HERE / "credential-alerts.yml"

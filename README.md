@@ -327,6 +327,8 @@ Run `npm test` from `dashboard` to test the budget, emergency-control, audit, an
 
 ## Developer operations
 
+Use the [trusted-host approval report](deploy/refund-monitor/README.md#pending-approval-monitoring) to monitor queue age, requests due within five minutes and missed checks without exposing request IDs or adding a gateway endpoint.
+
 The [interactive API docs](http://localhost:8000/docs) expose these endpoints under **Developer infrastructure**. For the local demo, send `organization_id=demo-org` and authorize with the role's bearer token.
 
 | Role | Endpoint | Operation |

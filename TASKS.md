@@ -248,6 +248,8 @@ See the [acceptance criteria](IMPLEMENTATION_PLAN.md#phase-14-production-readine
   - [x] Reproduce PostgreSQL contention between unrelated tenant writes without changing the advisory lock.
   - [ ] Measure sustained PostgreSQL and Redis workloads with connection, lock, CPU and memory telemetry. Include execution, shared limits, approval races, SDK and MCP clients.
 - [ ] 14.5 Observability and recovery. Prove detection, isolated restore, rollback and independent notification delivery.
+  - [x] Report pending approvals per organization, test missing targets and rehearse expiring and stale alerts on loopback.
+  - [ ] Verify remaining service alerts, log redaction, correlation IDs and independent delivery. Agree recovery targets and measure restore and rollback.
 - [ ] 14.6 AWS staging infrastructure readiness. Review and rehearse offline with staging disabled.
 - [ ] 14.7 AWS staging deployment. Blocked on explicit authorization and budget.
 - [ ] 14.8 End-to-end deployment validation. Rehearse locally, then repeat on authorized staging.

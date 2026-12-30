@@ -653,6 +653,10 @@ Baseline reviewed at `49a8c84` after PR #115. Preserve the modular monolith and 
 | 14.8 Deployment validation | Record local and authorized staging results separately for both roles, tenant isolation, registration, rotation, publication, simulation, approved and rejected actions, reviewed reads, synthetic refunds, concurrent budgets, SDK/MCP, audit, emergency stop, dependency outages, sessions, restore, rollback, alert delivery, log redaction and HTTPS proxy handling. Require every scenario to pass in the target environment. |
 | 14.9 Private beta | Scope the pilot to policy simulation. Have a pilot operator complete organization onboarding, credential rotation, SDK/MCP simulation and offboarding from the runbook. Require documented support, feedback, incident, disclosure and retention/deletion procedures, zero unresolved critical findings and an explicit release decision. Separately authorize any read access. |
 
+### Phase 14.5 approval monitoring
+
+The [approval monitoring rehearsal](deploy/refund-monitor/README.md#pending-approval-monitoring) exercised stale and expiring alerts through local Prometheus and Alertmanager, including resolution. Rule tests also simulated a target disappearing while another stayed healthy. Scheduling, deployed target inventory, independent notification delivery and measured recovery remain open.
+
 ### Authentication and readiness baseline
 
 The release gateway uses expiring operator tokens with exact tenant and role checks. The isolated OIDC preview already uses pinned RS256 keys, PKCE, state, nonce, Redis transaction consumption, server-side sessions and recovery generations. Preserve the separation between these applications. A successful dependency probe does not establish identity provider availability or authorize any action.

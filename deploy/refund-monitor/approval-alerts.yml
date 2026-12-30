@@ -1,0 +1,27 @@
+groups:
+  - name: veritygrid-approvals
+    rules:
+      - alert: ApprovalCheckStale
+        expr: |
+          (time() - veritygrid_approvals_last_check_timestamp_seconds{job="veritygrid-approvals"} > 180)
+          or (veritygrid_approvals_last_check_timestamp_seconds{job="veritygrid-approvals"} > time() + 60)
+          or (up{job="veritygrid-approvals"} == 0)
+          or (up{job="veritygrid-approvals"} unless on(job, instance) veritygrid_approvals_last_check_timestamp_seconds)
+          or absent(up{job="veritygrid-approvals"})
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: Check the approval report schedule, clock and scrape.
+      - alert: ApprovalTargetMissing
+        expr: |
+          (veritygrid_expected_approval_target == 1)
+          unless on(instance) up{job="veritygrid-approvals"}
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: An expected approval target is missing from discovery.
+      - alert: ApprovalsExpiringSoon
+        expr: veritygrid_approvals_expiring_5m{job="veritygrid-approvals"} > 0
+        labels: {severity: warning}
+        annotations:
+          summary: The last approval check found requests with five minutes or less remaining.
