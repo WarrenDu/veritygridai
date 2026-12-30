@@ -634,3 +634,53 @@ Run `npm test` in `dashboard` for mixed outcomes, request limits and failure han
 After PR #91, administrators can edit the selected agent's order lookup and refund entries in `agent_allows` and `agent_denies`. The builder shows the combined tool permission before category, order and spending checks. Either explicit denial takes precedence. Changing an entry clears previous preview results and preserves other agents and tools.
 
 Run `npm test` in `dashboard` for all nine permission combinations and conflicting JSON entries. The operator browser checks exercise the combined permission, draft preview payload and removal of a grant on desktop and mobile.
+
+## Phase 14 Production readiness and private beta preparation
+
+Baseline reviewed at `49a8c84` after PR #115. Preserve the modular monolith and its transaction, authorization, audit and idempotency boundaries. Use synthetic data and local services with zero additional spend. Keep browser sign-in and reviewer administration private, retain the token-only gateway and keep live financial execution disabled. Record the commit, environment, test output, skipped checks, owners and unresolved findings for each review. Rehearsal evidence and deployment approvals are separate.
+
+### Milestones and exit criteria
+
+| Milestone | Evidence required |
+| --- | --- |
+| 14.1 Authentication and readiness | Pass the [local baseline](#authentication-and-readiness-baseline) with no unexplained failures. Require the deployment evidence below before enabling browser routes. |
+| 14.2 Sessions and access | Exercise fixation, replay, CSRF, cookie transport, 30-minute idle and 8-hour absolute expiry, cross-tab logout, revocation and emergency recovery on two gateways. Verify zero cross-role or cross-tenant access. Rehearse reviewer staging, independent identity checks, approval, rejection, disablement and expiry. Assign a cleanup owner, schedule and missed-run alert. Resolve all three Phase 12 reviews with the owner. |
+| 14.3 Configuration and secrets | Fail startup for missing production dependencies, demo credentials or missing operators. Test docs, playground and CORS exposure against an explicit ingress policy. Rotate each credential class. Scan repository, build context, both images, logs and responses with synthetic markers. Require zero exposed secrets and no unreviewed high or critical findings. Record dependency locks and image digests. |
+| 14.4 Performance | Run a repeatable local workload at 10, 50 and 100 agents as capacity permits. Cover verification, simulation, SDK/MCP, approvals, synthetic execution, shared budgets, audit and throttling across tenants. Record hardware, throughput, p50/p95/p99, unexpected errors, CPU, memory, connections, query plans and lock waits. Require zero authorization, accounting or audit violations. Compare single-tenant and multi-tenant contention before changing locks or indexes. |
+| 14.5 Observability and recovery | Inventory targets. Exercise low-cardinality latency, traffic, 5xx, dependency, connection, lock, approval, credential, refund and missed-job alerts. Check log redaction and correlation IDs. Agree RPO/RTO before the drill. Time an isolated restore, verify the independent audit checkpoint, recover pending operations and sessions safely, restart and roll back. Record measured loss and downtime against both targets. Require separate evidence of independent notification delivery. |
+| 14.6 Staging design | Review protected encrypted, versioned and locked state, IAM, AMI, host bootstrap, mandatory encrypted volume mounts, scoped SSM document and protected release environment. Rehearse missing-disk refusal, verified digest releases for both images, failed migrations, restore and rollback locally. Review cost and teardown assumptions. Keep staging disabled and perform no AWS plan or apply. |
+| 14.7 Staging deployment | Blocked. Obtain explicit budget and deployment authority, account, region, spending cap, cost and entitlement review, IAM scope and separate infrastructure plan approval. Verify secrets, storage, network isolation, HTTPS, migrations, release digests, monitoring and rollback. Require approved teardown and final billing review. Alerts and credits do not cap spend. |
+| 14.8 Deployment validation | Record local and authorized staging results separately for both roles, tenant isolation, registration, rotation, publication, simulation, approved and rejected actions, reviewed reads, synthetic refunds, concurrent budgets, SDK/MCP, audit, emergency stop, dependency outages, sessions, restore, rollback, alert delivery, log redaction and HTTPS proxy handling. Require every scenario to pass in the target environment. |
+| 14.9 Private beta | Scope the pilot to policy simulation. Have a pilot operator complete organization onboarding, credential rotation, SDK/MCP simulation and offboarding from the runbook. Require documented support, feedback, incident, disclosure and retention/deletion procedures, zero unresolved critical findings and an explicit release decision. Separately authorize any read access. |
+
+### Authentication and readiness baseline
+
+The release gateway uses expiring operator tokens with exact tenant and role checks. The isolated OIDC preview already uses pinned RS256 keys, PKCE, state, nonce, Redis transaction consumption, server-side sessions and recovery generations. Preserve the separation between these applications. A successful dependency probe does not establish identity provider availability or authorize any action.
+
+| Local evidence | Still required from the deployment owner |
+| --- | --- |
+| Offline preflight checks HTTPS endpoints, configured callback origin, distinct browser hosts and public pins. Simulated failures consume state without issuing a session. | Supply the approved issuer, client, endpoints, public keys and exact registered callback. Compare discovery and keys from the intended network. Test denied logins, outage and fresh sign-in with the approved provider. |
+| The launcher removes access-log queries and accepts forwarding headers only from listed IPs. | Verify TLS termination, host checks, overwritten forwarding headers and blocked direct access. Trace synthetic codes, state, cookies and tokens through success and failure paths. Require zero matches in ingress, application, tracing and external logs. |
+| Redis shares separate start and callback quotas across workers per peer. | Measure shared-network traffic, test distributed attempts and agree ingress-wide limits, alerts and recovery. Per-peer quotas alone cannot bound aggregate attempts. |
+| Local tests cover key overlap and retirement, role isolation, revoked access and recovery. | Record replica pin sets before, during and after rotation. Require exact pins after retirement. Revoke sessions separately, suspend upstream access during recovery and verify all replicas and independent audit evidence. |
+| Database and configured Redis probes fail closed on error or timeout. | Configure private routing checks and prove traffic drains and returns without restarts. Independently verify migrations, database write permissions, Redis script permissions, backup recovery and production network controls. |
+
+Run from the repository root with the backend test extras installed. Use disposable services for `VERITYGRID_TEST_POSTGRES_URL` and `VERITYGRID_TEST_REDIS_URL`. Run the isolated Chrome fixture separately with a local dashboard and `VERITYGRID_BROWSER_DASHBOARD_PORT`. Do not supply customer credentials.
+
+```shell
+python -m pytest -q -rs backend/tests/test_readiness.py backend/tests/test_oidc.py backend/tests/test_oidc_preflight.py backend/tests/test_server.py backend/tests/test_deployment_config.py backend/tests/test_operators.py backend/tests/test_sessions.py backend/tests/test_identities.py backend/tests/test_reviewers.py backend/tests/test_rate_limit.py
+```
+
+The release image still uses ranged Python dependencies. FastAPI documentation, the verification playground and localhost CORS remain configured. Keep the gateway private until 14.3 reviews these surfaces. The global PostgreSQL advisory write lock and the metrics handler's full tenant decision read are measurement targets for 14.4. Preserve locking until controlled measurements and correctness tests justify a change.
+
+#### Local evidence from the 14.1 working branch
+
+Windows, Python 3.12, based on `49a8c84`. These suites overlap.
+
+| Environment | Scope and result |
+| --- | --- |
+| SQLite | Baseline plus gateway and playground tests. 297 passed, five Redis cases skipped and Chrome deselected. |
+| Disposable PostgreSQL 19 and Redis on loopback | Baseline plus the gateway rate-limit integration test. 162 passed including the Redis cases and isolated Chrome flow with the local dashboard build. Three SQLite-only cases skipped. CI uses PostgreSQL 17. |
+| Local production settings, disposable credentials and migrated database | Stopped Redis, restarted Redis, stopped PostgreSQL and restarted PostgreSQL. Readiness returned 200, 503, 200, 503, 200 in order. Liveness returned 200 throughout. The gateway stayed running. |
+
+No deployment provider configuration was supplied. These tests used a simulated identity provider and native local services. They do not verify the container network, an approved ingress, production key custody or external log handling.

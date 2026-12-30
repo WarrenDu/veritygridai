@@ -226,3 +226,20 @@ The [Phase 13 acceptance checks](IMPLEMENTATION_PLAN.md#phase-13-acceptance-chec
 - [x] 13.7 Show tenant tool registrations, permission keys, versions and side effects. Let administrators enable or disable existing registrations with audited, version-checked changes.
 - [x] 13.8 Run local Python examples for contract reads, policy simulation, denied refunds, human review and exact retries against a disposable gateway.
 - [x] 13.9 Validate refund tenant isolation, input denial, policy changes, concurrent approval use and recovery after provider commit on SQLite and PostgreSQL. See the [validation scenarios](IMPLEMENTATION_PLAN.md#139-refund-security-concurrency-and-recovery-validation).
+
+## Phase 14 — Production readiness and private beta preparation
+
+See the [acceptance criteria](IMPLEMENTATION_PLAN.md#phase-14-production-readiness-and-private-beta-preparation). Local results cannot close the Phase 9 or Phase 12 deployment decisions.
+
+- [ ] 14.1 Authentication hardening and production security baseline
+  - [x] Review release boundaries and exercise provider failures and recovery with synthetic identities.
+  - [x] Separate process liveness from bounded database and Redis readiness. Test failure, recovery and redaction.
+  - [ ] Obtain owner review of the intended provider, ingress, logging, quotas and recovery evidence before exposing browser authentication.
+- [ ] 14.2 Session security and administrator access. Rehearse revocation and reviewer cleanup across gateways. Resolve the open Phase 12 decisions.
+- [ ] 14.3 Production configuration and secrets. Review exposure, rotate secrets, test startup failures and verify reproducible scanned builds.
+- [ ] 14.4 Performance and load testing. Measure end-to-end behavior and tenant contention before changing locking.
+- [ ] 14.5 Observability and recovery. Prove detection, isolated restore, rollback and independent notification delivery.
+- [ ] 14.6 AWS staging infrastructure readiness. Review and rehearse offline with staging disabled.
+- [ ] 14.7 AWS staging deployment. Blocked on explicit authorization and budget.
+- [ ] 14.8 End-to-end deployment validation. Rehearse locally, then repeat on authorized staging.
+- [ ] 14.9 Private beta release readiness. Start with a simulation-only pilot and explicit release review.

@@ -129,6 +129,37 @@ def test_provider_cannot_receive_dashboard_cookies(provider, origin, endpoint):
         replace(provider, origin=origin, authorization_endpoint=endpoint)
 
 
+@pytest.mark.parametrize("failure", ["timeout", "unavailable"])
+def test_provider_outage_spends_state_without_issuing_session(identity_store, flow, failure, caplog):
+    caplog.set_level("INFO")
+    login, args, _, calls = flow
+    original = login.transport
+
+    def offline(request):
+        calls.append("offline")
+        if failure == "timeout":
+            raise httpx2.ReadTimeout("private-provider-detail")
+        return httpx2.Response(503, text="private-provider-detail")
+
+    login.transport = httpx2.MockTransport(offline)
+    with identity_store() as db:
+        with pytest.raises(HTTPException) as failed:
+            login.finish(db, **args)
+        assert failed.value.status_code == 401 and failed.value.detail == "Provider authentication failed"
+        assert db.scalar(select(OperatorSession.token_digest)) is None
+        login.transport = original
+        with pytest.raises(HTTPException) as replay:
+            login.finish(db, **args)
+        assert replay.value.status_code == 400 and calls == ["offline"]
+    for secret in ("private-provider-detail", args["code"], args["state"], args["browser"], login.provider.client_secret):
+        assert secret not in caplog.text
+    with identity_store() as db:
+        url, browser = login.start(db, "a", "ADMIN")
+        state = parse_qs(urlsplit(url).query)["state"][0]
+    with identity_store() as db:
+        assert login.finish(db, browser=browser, state=state, code=args["code"]).token
+
+
 def test_preview_protects_errors_and_rejects_callback_redirects(flow):
     from fastapi.testclient import TestClient
     from sqlalchemy.exc import SQLAlchemyError

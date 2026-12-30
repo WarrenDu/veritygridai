@@ -140,6 +140,10 @@ The optional EC2 template requires IMDSv2, denies inbound connections, allows ou
 
 Require protected-environment review and main-only release restrictions before enabling OIDC. Restrict the deployment document to verified immutable artifacts. The release role cannot provision infrastructure. A budget alert cannot prevent spending. No live-payment integration or cloud deployment is authorized by these files.
 
+### Gateway probes
+
+Restrict `/health` and `/ready` to trusted infrastructure. They require no credentials. Readiness can reveal availability and repeated calls can consume pool capacity. Limit probe traffic at ingress and exclude these routes from public forwarding. Each gateway process shares one in-flight dependency check. A two-second response deadline does not cancel a blocked synchronous driver call. Treat sustained unavailability as an incident and inspect the dependency before restarting workers. Probes omit exception details and do not issue agent credentials, consume quotas or create audit entries.
+
 ## Human identity boundary (12.1)
 
 The trusted provisioning operator has direct database access. The CLI confirmation reduces wrong-tenant mistakes. Host and database access controls determine who can invoke it. Before provisioning, verify the issuer and subject independently with the organization owner. Wrong bindings could grant a future login to the wrong person. The command does not contact an identity provider or verify control of a subject. Subject identifiers may appear in local shell history or process listings. Use a trusted host and restrict access to those records.

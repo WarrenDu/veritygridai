@@ -964,6 +964,21 @@ The MVP is fail-closed for unknown identities, tools, and policies. Model output
 
 ## Local Docker deployment
 
+### Liveness and readiness
+
+Use `GET /health` for process liveness. Use `GET /ready` on the backend's private address for traffic routing after startup. The [Phase 14 baseline](IMPLEMENTATION_PLAN.md#authentication-and-readiness-baseline) tracks the separate requirements for browser authentication and release approval.
+
+| Request | Healthy | Dependency unavailable |
+| --- | --- | --- |
+| `GET /health` | 200 | 200 while the process is responsive |
+| `GET /ready` | 200 with `{"status":"ready"}` | 503 with `{"status":"unavailable"}` |
+
+Readiness runs `SELECT 1` through the gateway's database pool and `PING` through its configured Redis client. Production requires both PostgreSQL and Redis. Local development can use SQLite without Redis. Responses are uncached and omit dependency details. The two-second deadline limits how long callers wait. A slow driver call can continue in one worker per process. Further checks share that work and fail closed after the deadline until a new check can run.
+
+Keep these endpoints private. A successful probe does not test migrations, write privileges, rate-limit scripts, operator access or provider availability. Browser login and reviewer administration remain isolated from the release gateway.
+
+### Running the stack
+
 Run `docker compose up --build -d --wait` from the repository root with Compose v2. The dashboard listens on [localhost:3000](http://localhost:3000) and the gateway on [127.0.0.1:8000](http://127.0.0.1:8000/health). PostgreSQL and Redis use private networking and persistent volumes. Alembic must finish before the backend starts. The standalone backend image still defaults to SQLite under `/data`.
 
 The default stack uses public synthetic fixtures. Operator actions require the corresponding demo tokens. Use a fresh project and the hardened override for deployment identities. See the [Phase 9 guide](infrastructure/README.md) for local setup, credentials, tests, architecture, costs and future teardown. AWS is disabled and has not been deployed.
